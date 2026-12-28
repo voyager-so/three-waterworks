@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en"><head>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cg fill=%27none%27 stroke=%27%23159aa8%27 stroke-width=%273%27%3E%3Cpath d=%27M2 9q7 0 14-4t14 4M2 18q7 0 14-4t14 4M2 27q7 0 14-4t14 4%27/%3E%3C/g%3E%3C/svg%3E">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Three Waterworks / Water studies</title>
+<link rel="stylesheet" href="/demo/style.css">
+</head><body>
+<canvas aria-label="Ocean simulation. Drag to orbit, scroll to zoom and click the water to splash."></canvas>
+<div id="ui">
+<header>
+  <div class="brand"><svg width="35" height="28" viewBox="0 0 35 28" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M1 11Q9 11 15 5T34 5M1 18Q9 18 15 12T34 12M1 25Q9 25 15 19T34 19"/></svg>Three Waterworks</div>
+  <div class="stats"><span id="fps">— FPS</span><span>WEBGPU</span>
+    <select id="quality" aria-label="Render quality" title="Changing quality restarts the scene">
+      <option value="auto">Auto</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+    </select><button id="settings" aria-expanded="false" aria-controls="panel">Controls</button></div>
+</header>
+<section hidden id="panel">
+  <label>Study<select id="study"></select></label>
+  <label>Camera<select id="camera"><option value="orbit">Orbit</option><option value="follow">Chase</option><option value="aerial">Overhead</option><option value="low">Waterline</option><option hidden value="jets">Lion spouts</option><option hidden value="barrel">Inside the curl</option><option hidden value="breach">Surface swim</option><option hidden value="manta">Manta ray</option></select></label>
+  <label hidden>Experiment<select id="experiment"><option value="dam">Dam break</option><option value="drop">Ball drop</option><option value="gpu">GPU ball drop</option></select></label>
+  <label hidden>Reef shoaling<input type="checkbox" id="shoaling"></label>
+  <label hidden>Surface fit<select id="fit"><option value="round">Spheres</option><option value="sheet">Ellipsoids</option></select></label>
+  <label hidden>Obstacle<select id="layout"></select></label>
+  <label hidden>Sky<select id="sky"><option value="storm">Squall</option><option value="sunset">Sunset</option><option value="day">Daylight</option></select></label>
+  <label hidden id="phase-row">Breaker phase<input id="phase" type="range" min="0" max="1" step=".001" value=".56"></label>
+  <label hidden>Fountains<input type="range" min="0" max="1.5" step=".05" value="0" id="jets"></label>
+  <label hidden>Discharge<input type="range" min=".25" max="1.5" step=".05" value="1" id="flow"></label>
+  <label hidden>Rain<input type="range" min="0" max="1" step=".01" value=".84" id="rain"></label>
+  <label hidden>Sheet lightning<input type="checkbox" id="lightning"></label>
+  <label>Time scale<input type="range" min=".1" max="1.5" step=".1" value="1" id="speed"></label>
+  <label>Foam<input type="range" min="0" max="2" step=".05" value="1" id="foam"></label>
+  <label hidden>Plankton glow<input type="range" min="0" max="2" step=".05" value="1" id="glow"></label>
+  <label>Spray<input type="checkbox" checked id="spray"></label>
+  <label>Boat wake<input type="checkbox" checked id="wake"></label>
+  <button id="restart" hidden>Restart dam break</button>
+  <button id="reset">Reset view</button>
+</section>
+<footer>
+  <div><small id="count"></small><h1></h1><p id="hint">Drag to orbit · Scroll to zoom · Tap water to splash</p></div>
+  <div id="helm" hidden role="group" aria-label="Helm">
+    <button data-key="KeyA" aria-label="Steer left">A</button>
+    <button data-key="KeyD" aria-label="Steer right">D</button>
+    <span></span>
+    <button data-key="KeyS" aria-label="Brake">S</button>
+    <button data-key="KeyW" aria-label="Throttle">W</button>
+  </div>
+  <nav aria-label="Environment">
+    <button id="launch" hidden title="Kick the ball across the tank">Launch</button>
+    <button id="drive" hidden title="Take helm or restart route (B)">Take helm</button>
+    <button id="prev" title="Previous scene" aria-label="Previous scene">←</button>
+    <button id="pause" title="Pause" aria-label="Pause">Ⅱ</button>
+    <button id="next" title="Next scene" aria-label="Next scene">→</button>
+  </nav>
+</footer>
+<div id="explore" hidden>
+  <div class="actions">
+    <button id="again" title="Reset (R)">Reset</button>
+    <button id="leave" title="Return to viewer (Esc)">Exit</button>
+  </div>
+  <div id="instructions">
+    <strong></strong>
+    <span></span>
+    <div id="shortcuts">R reset · H hide · Esc exit</div>
+  </div>
+  <div id="stick" aria-hidden="true"><i></i></div>
+</div>
+</div>
+<output id="state">Preparing the coast…</output>
+<script type="module" src="/demo/main.ts"></script></body></html>

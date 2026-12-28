@@ -1,0 +1,76 @@
+import { testCamera as camera } from './frame-fixtures'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {Scene,StorageBufferAttribute,type ComputeNode,type InstancedBufferGeometry,type Mesh,type WebGPURenderer} from 'three/webgpu'
+import {createImpactPlumes} from '../src/impact-plumes'
+
+const layout={width:20,height:24,dx:.2}
+
+test('sparse cliff latch skips pause, disabled frames and flat beds, rewinds, and retires resources',()=>{
+  const scene=new Scene(),water=new StorageBufferAttribute(480,4),foam=new StorageBufferAttribute(480,4)
+  const calls:ComputeNode[]=[]
+  const renderer={hasInitialized:()=>true,compute(node:ComputeNode){calls.push(node)}} as unknown as WebGPURenderer
+  assert.throws(()=>createImpactPlumes(scene,{state:water,foam},{...layout,height:25}),RangeError)
+  const flat=createImpactPlumes(scene,{state:water,foam},layout)
+  flat.update(renderer,0)
+  flat.prepare(renderer,camera)
+  assert.ok(scene.children.every(child=>!child.visible))
+  assert.equal(calls.length,0)
+  flat.dispose()
+  for(let i=240;i<480;i++)water.setW(i,2.6)
+  const spray=createImpactPlumes(scene,{state:water,foam},layout)
+  let owned=0,borrowed=0
+  for(const b of [water,foam])b.addEventListener('dispose',()=>borrowed++)
+  assert.equal(scene.children.length,2)
+  for(const child of scene.children){
+    const mesh=child as Mesh
+    assert.ok(!mesh.visible)
+    mesh.geometry.addEventListener('dispose',()=>owned++)
+    if(!Array.isArray(mesh.material))mesh.material.addEventListener('dispose',()=>owned++)
+  }
+  assert.throws(()=>spray.update(renderer,-.01),RangeError)
+  assert.throws(()=>spray.update(renderer,NaN),RangeError)
+  for(const t of [0,.17,.17,.9,.03]){
+    spray.update(renderer,t)
+    spray.prepare(renderer,camera)
+    assert.ok(scene.children.every(child=>child.visible))
+  }
+  assert.equal(calls.length,4)
+  assert.equal(calls[0].count,20)
+  assert.ok(calls.every(node=>node===calls[0]))
+  calls[0].addEventListener('dispose',()=>owned++)
+  spray.update(renderer,.4,{enabled:false})
+  spray.prepare(renderer,camera)
+  assert.ok(scene.children.every(child=>!child.visible))
+  spray.update(renderer,.4)
+  assert.throws(()=>spray.prepare({...renderer} as WebGPURenderer,camera),/another renderer/)
+  spray.prepare(renderer,camera)
+  assert.equal(calls.length,5)
+  spray.dispose()
+  spray.dispose()
+  assert.equal(scene.children.length,0)
+  assert.equal(owned,5)
+  assert.equal(borrowed,0)
+  assert.throws(()=>spray.update(renderer,0),/disposed/)
+  assert.throws(()=>spray.prepare(renderer,camera),/disposed/)
+  water.dispose()
+  foam.dispose()
+})
+
+test('alternating terraces keep both draw counts and the sparse pass bounded',()=>{
+  const scene=new Scene(),size=128
+  const state=new StorageBufferAttribute(size*size,4),foam=new StorageBufferAttribute(size*size,4)
+  for(let i=0;i<state.count;i++)state.setW(i,Math.floor(i/size)%6<3?0:2.6)
+  const spray=createImpactPlumes(scene,{state,foam},{width:size,height:size,dx:.2})
+  let sites=0
+  const renderer={hasInitialized:()=>true,compute(pass:ComputeNode){sites=Number(pass.count)}} as unknown as WebGPURenderer
+  spray.update(renderer,0)
+  spray.prepare(renderer,camera)
+  assert.equal(sites,1024)
+  for(const mesh of scene.children){
+    assert.ok((mesh as Mesh<InstancedBufferGeometry>).geometry.instanceCount<=128*sites)
+  }
+  spray.dispose()
+  state.dispose()
+  foam.dispose()
+})

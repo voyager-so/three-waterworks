@@ -1,0 +1,61 @@
+import { Color, Vector3, type Scene } from 'three/webgpu'
+import { bakeWaterline, createOcean, type WaterLamp } from '../src'
+import {createPortAssets} from './port-assets'
+import {createTrawler} from './trawler'
+import {portRoute} from './port-route'
+import type {Runtime} from './runtime'
+
+export function createPort(scene:Scene,reflections:boolean):Runtime{
+  const port=createPortAssets(scene)
+  const trawler=createTrawler(scene)
+  const deck=[new Vector3(),new Vector3()]
+  const lamps:WaterLamp[]=[
+    ...port.lights.map(position=>({position,intensity:new Color(34,12,2.8)})),
+    ...port.beacons.map(position=>({position,intensity:new Color(11,.82,.21)})),
+    ...deck.map(position=>({position,intensity:new Color(13,5.7,1.4)})),
+  ]
+  const size=385
+  const waterline=bakeWaterline(port.colliders,size)
+  const ocean=createOcean(scene,{style:'sunset',lighting:'twilight',swellScale:.23,
+    size,waterline,reflections,lamps})
+  ocean.simulation.setHullScale(1.24)
+  const route=()=>portRoute(ocean.time)
+  function renderPose(){
+    const {x,z,vx,vz}=route()
+    const angle=Math.atan2(vx,vz)
+    const u=Math.sin(angle),v=Math.cos(angle)
+    const h=(a:number,b:number)=>ocean.elevation(x+u*a+v*b,z+v*a-u*b)
+    const fore=h(2.2,0),aft=h(-2.2,0),left=h(0,.9),right=h(0,-.9)
+    const y=.25*(fore+aft+left+right)
+    const root=trawler.root
+    root.position.set(x,y,z)
+    root.rotation.set(Math.atan2(aft-fore,4.4),angle,Math.atan2(left-right,1.8),'YXZ')
+    root.updateMatrixWorld(true)
+    for(let i=0;i<2;i++)deck[i].set(i?.48:-.48,2.136,-.161).applyMatrix4(root.matrixWorld)
+    trawler.update(ocean.time)
+    ocean.hulls[0].value.set(x,z,vx,vz)
+  }
+  renderPose()
+  return {
+    ocean,boat:route,get time(){return ocean.time},
+    step(renderer,dt,wake){
+      ocean.step(renderer,dt,{boat:wake?portRoute(ocean.time+Math.min(dt,.05)):null})
+    },
+    update(renderer,_offset,spray,foam){
+      renderPose()
+      ocean.update(renderer,ocean.time,{spray,foam})
+    },
+    cameraFloor(x,z){
+      const {position:p}=trawler.root
+      const range=Math.hypot(x-p.x,z-p.z)
+      return Math.max(port.cameraFloor(x,z),4.25*Math.max(0,Math.min(1,4.6-range)))
+    },
+    elevation:ocean.elevation,
+    splash(x,z,strength){
+      const i=Math.round((x+32)*6),j=Math.round((z+32)*6)
+      if(i>=0&&i<size&&j>=0&&j<size&&waterline[j*size+i]>=0)ocean.splash(x,z,strength)
+    },
+    grid:size,transmission:false,reflections,
+    dispose(){ocean.dispose();trawler.dispose();port.dispose()},
+  }
+}

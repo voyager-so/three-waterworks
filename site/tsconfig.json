@@ -1,0 +1,11 @@
+{
+  "extends":"../tsconfig.json",
+  "compilerOptions":{
+    "allowImportingTsExtensions":true,
+    "paths":{
+      "three-waterworks":["../src/index.ts"],
+      "three-waterworks/react":["../src/react/index.ts"]
+    }
+  },
+  "include":["**/*.ts"]
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Three Waterworks · Floating a boat</title>
+<style>
+  body { margin: 0; background: #102637; color: #f1f6f6; font: 15px system-ui }
+  canvas { display: block }
+  aside { position: absolute; margin: 20px; padding: 11px 16px; background: #102637eb; border: 1px solid #5e7c8e; border-radius: 10px }
+  output { display: block; color: #c3e9ea; font-size: 13px; margin-top: 4px }
+</style>
+<body>
+<aside>Launch and cargo<output>Starting WebGPU</output></aside>
+<script type="module">
+  import('./main.ts').catch(error => { document.querySelector('output').textContent = error.message })
+</script>
+</body>
+</html>

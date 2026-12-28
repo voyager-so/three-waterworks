@@ -1,0 +1,210 @@
+import { StorageBufferAttribute, type Node, type WebGPURenderer } from 'three/webgpu'
+import { Fn, instanceIndex, storage, uniform, wgslFn } from 'three/tsl'
+
+export interface SpectrumOptions {
+  /** Number of samples along each axis, power of two. */
+  size: number
+  /** Period of the square patch in metres. */
+  length: number
+  /** Wind speed in m/s at ten metres above water. */
+  windSpeed?: number
+  /** Direction of travel in radians from +X toward +Z. */
+  direction?: number
+  /** Distance over which the wind blows in metres. */
+  fetch?: number
+  /** Uniform still-water depth in metres. */
+  depth?: number
+  /** Use independent integer seeds for overlapping cascades. */
+  seed?: number
+  /** Include wavelengths in [minWavelength, maxWavelength), metres. */
+  minWavelength?: number
+  maxWavelength?: number
+  /** Horizontal orbital displacement scale. Positive compresses crests. */
+  choppiness?: number
+}
+
+export interface Spectrum {
+  size: number
+  length: number
+  /** Each texel contains h0(k) and conjugate(h0(-k)), in metres. */
+  coefficients: Float32Array
+  /** kx, kz, angular frequency, choppiness * coth(kd) / k. */
+  dispersion: Float32Array
+  /** Expected mean square elevation of the represented modes, m². */
+  variance: number
+}
+
+const gravity = 9.81
+const capillary = .073 / 1025 // surface tension / seawater density
+const tau = 2 * Math.PI
+
+/** Fetch-limited JONSWAP with TMA finite-depth attenuation. Surface tension
+ * enters the dispersion and its derivative. The short-wave tail remains an
+ * extrapolation of JONSWAP, not a separate wind-ripple source model. */
+export function makeSpectrum(options: SpectrumOptions): Spectrum {
+  const {
+    size: n, length, windSpeed = 10, direction = .7, fetch = 100000, depth = 100,
+    seed = 1, minWavelength = 0, maxWavelength = Infinity, choppiness = 1.1,
+  } = options
+  if (!Number.isInteger(n) || n < 4 || n > 4096 || (n & (n - 1)) !== 0) {
+    throw RangeError('Expected a power-of-two spectrum size in [4,4096]')
+  }
+  if (![length, windSpeed, direction, fetch, depth, minWavelength, choppiness].every(Number.isFinite)
+    || !Number.isSafeInteger(seed) || length <= 0 || windSpeed <= 0 || fetch <= 0 || depth <= 0
+    || minWavelength < 0 || !(maxWavelength > minWavelength)) throw RangeError('Invalid spectrum parameters')
+
+  const coefficients = new Float32Array(n * n * 4)
+  const dispersion = new Float32Array(n * n * 4)
+  const g = gravity
+  const alpha = .076 * (windSpeed * windSpeed / (g * fetch)) ** .22
+  const peak = 22 * Math.cbrt(g * g / (windSpeed * fetch))
+  const dx = Math.cos(direction), dz = Math.sin(direction)
+  const dk = tau / length
+  let variance = 0
+  // Fixed sequence per grid point, including discarded bands. Splitting one
+  // grid into disjoint bands with the same seed reproduces its coefficients.
+  let state = seed >>> 0
+  const random = () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let h = Math.imul(state ^ (state >>> 15), 1 | state)
+    h ^= h + Math.imul(h ^ (h >>> 7), h | 61)
+    return ((h ^ (h >>> 14)) >>> 0) / 4294967296
+  }
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n; x++) {
+      const a = random(), b = random()
+      const i = 4 * (z * n + x)
+      const ix = x < n / 2 ? x : x - n
+      const iz = z < n / 2 ? z : z - n
+      const radius = Math.sqrt(ix * ix + iz * iz)
+      // Radial Nyquist cut removes self-conjugate modes and keeps derivatives
+      // odd across k=0. DC is zero, fixing the mean water level.
+      if (radius === 0 || radius >= n / 2) continue
+      const wavelength = length / radius
+      if (wavelength < minWavelength || wavelength >= maxWavelength) continue
+      const k = radius * dk
+      const kd = k * depth
+      const th = Math.tanh(kd)
+      const restoring = (g + capillary * k * k) * k
+      const omega = Math.sqrt(restoring * th)
+      const group = ((g + 3 * capillary * k * k) * th + restoring * depth * (1 - th * th)) / (2 * omega)
+      dispersion[i] = ix * dk
+      dispersion[i + 1] = iz * dk
+      dispersion[i + 2] = omega
+      dispersion[i + 3] = choppiness / (k * th)
+
+      // Integral of 2 cos²(theta)/pi over the forward hemisphere is one.
+      const cosine = (ix * dx + iz * dz) / radius
+      if (cosine <= 0) continue
+      const spread = 2 / Math.PI * cosine * cosine
+      const sigma = omega < peak ? .07 : .09
+      const r = Math.exp(-.5 * ((omega - peak) / (sigma * peak)) ** 2)
+      const density = alpha * g * g * omega ** -5 * Math.exp(-1.25 * (peak / omega) ** 4) * 3.3 ** r
+      const tma = th * th / (1 + (kd < 20 ? 2 * kd / Math.sinh(2 * kd) : 0))
+      // dω dθ = (dω/dk) dkx dkz / k. Each travelling mode contributes
+      // 2|h0|² to variance after adding the Hermitian mirror.
+      const energy = density * tma * spread * group * dk * dk / k
+      variance += energy
+      const amplitude = Math.sqrt(-.5 * energy * Math.log1p(-a))
+      coefficients[i] = amplitude * Math.cos(tau * b)
+      coefficients[i + 1] = amplitude * Math.sin(tau * b)
+      const mirror = 4 * (((n - z) % n) * n + (n - x) % n)
+      coefficients[mirror + 2] = coefficients[i]
+      coefficients[mirror + 3] = -coefficients[i + 1]
+    }
+  }
+  return { size: n, length, coefficients, dispersion, variance }
+}
+
+/** CPU oracle. Each complex IFFT yields two real fields by linearity:
+ * IFFT(F + iG) = f + ig. DC is first. Use positive exponent and divide by
+ * n² after the transform. A = (height, Dx, Dz, hx), B = (hz, Dxx, Dxz, Dzz).
+ * Derivatives of horizontal displacement exclude the identity matrix. */
+export function evolveSpectrum(spectrum: Spectrum, time: number): [Float32Array, Float32Array] {
+  if (!Number.isFinite(time)) throw RangeError('Invalid spectrum time')
+  const { coefficients: c, dispersion: d, size: n } = spectrum
+  const a = new Float32Array(c.length), b = new Float32Array(c.length)
+  const scale = n * n
+  for (let i = 0; i < c.length; i += 4) {
+    const x = d[i], z = d[i + 1], phase = d[i + 2] * time, chop = d[i + 3]
+    const cos = Math.cos(phase), sin = Math.sin(phase)
+    // h0(k) exp(-iωt) + conjugate(h0(-k)) exp(iωt)
+    const re = scale * ((c[i] + c[i + 2]) * cos + (c[i + 1] - c[i + 3]) * sin)
+    const im = scale * ((c[i + 1] + c[i + 3]) * cos - (c[i] - c[i + 2]) * sin)
+    const dx = x * chop, dz = z * chop
+    a[i] = re * (1 - dx)
+    a[i + 1] = im * (1 - dx)
+    a[i + 2] = -z * chop * im - x * re
+    a[i + 3] = z * chop * re - x * im
+    b[i] = -im * (z - x * dx)
+    b[i + 1] = re * (z - x * dx)
+    b[i + 2] = -x * dz * re + z * dz * im
+    b[i + 3] = -x * dz * im - z * dz * re
+  }
+  return [a, b]
+}
+
+const wave = wgslFn(`fn waveAmplitude(c:vec4f, omega:f32, t:f32, scale:f32)->vec2f{
+  let angle=omega*t;
+  let delta=c.xy-c.zw;
+  // Preserve spectral energy on adapters with approximate trigonometry.
+  let rotation=normalize(vec2f(cos(angle),sin(angle)));
+  return scale*((c.xy+c.zw)*rotation.x+vec2f(delta.y,-delta.x)*rotation.y);
+}`)
+
+const packA = wgslFn(`fn wavePackA(h:vec2f,d:vec4f)->vec4f{
+  let ih=vec2f(-h.y,h.x);
+  return vec4f(h*(1.-d.x*d.w), ih*(d.y*d.w)-h*d.x);
+}`)
+
+const packB = wgslFn(`fn wavePackB(h:vec2f,d:vec4f)->vec4f{
+  let ih=vec2f(-h.y,h.x);
+  return vec4f(ih*(d.y-d.x*d.x*d.w), -(h*d.x+ih*d.y)*(d.y*d.w));
+}`)
+
+/** One dispatch writes both inputs for a pair of dual-complex inverse FFTs.
+ * The buffers may be transformed in place between calls to update(). */
+export function createSpectrumDispatch({ size, coefficients, dispersion }: Spectrum) {
+  const count = size * size
+  const seed = new StorageBufferAttribute(coefficients, 4)
+  const info = new StorageBufferAttribute(dispersion, 4)
+  const a = new StorageBufferAttribute(count, 4), b = new StorageBufferAttribute(count, 4)
+  const t = uniform(0), scale = uniform(count)
+  const c = storage(seed, 'vec4').toReadOnly(), d = storage(info, 'vec4').toReadOnly()
+  const first = storage(a, 'vec4'), second = storage(b, 'vec4')
+  const pass = Fn(() => {
+    const i = instanceIndex
+    const mode = d.element(i).toVar()
+    const h = (wave({ c: c.element(i), omega: mode.z, t, scale }) as Node<'vec2'>).toVar()
+    first.element(i).assign(packA({ h, d: mode }))
+    second.element(i).assign(packB({ h, d: mode }))
+  })().compute(count).setName('Spectral wave evolution')
+  let disposed = false
+  return {
+    a, b, pass,
+    prepare(time: number) {
+      if (disposed) throw Error('Spectrum pass has been disposed')
+      if (!Number.isFinite(time)) throw RangeError('Invalid spectrum time')
+      t.value = time
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      pass.dispose()
+      for (const buffer of [seed, info, a, b]) buffer.dispose()
+    },
+  }
+}
+
+/** Standalone evolution keeps the same API as the batched ocean. */
+export function createSpectrumPass(spectrum: Spectrum) {
+  const { a, b, pass, prepare, dispose } = createSpectrumDispatch(spectrum)
+  return {
+    a, b,
+    update(renderer: WebGPURenderer, time: number) {
+      prepare(time)
+      renderer.compute(pass)
+    },
+    dispose,
+  }
+}

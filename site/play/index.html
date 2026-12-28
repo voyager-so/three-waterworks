@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Playground · Three Waterworks</title>
+</head><body>
+<header></header>
+<main class="workspace">
+  <div class="stage"><img alt="" class="poster"></div>
+  <aside>
+    <div class="row"><h1>Playground</h1><button id="reset">Reset</button></div>
+    <div class="pair">
+      <label>Water<select id="type"></select></label>
+      <label>Look<select id="look"></select></label>
+    </div>
+    <div id="sliders"></div>
+    <label class="row tint">Water colour<span id="hex"></span><input type="color" id="color"></label>
+    <button id="random"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 5h3c4 0 5 10 10 10h3m-3-3 3 3-3 3M2 15h3q2 0 3-2m4-6q1-2 3-2h3m-3-3 3 3-3 3"/></svg>Randomise</button>
+    <div class="actions"><button id="code" class="primary">Copy code</button><button id="share">Share link</button></div>
+  </aside>
+</main>
+<script type="module" src="./play.ts"></script>
+</body></html>

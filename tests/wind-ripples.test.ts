@@ -1,0 +1,72 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { PerspectiveCamera, Scene, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu'
+import { createOcean } from '../src/index.js'
+import { windBands } from '../src/wind-ripples.js'
+
+function footprint(dx:number,dy:number,angle=0){
+  const cx=Math.cos(angle),sx=Math.sin(angle)
+  let resolved=0,lost=0
+  for(const {kx,kz,slope,omega} of windBands){
+    const du=(kx*cx+kz*sx)*dx,dv=(-kx*sx+kz*cx)*dy
+    const gain=Math.exp(-.13*(du*du+dv*dv)-(omega*.02)**2/24)
+    resolved+=slope*slope*gain*gain*.5
+    lost+=slope*slope*(1-gain*gain)*.5
+  }
+  return {resolved,lost}
+}
+
+test('directional ripple filtering preserves total phase-averaged variance and favours resolved directions',()=>{
+  const exposure=footprint(0,0)
+  assert.ok(exposure.lost>0&&exposure.lost<.0002)
+  const total=windBands.reduce((sum,b)=>sum+.5*b.slope*b.slope,0)
+  assert.ok(total>.008&&total<.011)
+  let previous=Infinity
+  for(const metres of [0,.001,.01,.02,.04,.1,.3,1]){
+    const {resolved,lost}=footprint(metres,metres)
+    assert.ok(resolved<previous)
+    assert.ok(Math.abs(resolved+lost-total)<1e-14)
+    previous=resolved
+  }
+  assert.ok(previous<total*1e-5)
+  const across=footprint(.14,.01,Math.PI*.8)
+  const along=footprint(.14,.01,Math.PI*.3)
+  assert.ok(across.resolved>along.resolved*1.2)
+})
+
+test('phase speeds follow gravity and surface tension across the sub-metre gap',()=>{
+  let previous=Infinity
+  for(const {kx,kz,omega} of windBands){
+    const k=Math.hypot(kx,kz)
+    const speed=omega/k
+    assert.ok(speed<previous)
+    assert.ok(Math.abs(omega*omega/k-9.81-.000073*k*k)<1e-10)
+    assert.ok(omega<Math.PI*24)
+    previous=speed
+  }
+})
+
+test('ocean shaders share one resolved slope for reflection, refraction and local lighting',()=>{
+  const canvas={width:960,height:576,style:{},addEventListener(){},removeEventListener(){}} as unknown as HTMLCanvasElement
+  const renderer=new WebGPURenderer({canvas})
+  Object.assign(renderer.backend,{renderer})
+  Object.assign(renderer,{_bindings:{getSharedBindGroup:(g:unknown)=>g}})
+  const scene=new Scene()
+  for(const enabled of [false,true]){
+    const ocean=createOcean(scene,{size:129,windRipples:enabled,reflections:true,transmission:true,foamHistory:true,volumetricSky:true})
+    const builder=new WGSLNodeBuilder(ocean.mesh,renderer) as WGSLNodeBuilder & {
+      build():void;fragmentShader:string
+    }
+    builder.scene=scene
+    builder.camera=new PerspectiveCamera()
+    builder.build()
+    const shader=builder.fragmentShader
+    assert.equal(shader.includes('fn windRipples'),enabled)
+    assert.equal(shader.includes('0.70*variance'),enabled)
+    assert.equal(shader.includes('let detail = 0.082'),!enabled)
+    assert.equal(shader.match(/= windRipples\(/g)?.length??0,enabled?1:0)
+    assert.equal(shader.match(/sceneRipple\(/g)?.length??0,enabled?0:1)
+    for(const name of ['mirrorCoords','oceanRefract','oceanColor'])assert.ok(shader.includes('fn '+name))
+    ocean.dispose()
+  }
+})

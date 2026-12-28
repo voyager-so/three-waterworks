@@ -1,0 +1,80 @@
+{
+  "name": "three-waterworks",
+  "version": "0.1.0",
+  "sideEffects": false,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voyager-so/three-waterworks.git"
+  },
+  "license": "(MIT OR Apache-2.0)",
+  "scripts": {
+    "dev": "vite",
+    "check": "tsc --noEmit",
+    "build": "vite build --base=./",
+    "build:site": "tsc -p site && vite build --config site/vite.config.ts && vite build --outDir dist/site/scenes --base=/three-waterworks/scenes/",
+    "test:site": "npm run build:lib && node --import tsx --test site/test.mjs",
+    "smoke:site": "node site/browser.mjs",
+    "test": "node tests/unit.mjs",
+    "smoke": "node tests/browser.mjs",
+    "smoke:isolated": "node tests/isolated.mjs",
+    "standalone": "npm run build && node scripts/standalone.mjs",
+    "capture": "node --import tsx scripts/capture.mjs",
+    "profile": "node --import tsx scripts/profile.mjs",
+    "gallery": "node scripts/gallery.mjs",
+    "reel": "node scripts/reel.mjs",
+    "check:gallery": "node tests/gallery.mjs",
+    "smoke:tank": "node tests/tank-probe.mjs",
+    "smoke:container": "node tests/container-probe.mjs",
+    "smoke:turnover": "node tests/turnover.mjs",
+    "build:lib": "tsc --project tsconfig.lib.json",
+    "prepack": "npm run build:lib && node scripts/check-lib.mjs",
+    "prepublishOnly": "node scripts/guard-publish.mjs",
+    "check:package": "node scripts/test-package.mjs",
+    "sheet": "node --import tsx scripts/sheet.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js"
+    },
+    "./react": {
+      "types": "./lib/react/index.d.ts",
+      "import": "./lib/react/index.js"
+    }
+  },
+  "peerDependencies": {
+    "three": "0.188.x",
+    "react": "^19.0.0",
+    "@react-three/fiber": "^9.8.2"
+  },
+  "devDependencies": {
+    "@react-three/fiber": "^9.8.2",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.188.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "0.188.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "types": "./lib/index.d.ts",
+  "files": [
+    "lib",
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
+  ],
+  "description": "WebGPU water for Three.js games, from breaking surf and boat wakes to rivers and particle splashes.",
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "@react-three/fiber": {
+      "optional": true
+    }
+  }
+}

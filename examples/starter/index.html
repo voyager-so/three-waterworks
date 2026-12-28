@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launch · Three Waterworks</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; background: #082f41; color: white; font: 15px system-ui }
+  canvas { display: block; touch-action: none }
+  aside { position: fixed; left: 1rem; top: 1rem; padding: .8rem 1rem;
+    border-radius: .65rem; background: #062235d9; pointer-events: none }
+  output { display: block; font: bold 1rem monospace; margin-bottom: .3rem }
+</style>
+<aside>
+  <output>Starting WebGPU…</output>
+  WASD or arrows to drive · Tap water to splash
+</aside>
+<script type="module" src="./main.ts"></script>
+</html>

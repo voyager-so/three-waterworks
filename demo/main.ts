@@ -1,0 +1,420 @@
+import {viewerQuality} from './viewer-quality'
+import {flumeLayouts} from './flume-plan'
+import { bindGrab } from './tank-controls'
+import { stepCapture } from './step-capture'
+import { parsePreset, recordPreset } from './presets'
+import {destination} from './explore/course'
+import {bindInput,showControls} from './explore/input'
+import {createExplorer} from './explore/view'
+import { bindHelm } from './helm-controls'
+import {
+  ACESFilmicToneMapping, PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGPURenderer,
+} from 'three/webgpu'
+import { createRig } from './cameras'
+import { pickSurface } from './pick'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import type { SkyStyle } from '../src'
+import { BREAKER_PERIOD, breakerProfile } from '../src/breaker-profile'
+import { createRuntime, type Runtime } from './runtime'
+import { studies } from './studies'
+
+const el=<T extends HTMLElement=HTMLElement>(css:string)=>document.querySelector<T>(css)!
+const state=el('#state'), canvas=el<HTMLCanvasElement>('canvas')
+const params=new URLSearchParams(location.search)
+const initialStudy=params.get('scene')??'coast'
+const explore=destination(initialStudy,params.get('mode'))
+const embed=params.get('embed')==='1'
+if(embed){
+  el('.brand').hidden=el('#prev').hidden=el('#next').hidden=true
+}
+if(explore)showControls(explore,canvas)
+const shoaling=el<HTMLInputElement>('#shoaling')
+shoaling.checked=params.get('shoaling')==='1'
+const launch=el<HTMLButtonElement>('#launch')
+const experiment=el<HTMLSelectElement>('#experiment')
+const fit=el<HTMLSelectElement>('#fit')
+experiment.value=params.get('bounce')==='gpu'?'gpu':params.get('bounce')==='1'?'drop':'dam'
+fit.value=params.get('anisotropy')==='1'?'sheet':'round'
+const menu=el<HTMLSelectElement>('#study')
+for(const {id,name} of studies)menu.add(new Option(name,id))
+let current=0
+const cameraMode=el<HTMLSelectElement>('#camera')
+const pause=el('#pause'), panel=el('#panel')
+const wake=el<HTMLInputElement>('#wake'), spray=el<HTMLInputElement>('#spray')
+const sky=el<HTMLSelectElement>('#sky')
+const rain=el<HTMLInputElement>('#rain'), lightning=el<HTMLInputElement>('#lightning')
+const flow=el<HTMLInputElement>('#flow')
+const jets=el<HTMLInputElement>('#jets')
+const discharge=()=>studies[current].controls.jets?jets.valueAsNumber:flow.valueAsNumber
+const speed=el<HTMLInputElement>('#speed')
+const foamControl=el<HTMLInputElement>('#foam')
+const glow=el<HTMLInputElement>('#glow')
+const initialPreset=parsePreset(params)
+const layout=el<HTMLSelectElement>('#layout')
+for(const v of flumeLayouts)layout.add(new Option(v.label,v.id))
+if(initialPreset.layout)layout.value=initialPreset.layout
+const selectedLayout=()=>flumeLayouts[layout.selectedIndex].id
+for(const control of [jets,flow,rain,speed,foamControl,glow]){
+  const v=initialPreset[control.id as 'jets'|'flow'|'rain'|'speed'|'foam'|'glow']
+  if(v!==undefined)control.valueAsNumber=v
+}
+for(const control of [spray,wake,lightning]){
+  const v=initialPreset[control.id as 'spray'|'wake'|'lightning']
+  if(v!==undefined)control.checked=v
+}
+if(initialPreset.sky)sky.value=initialPreset.sky
+function saveSettings(){
+  if(location.protocol==='file:')return
+  const {id,controls}=studies[current]
+  if(id==='tank'&&experiment.value==='gpu')params.set('bounce','gpu')
+  else if(id==='tank'&&experiment.value==='drop')params.set('bounce','1')
+  else params.delete('bounce')
+  if((id==='tank'||id==='flume')&&fit.value==='sheet')params.set('anisotropy','1')
+  else params.delete('anisotropy')
+  if(id==='reef'&&shoaling.checked)params.set('shoaling','1')
+  else params.delete('shoaling')
+  recordPreset(params,id,{
+    glow:id==='night'?glow.valueAsNumber:undefined,
+    layout:id==='flume'?selectedLayout():undefined,
+    camera:cameraMode.value,speed:speed.valueAsNumber,foam:foamControl.valueAsNumber,
+    spray:spray.checked,wake:controls.wake?wake.checked:undefined,
+    phase:controls.phase?el<HTMLInputElement>('#phase').valueAsNumber:undefined,
+    sky:controls.sky?sky.value:undefined,flow:controls.flow||(experiment.value!=='dam'&&id==='tank')?flow.valueAsNumber:undefined,
+    rain:controls.rain?rain.valueAsNumber:undefined,jets:controls.jets?jets.valueAsNumber:undefined,
+    lightning:controls.rain?lightning.checked:undefined,
+  })
+  history.replaceState(null,'','?'+params+location.hash)
+}
+function fail(error:unknown){
+  console.error(error)
+  state.hidden=false
+  state.textContent='Could not start water. '+String(error)
+}
+async function init(){
+  if (!navigator.gpu) throw Error('Open in a WebGPU browser on localhost or HTTPS.')
+  const renderer=new WebGPURenderer({canvas,antialias:true,powerPreference:'high-performance'})
+  renderer.toneMapping=ACESFilmicToneMapping
+  await renderer.init()
+  if(!('isWebGPUBackend' in renderer.backend)) throw Error('A WebGPU adapter is required.')
+  const gpu=(renderer.backend as unknown as {device:GPUDevice}).device
+  gpu.addEventListener('uncapturederror',ev=>fail(ev.error.message))
+  renderer.onDeviceLost=()=>fail('WebGPU device lost. Reload to reconnect.')
+  const scene=new Scene(), camera=new PerspectiveCamera(46,1,.1,1100)
+  // Keep the requested orbit independent of camera collision correction.
+  const orbit=camera.clone()
+  const controls=new OrbitControls(orbit,canvas)
+  let dirty=true
+  const invalidate=()=>{dirty=true}
+  controls.addEventListener('change',invalidate)
+  panel.addEventListener('input',invalidate)
+  panel.addEventListener('change',invalidate)
+  const quality=viewerQuality(params,!!explore,gpu.adapterInfo?.vendor??'')
+  const rig=createRig(camera,orbit,controls)
+  function reset(){
+    invalidate()
+    cameraMode.value='orbit'
+    rig.reset(studies[current].id,selectedLayout())
+  }
+  function resize(){
+    invalidate()
+    if(explore){
+      camera.aspect=innerWidth/Math.max(1,innerHeight)
+      camera.fov=(explore==='coast'?64:50)+Math.max(0,1-camera.aspect)*31
+      camera.updateProjectionMatrix()
+    }else rig.resize(studies[current].id,innerWidth,innerHeight)
+    renderer.setPixelRatio(quality.ratio())
+    renderer.setSize(innerWidth,innerHeight,false)
+  }
+  resize()
+  window.addEventListener('resize',resize)
+  let runtime:Runtime
+  const manual=import.meta.env.DEV && params.has('manual')
+  let stopped=manual
+  let phaseOffset=0
+  const phase=el<HTMLInputElement>('#phase')
+  phase.oninput=()=>{
+    if(!stopped)toggle()
+    // Seek the crest, airborne effects and swash only. Preserve interactive impulses.
+    phaseOffset+=(phase.valueAsNumber-breakerProfile(0,runtime.time+phaseOffset).phase)*BREAKER_PERIOD
+    draw()
+  }
+  function toggle(){
+    invalidate()
+    stopped=!stopped
+    pause.textContent=stopped?'▷':'Ⅱ'
+    pause.title=stopped?'Play':'Pause'
+    pause.setAttribute('aria-label',pause.title)
+  }
+  if(manual){stopped=false;toggle()}
+  let explorer:ReturnType<typeof createExplorer>|undefined
+  const sample=explore?bindInput(canvas,()=>{
+    load(current)
+    draw()
+  },()=>{
+    const home=new URL('../',location.href)
+    if(!embed&&location.pathname.endsWith('/scenes/')&&document.referrer===home.href){
+      location.replace(home.href+'#explore')
+      return
+    }
+    params.delete('mode')
+    location.replace('?'+params+location.hash)
+  }):undefined
+  const helm=explore?undefined:bindHelm(()=>{
+    panel.hidden=true
+    el('#settings').setAttribute('aria-expanded','false')
+    cameraMode.value='follow'
+    saveSettings()
+    invalidate()
+    if(manual)draw()
+  },()=>change(current))
+  function gateLabel(){
+    if(studies[current].id==='flood'){
+      flow.parentElement!.firstChild!.textContent='Gate '+Math.round(80*(flow.valueAsNumber-.25))+'%'
+    }
+  }
+  flow.addEventListener('input',gateLabel)
+  let detachGrab:(()=>void)|undefined
+  // Never throw away a visitor's interactions for a cheaper simulation.
+  let interacted=false
+  const interact=()=>{interacted=true}
+  for(const event of ['pointerdown','wheel','keydown'])window.addEventListener(event,interact,true)
+  function load(index:number){
+    interacted=false
+    current=(index+studies.length)%studies.length
+    const {id,name,follow,controls:available}=studies[current]
+    phaseOffset=0
+    phase.valueAsNumber=breakerProfile(0,0).phase
+    el('#phase-row').hidden=!available.phase
+    menu.value=id
+    cameraMode.options[3].textContent=id==='dive'?'Look up':'Waterline'
+    cameraMode.options[1].textContent=follow
+    jets.parentElement!.hidden=!available.jets
+    cameraMode.options[4].hidden=!available.jets
+    cameraMode.options[5].hidden=id!=='surf'
+    cameraMode.options[6].hidden=cameraMode.options[7].hidden=id!=='dive'
+    shoaling.parentElement!.hidden=id!=='reef'
+    experiment.parentElement!.hidden=id!=='tank'
+    fit.parentElement!.hidden=id!=='tank'&&id!=='flume'
+    const game=id==='tank'&&experiment.value!=='dam'
+    launch.hidden=!game
+    flow.parentElement!.hidden=!available.flow&&!game
+    flow.parentElement!.firstChild!.textContent=game?'Launch power':id==='sail'?'Wind speed':id==='ford'?'Drive speed':id==='flood'?'Floodgate':id==='airlift'?'Descent':id==='ballast'?'Ship motion':id==='tide'||id==='beacon'?'Swell':'Discharge'
+    gateLabel()
+    rain.parentElement!.hidden=lightning.parentElement!.hidden=!available.rain
+    layout.parentElement!.hidden=id!=='flume'
+    sky.parentElement!.hidden=!available.sky
+    wake.parentElement!.firstChild!.textContent=id==='night'?'Hull and paddles':id==='ford'?'Vehicle drag':id==='airlift'?'Rotor wash':'Boat wake'
+    wake.parentElement!.hidden=!available.wake
+    glow.parentElement!.hidden=id!=='night'
+    detachGrab?.()
+    foamControl.parentElement!.hidden=spray.parentElement!.hidden=id==='flume'||id==='tank'||id==='ballast'
+    el('#restart').hidden=id!=='flume'&&id!=='tank'&&id!=='ballast'&&id!=='flood'&&id!=='beacon'&&id!=='ford'
+    el('#restart').textContent=game?'Repeat drop':id==='flume'?'Restart surge':id==='ford'?'Restart crossing':id==='beacon'?'Restart storm':id==='flood'?'Drain and restart':id==='ballast'?'Reset ballast':'Restart dam break'
+    runtime?.dispose()
+    quality.reset()
+    const {water,spacing,reflections}=quality.options(id)
+    runtime=createRuntime(scene,id,params.get('transmission')!=='off',reflections,{
+      explore:!!explore,
+      spacing,
+      flow:discharge(),layout:selectedLayout(),anisotropy:fit.value==='sheet',bounce:game&&experiment.value==='gpu'?'gpu':game,
+      water,shoaling:id==='reef'&&shoaling.checked,
+    })
+    detachGrab=runtime.grab?bindGrab(canvas,camera,runtime.grab):undefined
+    helm?.attach(runtime)
+    if(explore)explorer=createExplorer(explore,runtime)
+    runtime.rain?.setIntensity(rain.valueAsNumber)
+    runtime.rain?.setLightning(lightning.checked)
+    el('h1').textContent=game?(experiment.value==='gpu'?'GPU ball drop':'Ball drop'):name
+    el('#hint').textContent=id==='night'?'Tap the water to light up the plankton':id==='flume'?'Drag to orbit · Change the obstacle in Controls to repeat the surge':id==='flood'?'G opens or closes the gate · Tap floodwater to splash':id==='ballast'?'Drag to orbit · Adjust ship motion in Controls':id==='tank'?'Drag the sphere to displace water · Drag elsewhere to orbit':id==='ice'?'Drag to orbit · Tap a floe to split it':'Drag to orbit · Scroll to zoom · Tap water to splash'
+    if(explore)controls.enabled=false
+    else{
+      rig.resize(id,innerWidth,innerHeight)
+      reset()
+    }
+    el('#count').textContent='WATER STUDY   /   '+String(current+1).padStart(2,'0')
+  }
+  load(Math.max(0,studies.findIndex(s=>s.id===initialStudy)))
+  function rebuildQuality(){
+    const mode=cameraMode.value
+    load(current)
+    cameraMode.value=mode
+    draw()
+  }
+  el('#quality').onchange=()=>{
+    quality.choose()
+    resize()
+    rebuildQuality()
+  }
+  document.addEventListener('visibilitychange',quality.reset)
+  if(initialPreset.camera)cameraMode.value=initialPreset.camera
+  if(initialPreset.phase!==undefined){
+    phase.valueAsNumber=initialPreset.phase
+    phaseOffset=(phase.valueAsNumber-breakerProfile(0,0).phase)*BREAKER_PERIOD
+  }
+  panel.addEventListener('change',saveSettings)
+  function draw(){
+    const foam=el<HTMLInputElement>('#foam').valueAsNumber
+    const sceneTime=runtime.time+phaseOffset
+    if(studies[current].id==='surf' && document.activeElement!==phase)
+      phase.valueAsNumber=breakerProfile(0,sceneTime).phase
+    runtime.viewMode?.(cameraMode.value)
+    runtime.weather?.(renderer,sky.value as SkyStyle)
+    runtime.prepare?.(renderer,camera,spray.checked)
+    if(runtime.ocean)runtime.ocean.glow.value=glow.valueAsNumber
+    runtime.update(renderer,phaseOffset,spray.checked,foam,discharge())
+    if(runtime.readings&&!runtime.pilot?.pose)el('#hint').textContent=runtime.readings()
+    helm?.display()
+    if(explorer)explorer.place(camera)
+    else rig.place(studies[current].id,cameraMode.value,runtime,phaseOffset)
+    if(runtime.render)runtime.render(renderer,camera)
+    else renderer.render(scene,camera)
+    dirty=false
+  }
+  function advance(dt:number){
+    runtime.viewMode?.(cameraMode.value)
+    if(explorer)explorer.advance(dt,sample!,()=>runtime.step(renderer,1/60,wake.checked,discharge(),camera))
+    else runtime.step(renderer,dt,wake.checked,discharge(),camera)
+  }
+  function change(i:number){
+    load(i)
+    saveSettings()
+    draw()
+  }
+  launch.onclick=()=>{
+    runtime.bounce?.launch(discharge())
+    invalidate()
+    if(manual)draw()
+  }
+  el('#restart').onclick=()=>change(current)
+  shoaling.onchange=experiment.onchange=fit.onchange=layout.onchange=()=>change(current)
+  menu.onchange=()=>change(menu.selectedIndex)
+  el('#next').onclick=()=>change(current+1)
+  el('#prev').onclick=()=>change(current-1)
+  rain.oninput=()=>runtime.rain?.setIntensity(rain.valueAsNumber)
+  lightning.onchange=()=>runtime.rain?.setLightning(lightning.checked)
+  pause.onclick=toggle
+  el('#settings').onclick=()=>{
+    panel.hidden=!panel.hidden
+    el('#settings').setAttribute('aria-expanded',String(!panel.hidden))
+  }
+  el('#reset').onclick=()=>{reset();saveSettings()}
+  cameraMode.onchange=()=>{if(cameraMode.value==='orbit')reset()}
+  window.addEventListener('keydown',e=>{
+    if(explore||e.target!==document.body)return
+    if(studies[current].id==='flood'&&e.code==='KeyG'&&!e.repeat){
+      flow.valueAsNumber=flow.valueAsNumber===.25?1.5:.25
+      gateLabel()
+      saveSettings()
+      invalidate()
+    }
+    if(e.code==='Space'){e.preventDefault();toggle()}
+    if(!embed&&e.code==='ArrowRight')change(current+1)
+    if(!embed&&e.code==='ArrowLeft')change(current-1)
+    if(e.code==='KeyH')el('#ui').hidden=!el('#ui').hidden
+  })
+  const start=new Vector2(), pointer=new Vector2(), ray=new Raycaster()
+  const hit=new Vector3()
+  canvas.addEventListener('pointerdown',e=>start.set(e.clientX,e.clientY))
+  canvas.addEventListener('pointerup',e=>{
+    if(explorer||runtime.grab||start.distanceTo(pointer.set(e.clientX,e.clientY))>5)return
+    ray.setFromCamera(pointer.set(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera)
+    if(!runtime.pickSolid?.(ray,hit)&&!pickSurface(ray.ray,runtime.elevation,hit))return
+    runtime.splash(hit.x,hit.z,1.4)
+    if(runtime.bounce)invalidate()
+  })
+  let measuring=false
+  type Samples={frames?:number;warmup?:number}
+  async function measure(kind:'wall'|'gpu'|'layers',options:Samples){
+    if(!manual)throw Error('Append ?manual to measure without the animation loop')
+    if(measuring)throw Error('Measurement already running')
+    measuring=true
+    const start=runtime.time,initial=runtime
+    function simulate(){
+      if(initial!==runtime)throw Error('Scene changed while measuring')
+      advance(1/60)
+    }
+    try{
+      let result
+      if(kind==='wall'){
+        const {benchmark}=await import('./benchmark')
+        result=await benchmark({...options,canvas,device:gpu,simulate,render:draw})
+      }else{
+        const {profileGPU,profileOceanLayers}=await import('./gpu-profile')
+        if(kind==='layers'){
+          draw()
+          result=await profileOceanLayers(renderer,scene,camera,options)
+        }else result=await profileGPU(renderer,()=>{simulate();draw()},options)
+      }
+      if(initial!==runtime)throw Error('Scene changed while measuring')
+      return {...result,scene:studies[current].id,start,phaseOffset,camera:cameraMode.value,
+        phase:studies[current].id==="surf"?Number((breakerProfile(0,0).phase+phaseOffset/BREAKER_PERIOD).toFixed(3)):undefined,
+        eye:camera.position.toArray(),orientation:camera.quaternion.toArray(),fov:camera.fov,
+        rain:runtime.rain?rain.valueAsNumber:undefined,lightning:!!runtime.rain&&lightning.checked,
+        sky:runtime.weather?sky.value:undefined,flow:!flow.parentElement!.hidden||!jets.parentElement!.hidden?discharge():undefined,spray:spray.checked,wake:!wake.parentElement!.hidden&&wake.checked,foam:el<HTMLInputElement>('#foam').valueAsNumber,
+        ...runtime.waterSettings,shoaling:!!runtime.shoaling,anisotropy:fit.value==='sheet',bounce:runtime.bounce?.mode==='gpu'?'gpu':!!runtime.bounce,
+        transmission:runtime.transmission,reflections:runtime.reflections,grid:runtime.grid}
+    }finally{measuring=false}
+  }
+  if(import.meta.env.DEV) Object.assign(window,{lab:{
+    renderer,draw,change,splash:(x:number,z:number,strength=1.4)=>runtime.splash(x,z,strength),get pose(){return runtime.pilot?.pose},get ocean(){return runtime.ocean},
+    async exploration(){
+      if(!explorer)return
+      const {x,y,z}=camera.position
+      const ground=runtime.shore?.bed(x,z)??runtime.cameraFloor(x,z)
+      const water=await runtime.sampleWater?.(renderer,x,z)??runtime.elevation(x,z)
+      return {pose:explorer.pose,eye:{x,y,z},water,ground}
+    },
+    get impactor(){
+      const ball=runtime.grab?.sphere()??runtime.bounce?.sphere?.()
+      if(!ball)return
+      const projected=new Vector3(ball.x,ball.y,ball.z).project(camera)
+      return {...ball,px:(projected.x+1)*innerWidth/2,py:(1-projected.y)*innerHeight/2}
+    },
+    benchmark:(options:Samples & {cadence?:boolean}={})=>measure('wall',options),
+    profile:({layers,...options}:Samples & {layers?:boolean}={})=>measure(layers?'layers':'gpu',options),
+    capture(n:number){
+      if(!manual||measuring)throw Error('Captures require an idle manual session')
+      const initial=runtime
+      const check=()=>{if(initial!==runtime)throw Error('Scene changed while capturing')}
+      return stepCapture(n,()=>{check();advance(1/60)},()=>{check();draw()},()=>gpu.queue.onSubmittedWorkDone(),initial.bounce?.sync)
+    },
+    captureSpheres(){
+      if(!manual||measuring||!runtime.renderSpheres)throw Error('Expected a manual ellipsoid capture')
+      // Reuse the last draw's camera, lighting and buffers without advancing the solver.
+      runtime.renderSpheres(renderer,camera)
+      return gpu.queue.onSubmittedWorkDone()
+    },
+    ticks(n:number){for(let i=0;i<n;i++)advance(1/60);draw()},
+  }})
+  if(params.has('clean'))el('#ui').hidden=true
+  let last=performance.now(), startFPS=last, frames=0
+  function loop(now:number){
+    if(!stopped){
+      const id=studies[current].id
+      // A late particle frame must not make the next one pay for every
+      // missed 120 Hz solve. Discard excess wall time in live playback.
+      const rate=speed.valueAsNumber
+      const limit=id==='tank'||id==='flume'?Math.max(1,rate)/60:.05
+      advance(Math.min(limit,Math.max(0,(now-last)*.001)*rate))
+    }
+    last=now
+    if(!stopped||dirty)draw()
+    if(stopped)quality.reset()
+    else if(!document.hidden&&quality.slower(now)){
+      resize()
+      // Apply structural changes once, after the resolution step. Active
+      // visitors and explorers get these on their next reset or scene.
+      if(quality.level==='low'&&!interacted&&!explore)rebuildQuality()
+    }
+    if(now-startFPS>=650){
+      el('#fps').textContent=stopped?'Paused':Math.round(frames*1000/(now-startFPS))+' FPS'
+      frames=0;startFPS=now
+    }
+    frames++
+    if(!manual)requestAnimationFrame(loop)
+  }
+  state.hidden=true
+  loop(last)
+  canvas.dataset.ready='yes'
+}
+init().catch(fail)

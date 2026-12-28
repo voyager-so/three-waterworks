@@ -1,0 +1,257 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src data:; img-src data:">
+<title>Water studies · Three Waterworks</title>
+<style>
+:root{color-scheme:dark;--ink:#f1f5f5;--muted:#a3b2bc;--line:#2b383f;--accent:#88e1d3;--panel:#131d23;--mono:ui-monospace,'SFMono-Regular',Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#0b1115;color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{width:min(94%,1500px);margin:auto}
+header,footer,.row,.bar,.brand{display:flex;align-items:center}
+header,footer,.row{justify-content:space-between}
+header{padding:24px 0;margin-bottom:28px;border-bottom:1px solid var(--line)}
+.brand{gap:14px;letter-spacing:-.035em;font-size:20px;font-weight:600}
+.brand span{font-weight:400;color:var(--muted);font-size:16px;border-left:1px solid var(--line);padding-left:16px;letter-spacing:0}
+svg{display:block;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7;width:20px;height:20px;flex-shrink:0}
+.brand svg{width:36px;height:32px;color:var(--accent);stroke-width:2.3}
+.over,.meta{font:12px/1.5 var(--mono);color:var(--muted)}
+.over{letter-spacing:.12em;text-transform:uppercase;font-size:11px}
+.accent{color:var(--accent)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(285px,24vw,374px);gap:clamp(20px,2.6vw,46px)}
+article,aside{min-width:0}
+#player{overflow:hidden;background:var(--panel);border-radius:9px}
+#frame{aspect-ratio:var(--ratio,1.7777778);background:#070e12;position:relative;isolation:isolate;overflow:hidden}
+video,.still{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain}
+video{cursor:pointer}
+button,select{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button{padding:0}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+button:hover,select:hover{color:var(--accent)}
+.bar{padding:6px 12px;min-height:56px;gap:3px}
+.bar button{display:grid;place-items:center;min-width:36px;min-height:40px;border-radius:6px}
+.bar button:hover,.wipe button[aria-pressed=true]{background:#27393f}
+#play{color:var(--accent);margin-right:3px}
+#play svg{width:23px;height:23px}
+#scrub{flex:1;min-width:32px;height:32px;margin:0 12px;cursor:pointer;appearance:none;background:transparent;--p:0%}
+#scrub::-webkit-slider-runnable-track{height:4px;border-radius:10px;background:linear-gradient(to right,var(--accent) var(--p),#405058 var(--p))}
+#scrub::-webkit-slider-thumb{appearance:none;width:12px;height:12px;background:#f5ffff;border-radius:100%;margin-top:-4px}
+#scrub::-moz-range-track{height:4px;background:#405058}
+#scrub::-moz-range-progress{height:4px;background:var(--accent)}
+#scrub::-moz-range-thumb{background:white}
+#counter{color:#dee8e9;white-space:nowrap;min-width:6.2em;text-align:center;font-variant-numeric:tabular-nums}
+#speed{color:var(--ink);font:13px var(--mono);border-radius:3px;padding:5px;margin:0 5px}
+#speed option{background:#131d23}
+.about{margin:26px 0 18px}
+h1{font-size:clamp(30px,3vw,44px);letter-spacing:-.042em;line-height:1.12;font-weight:530;margin:8px 0 14px}
+p{margin:0;max-width:73ch;text-wrap:pretty}
+#description{font-size:clamp(16px,1.3vw,19px);color:#dee6e8}
+#note{font-size:14px;margin-top:10px;color:var(--muted)}
+aside>.row{margin:2px 0 14px}
+h2{font-size:17px;font-weight:550;letter-spacing:-.015em;margin:0}
+#list{display:grid;gap:6px}
+.item{display:flex;gap:14px;text-align:left;align-items:center;border-radius:7px;padding:10px;background:transparent;border:1px solid transparent}
+.item:hover{background:#172127}
+.item[aria-current=true]{background:#162a2e;border-color:#315455;color:var(--accent)}
+.item img{width:38%;max-width:130px;aspect-ratio:16/9;border-radius:4px;object-fit:contain}
+.item strong{display:block;line-height:1.3;letter-spacing:-.02em;font-size:16px;font-weight:530}
+.item small{display:block;margin-top:6px;font:11px/1.3 var(--mono);color:var(--muted)}
+aside p{font-size:13px;color:var(--muted);padding-top:18px;margin-top:18px;border-top:1px solid var(--line)}
+footer{margin:16px 0 32px;border-top:1px solid var(--line);padding-top:15px;font-size:13px;color:var(--muted);gap:15px;flex-wrap:wrap}
+.keys{display:flex;flex-wrap:wrap;gap:18px}
+kbd{font:11px var(--mono);border:1px solid #3b4a53;border-radius:4px;line-height:1;padding:4px 6px;margin-right:5px;color:#d2dee3}
+#loading{position:absolute;z-index:5;top:50%;left:50%;transform:translate(-50%,-50%);padding:10px 16px;border-radius:5px;background:#0c171fe6}
+[hidden]{display:none!important}
+#comparison{position:absolute;inset:0;--cut:50%;user-select:none}
+#left{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#seam{position:absolute;top:0;bottom:0;left:var(--cut);width:2px;transform:translateX(-50%);background:#fff;box-shadow:0 0 4px #0008}
+#seam svg{position:absolute;top:50%;width:36px;height:36px;background:#f5fafb;color:#172329;border-radius:50%;padding:5px;box-shadow:0 1px 6px #0005;transform:translate(-47%,-50%)}
+#compare{position:absolute;inset:0;margin:0;width:100%;height:100%;cursor:ew-resize;appearance:none;background:transparent;touch-action:pan-y}
+#compare::-webkit-slider-thumb{appearance:none;width:1px;height:1px}
+#compare::-moz-range-thumb{opacity:0}
+#compare::-moz-range-track{opacity:0}
+#compare:focus-visible{outline-width:3px}
+.wipe button{display:flex;gap:7px;padding:0 10px;font-size:13px}
+.wipe b{font:13px var(--mono);color:var(--accent)}
+#split{margin:0 auto}
+#player:fullscreen{display:flex;flex-direction:column;justify-content:center;background:#060b0e;border-radius:0}
+#player:fullscreen #frame{width:min(100%,calc((100vh - 56px)*var(--ratio,1.7777778)));margin:auto}
+#player:fullscreen .bar{background:var(--panel)}
+@media(min-width:1080px) and (max-height:850px){main{max-width:1270px}header{margin-bottom:18px;padding:16px 0}.about{margin-top:18px}.item{padding:7px 8px}h1{font-size:32px}}
+@media(max-width:930px){.layout{grid-template-columns:100%;gap:16px}#list{grid-template-columns:repeat(2,1fr);gap:3px}.about{margin:18px 0 0}.item{padding:7px;gap:10px}.item strong{font-size:15px}aside>.row{margin-bottom:7px}header{padding:16px 0;margin-bottom:18px}}
+@media(max-width:570px){main{width:92%}.bar{padding:3px 5px;min-height:46px;gap:0}.bar button{min-width:31px}#scrub{margin:0 6px}.brand{font-size:17px;gap:7px}.brand svg{width:28px}.brand span,.keys,.step{display:none!important}.over{font-size:10px}.meta{font-size:11px}.about>.row{align-items:flex-start;flex-wrap:wrap;gap:4px}#note{font-size:13px}#list{gap:8px}.item{flex-direction:column;align-items:start;gap:7px;padding:6px}.item img{width:100%;max-width:none}.item small{font-size:11px;margin-top:3px}.wipe button{font-size:12px;padding:0 7px;gap:4px}#speed{margin:0}footer{font-size:12px}}
+</style></head><body>
+<main>
+<header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 30"><path d="M2 10Q9 10 14 5T24 5T34 7M2 17Q9 17 14 12T24 12T34 14M2 24Q9 24 14 19T24 19T34 21"/></svg>Three Waterworks<span>Water studies</span></div><span class="over">Offline review</span></header>
+<div class="layout">
+<article>
+<div id="player">
+<div id="frame">
+<video muted playsinline loop preload="metadata" aria-label="Simulation footage"></video>
+<div id="comparison" hidden>
+<img class="still" id="right" alt=""><img class="still" id="left" alt="">
+<div id="seam"><svg viewBox="0 0 24 24"><path d="m8 8-4 4 4 4m8-8 4 4-4 4"/></svg></div>
+<input type="range" min="0" max="100" value="50" id="compare" aria-label="Comparison divider">
+</div>
+<div id="loading" class="meta" role="status">Loading footage…</div>
+</div>
+<div class="bar" id="motion">
+<button id="play" aria-label="Play" title="Play or pause (Space)"></button>
+<button id="back" class="step" title="Previous frame (Left arrow)" aria-label="Previous frame"><svg viewBox="0 0 24 24"><path d="M5 5v14m14-14L9 12l10 7z"/></svg></button>
+<button id="next" class="step" title="Next frame (Right arrow)" aria-label="Next frame"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l10 7-10 7z"/></svg></button>
+<input id="scrub" type="range" min="0" value="0" aria-label="Frame">
+<span class="meta" id="counter"></span>
+<select id="speed" aria-label="Playback speed" title="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option></select>
+<button id="expand" title="Full screen (F)" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg></button>
+</div>
+<div class="bar wipe" id="wipe" hidden>
+<button id="a"><b>A</b><span></span></button><button id="split">Split</button><button id="b"><b>B</b><span></span></button>
+</div>
+</div>
+<div class="about" aria-live="polite">
+<div class="row"><span id="tech" class="over accent"></span><span id="info" class="meta"></span></div>
+<h1 id="title"></h1><p id="description"></p><p id="note"></p>
+</div>
+</article>
+<aside><div class="row"><h2>Studies</h2><span class="meta" id="total"></span></div><nav id="list" aria-label="Select a study"></nav>
+<p>Captured from the WebGPU demos. Frame rates describe playback only. The clips use H.264. Stills use the captured PNGs.</p></aside>
+</div>
+<footer><div class="keys"><span><kbd id="digits"></kbd>Study</span><span><kbd>Space</kbd>Play or pause</span><span><kbd>← →</kbd>Frame or divider</span><span id="fullhint"><kbd>F</kbd>Full screen</span></div><span id="context"></span></footer>
+</main>
+<script>
+const studies=/*MANIFEST*/;
+const $=id=>document.getElementById(id),text=(id,value)=>$(id).textContent=value
+const video=document.querySelector('video'),comparison=$('comparison'),range=$('compare'),scrub=$('scrub')
+const mobile=matchMedia('(max-width:930px)')
+const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+const pad=n=>String(n).padStart(2,'0')
+const clips=studies.filter(s=>s.file).length
+let selected=-1,current,frame=0,generation=0,auto=!reduced.matches
+text('total',clips+' clips · '+(studies.length-clips)+' wipes')
+text('digits',studies.length>9?'PgUp PgDn':studies.length===1?'1':'1–'+studies.length)
+const nav=studies.map((s,i)=>{
+ const b=document.createElement('button')
+ b.className='item'
+ const img=document.createElement('img'),title=document.createElement('strong'),detail=document.createElement('small'),container=document.createElement('div')
+ title.textContent=s.name
+ img.src=s.poster||s.after;img.alt=''
+ detail.textContent=s.file?Number((s.frames/s.fps).toFixed(3))+' s  ·  '+s.fps+' fps':'A / B  ·  Drag to compare'
+ if(i<9)b.setAttribute('aria-keyshortcuts',String(i+1))
+ b.onclick=()=>select(i,true)
+ container.append(title,detail);b.append(img,container);$('list').append(b)
+ return b
+})
+function spinner(message=''){
+ $('loading').hidden=!message
+ text('loading',message)
+}
+function display(n){
+ frame=Math.max(0,Math.min(current.frames-1,n))
+ scrub.value=frame
+ scrub.setAttribute('aria-valuetext','Frame '+(frame+1)+' of '+current.frames)
+ scrub.style.setProperty('--p',100*frame/Math.max(current.frames-1,1)+'%')
+ text('counter',pad(frame+1)+' / '+pad(current.frames))
+}
+function seek(n){
+ if(!current.file||!Number.isFinite(video.duration))return
+ video.pause()
+ display(n)
+ video.currentTime=(frame+.35)/current.fps
+}
+function icon(){
+ const p=video.paused
+ $('play').innerHTML='<svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="'+(p?'M6 3v18l15-9z':'M5 4h5v16H5zM14 4h5v16h-5z')+'"/></svg>'
+ $('play').setAttribute('aria-label',p?'Play':'Pause')
+}
+function play(){
+ video.play().catch(e=>{if(e.name!=='AbortError')icon()})
+}
+function toggle(){
+ if(!current.file)return
+ auto=video.paused
+ if(auto)play();else video.pause()
+}
+function slide(n){
+ range.value=n
+ const cut=Number(range.value)
+ comparison.style.setProperty('--cut',cut+'%')
+ range.setAttribute('aria-valuetext',cut+'% '+current.a+', '+(100-cut)+'% '+current.b)
+ $('seam').hidden=cut===0||cut===100
+ for(const [id,pos] of [['a',100],['b',0],['split',50]])$(id).setAttribute('aria-pressed',String(cut===pos))
+}
+function select(i,go=false){
+ if(i<0||i>=studies.length||selected===i)return
+ const key=++generation
+ selected=i
+ current=studies[i]
+ const s=current,clip=!!s.file
+ document.getElementById('player').style.setProperty('--ratio',s.width/s.height)
+ nav.forEach((b,k)=>b.setAttribute('aria-current',String(k===i)))
+ text('title',s.name);text('tech',pad(i+1)+'  /  '+s.tech)
+ text('description',s.text);text('note',s.note)
+ text('info',s.size+(clip?'  ·  '+s.frames+' frames':'  ·  Matched stills'))
+ text('context',clip?(s.rate||'1×')+' simulation speed at normal playback':'Drag the divider or choose A or B')
+ video.pause();video.hidden=!clip;comparison.hidden=clip
+ $('motion').hidden=!clip;$('wipe').hidden=clip
+ $(clip?'motion':'wipe').append($('expand'))
+ spinner(clip?'Loading footage…':'Loading comparison…')
+ if(clip){
+   scrub.max=s.frames-1;display(0)
+   video.poster=s.poster
+   video.setAttribute('aria-label',s.name)
+   video.src=s.file
+   video.defaultPlaybackRate=Number($('speed').value)
+   video.playbackRate=video.defaultPlaybackRate
+   if(auto)play()
+ }else{
+   for(const [id,name] of [['a',s.a],['b',s.b]])$(id).querySelector('span').textContent=name
+   slide(50)
+   $('left').src=s.before;$('right').src=s.after
+   $('left').alt=s.a;$('right').alt=s.b
+   Promise.all([$('left').decode(),$('right').decode()]).then(()=>{if(key===generation)spinner()}).catch(()=>{if(key===generation)spinner('Image unavailable')})
+ }
+ if(go&&(mobile.matches||$('frame').getBoundingClientRect().top<0))$('frame').scrollIntoView({behavior:reduced.matches?'instant':'smooth',block:'start'})
+}
+video.onplay=video.onpause=icon
+video.oncanplay=video.onloadeddata=()=>{if(current.file)spinner()}
+video.onerror=()=>{if(current.file)spinner('This browser could not decode the video. Try an H.264 browser.')}
+video.onclick=$('play').onclick=toggle
+$('back').onclick=()=>seek(frame-1);$('next').onclick=()=>seek(frame+1)
+scrub.oninput=()=>seek(Number(scrub.value))
+$('speed').onchange=()=>video.playbackRate=Number($('speed').value)
+range.oninput=()=>slide(range.value)
+$('a').onclick=()=>slide(100);$('b').onclick=()=>slide(0);$('split').onclick=()=>slide(50)
+function screenMode(){
+ if(!document.fullscreenEnabled)return
+ if(document.fullscreenElement)document.exitFullscreen()
+ else $('player').requestFullscreen().catch(()=>{})
+}
+$('expand').onclick=screenMode
+$('expand').hidden=$('fullhint').hidden=!document.fullscreenEnabled
+document.onfullscreenchange=()=>{$('expand').setAttribute('aria-label',document.fullscreenElement?'Exit full screen':'Full screen')}
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.metaKey||e.ctrlKey||e.target.tagName==='SELECT')return
+ if(e.key==='PageDown'||e.key==='PageUp'){e.preventDefault();select((selected+(e.key==='PageDown'?1:-1)+studies.length)%studies.length,true);return}
+ if(/^[1-9]$/.test(e.key))select(Number(e.key)-1,true)
+ else if(e.key===' '&&e.target.tagName!=='BUTTON'){e.preventDefault();toggle()}
+ else if(e.key.toLowerCase()==='f')screenMode()
+ else if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+   e.preventDefault()
+   const dir=e.key==='ArrowRight'?1:-1
+   if(current.file)seek(frame+dir)
+   else slide(Number(range.value)+dir*(e.shiftKey?10:2))
+ }else if(e.key==='Home'||e.key==='End'){
+   e.preventDefault()
+   if(current.file)seek(e.key==='Home'?0:current.frames-1)
+   else slide(e.key==='Home'?0:100)
+ }
+})
+function clock(){
+ if(current.file&&!video.paused&&video.readyState>=2){
+   const n=Math.floor(video.currentTime*current.fps+1e-5)
+   if(n!==frame)display(n)
+ }
+ requestAnimationFrame(clock)
+}
+select(0);icon();clock()
+</script>
+</body></html>

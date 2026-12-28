@@ -1,0 +1,8 @@
+node_modules/
+dist/
+lib/
+artifacts/
+.env*
+*.tsbuildinfo
+
+*.tgz

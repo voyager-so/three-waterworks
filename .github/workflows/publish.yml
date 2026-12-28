@@ -1,0 +1,94 @@
+name: Publish to npm
+run-name: Publish ${{ github.ref_name }} at ${{ inputs.commit }} (SHA-256 ${{ inputs.sha256 }})
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Public commit SHA from the approved READY receipt
+        type: string
+        required: true
+      sha256:
+        description: Tarball SHA-256 from the approved READY receipt
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'voyager-so/three-waterworks' && github.ref_type == 'tag' && github.ref_name != 'v0.1.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify the approved tag and download the tarball
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_COMMIT: ${{ inputs.commit }}
+          APPROVED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$APPROVED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$APPROVED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$GITHUB_SHA" == "$APPROVED_COMMIT" ]]
+          version="${tag#v}"
+          tarball="three-waterworks-$version.tgz"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease |
+            jq -e '.isDraft == false and .isPrerelease == false'
+          mkdir release-assets
+          cd release-assets
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$tarball" --pattern SHA256SUMS
+          printf '%s  %s\n' "$APPROVED_SHA256" "$tarball" | cmp SHA256SUMS -
+          sha256sum --check SHA256SUMS
+          tar -xOzf "$tarball" package/package.json |
+            jq -e --arg version "$version" '
+              .name == "three-waterworks" and .version == $version and
+              .repository.url == "git+https://github.com/voyager-so/three-waterworks.git" and .private == null'
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Install npm for trusted publishing
+        run: npm install --global --ignore-scripts npm@11.20.0
+
+      - name: Publish the approved tarball with provenance
+        working-directory: release-assets
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          APPROVED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tarball="three-waterworks-$VERSION.tgz"
+          printf '%s  %s\n' "$APPROVED_SHA256" "$tarball" | sha256sum --check -
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          status=$(curl --silent --show-error --retry 3 --max-time 30 --output registry.json \
+            --write-out '%{http_code}' "https://registry.npmjs.org/three-waterworks/$VERSION")
+          case "$status" in
+            200)
+              jq -e --arg integrity "$integrity" '
+                .dist.integrity == $integrity and .dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"
+              ' registry.json >/dev/null
+              echo "The approved tarball is already on npm with provenance."
+              ;;
+            404)
+              npm publish "./$tarball" --access public --provenance --ignore-scripts
+              ;;
+            *)
+              echo "::error::npm registry lookup returned HTTP $status."
+              exit 1
+              ;;
+          esac

@@ -1,0 +1,91 @@
+# Waves on a beach
+
+Start the [demo](LAB.md#run-the-lab) and open `?scene=coast` for Breakwater Bay. Try `camera=aerial` to see waves bend around the outcrop, `camera=follow` for a view from the sand and `camera=low` to watch the wave arrive at eye level. Add `&medium` to disable local reflections, screen-space refraction and rollers, or `&spectrum` for a three-band spectral sea. On the Vite development server, `&coarse` selects the lower-resolution grid.
+
+## Add a coast
+
+Use metres, +Y up and still water at world Y = 0. The coast adds its own water, rollers and spray to the scene. Leave these meshes at identity. Keep the terrain in the scene for visibility through the shallows.
+
+```ts
+import { Vector3 } from 'three/webgpu'
+import { createCoast, createOceanSky } from 'three-waterworks'
+
+const lighting = { sun: { direction: new Vector3(-.82, .65, -.38) } }
+const sky = createOceanSky(scene, { style: 'day', lighting })
+const coast = createCoast(scene, beachAndRocks, {
+  direction: Math.PI / 2,
+  swellScale: 1,
+  quality: 'high',
+  lighting: { ...lighting, environment: sky.haze },
+})
+
+await renderer.init()
+function frame(secondsSinceLastFrame: number) {
+  coast.step(renderer, secondsSinceLastFrame)
+  sky.update(renderer, coast.time)
+  renderer.render(scene, camera)
+}
+```
+
+Pass a static Object3D subtree or a function `(x, z) => heightInMetres`. For example, `(x, z) => .15 * (z - 8) + .12 * Math.sin(x)` defines a sandy slope. Use the same heights for the visible ground. Mesh input uses [meshBed](../src/mesh-bed.ts) to sample the highest visible triangle, including world transforms and instances. Holes default to open sea. Bake deformation first. The solver represents one water column per point, so exclude bridges, overhangs and boats. Recreate it if the terrain changes.
+
+* The active square is centred at the world origin. Set `span` to a whole number from 64 to 192 metres. The default is 64, from −32 through +32 in X and Z. Keep important contacts at least 6 m inside the edges. Doubling the width quadruples the cell count. Leave an incoming strip deeper than 3.2 m. The outer mesh continues the incident waves to about 700 m. Shorelines crossing the grid boundary have no run-up simulation beyond it.
+* Direction points **along travel**, in radians from +X toward +Z. Default +Z. `swellScale` scales incident amplitude from 0 to 1.5, default 1. Both are construction options. The offshore mesh is part of this coast. Do not overlay a second ocean.
+* At the default span, `high` (default, also `full`) samples 321 × 321 points at 20 cm. A viewport copy of the opaque scene supplies refracted bed colour and local reflections. Keep rocks and sand opaque. A ray march against the baked bed falls back to the environment off screen. `medium` keeps 20 cm cells, blends the visible bed directly and skips the viewport copy and roller geometry. `low` uses 193 × 193 at 33⅓ cm. Launch limits are 512, 224 and 128 groups per tick respectively. Resolve thin obstacles with at least two cells.
+* Call `step` before the draw with the same initialized WebGPU renderer. Time accumulates in 1/60 s ticks, with two fluid substeps each. Each call accepts at most 50 ms of elapsed time. The grid starts at rest. Allow several seconds for the first wave to travel inland or advance before showing the scene.
+* `coast.splash(x, z, strength)` adds a radial momentum impulse on the next tick. Last tap wins, strength clamps to 0–2. Set visual controls with `coast.update(renderer, coast.time, { spray, foam })`. See [lighting](LIGHTING.md) for live sun, environment, roughness, absorption, scattering, deep color and foam controls.
+* Call `coast.dispose()` and `sky.dispose()` on teardown. The terrain and lighting resources remain yours.
+
+## Hook up the beach material
+
+The simulation remembers the wet footprint. Use the TSL nodes on a terrain material to darken the sand, tighten the highlight and break up the residue. For a finely tessellated beach, interpolate these values from vertices with `varying`. For sparse geometry, read in the fragment stage.
+
+```ts
+import { float, mix, positionWorld, vec3 } from 'three/tsl'
+
+const wet = coast.wetnessAt(positionWorld.xz)
+const air = coast.residueAt(positionWorld.xz)
+const sand = mix(vec3(.82, .58, .34), vec3(.25, .14, .08), wet)
+beachMaterial.colorNode = mix(sand, vec3(.84, .89, .92), air.mul(wet).saturate())
+beachMaterial.roughnessNode = mix(float(.95), float(.14), wet)
+```
+
+Wetness goes from 0 to 1 and dries over 13 seconds after full inundation. Residue fades faster. Both use horizontal projection. On cliffs, restrict them to faces near the contact height. [The bay](../demo/bay.ts) uses a noise mask and an explicit sky highlight.
+
+## Boat and swimmer probes
+
+```ts
+const [bow, stern] = await coast.sample(renderer, [{ x: 0, z: -6 }, { x: 0, z: -4 }])
+if (bow && stern) boat.position.y = (bow.height + stern.height) / 2
+```
+
+Submit up to 64 XZ points in one batch after stepping. Allow only one outstanding batch. Use the last completed batch during rendering to avoid blocking on GPU readback. The result describes the submitted tick. Each entry is null outside the active square or below 18 mm of water, otherwise it contains world height, local depth, an upward triangle normal and depth-averaged velocity in m/s with Y = 0. This is the solver surface before cosmetic crest lean, aeration lift and spray. Avoid using the visible lip for collision.
+
+## Share a spectral sea
+
+Set `spectrum` to a `SeaState` to own three FFT bands, or pass the `waves` from an existing Bluewater ocean to borrow its textures. Set `direction` to the same angle as the borrowed sea for the incident velocity approximation (default 0.7 radians). With a sea state, the coast inherits its direction unless overridden. Spectral amplitude comes from the bands and ignores `swellScale`.
+
+```ts
+import { createBluewater, createCoast } from 'three-waterworks'
+
+const direction = 1.43
+const sea = createBluewater(scene, { direction, windSpeed: 9, size: 128 })
+sea.mesh.visible = false
+const coast = createCoast(scene, (x, z) => .15 * (z - 8), {
+  spectrum: sea.waves, direction, span: 96,
+  lighting: { environment: sea.sky.haze },
+})
+coast.step(renderer, dt)
+sea.update(renderer, coast.time, { spray: false })
+renderer.render(scene, camera)
+```
+
+One mesh blends the solver into the spectral displacement and slopes across the deep strip. Hide the overlapping Bluewater mesh. Let the coast advance the maps on its fixed clock and pass the same time to Bluewater to reuse its cached update. Keep both on the same renderer. Dispose the coast before the owner of borrowed bands. Use this setup from the start of the simulation since attaching starts the clock at zero.
+
+Offshore probes report stage at the original grid coordinates before horizontal spectral displacement. For precise deep-water queries use `createSpectralProbe` with `coast.waves.bands.map(b => b.spectrum)` when bands are present. The incident velocity uses the mean travel direction and a 3.2 m reference depth. Large open-ocean swells can exceed the solver caps.
+
+## Why a wet/dry solver
+
+A refracted phase bake is attractive for scrubbable scenes and direct CPU queries. It cannot retain returning momentum across a previously dry cell. By default the same ten incident components drive the outer vertices and a relaxation layer over the bed. Long components use a narrower directional spread and longer wavelengths than the analytic reef. A finite-volume shallow-water solve with hydrostatic reconstruction carries the flow through shallows and around obstacles. Depth-dependent wave speed bends and steepens fronts. Convergence, local Froude number and impact against rising bed seed bubbles and ballistic launches. Upwind transport stretches foam coordinates. The [river](../src/river-solver.ts) wet-edge reconstruction, query layout, drying history and spectral froth texture are shared.
+
+This is a forced visual model. Depth is truncated offshore, and extreme depths and speeds are limited for stability. Deep pockets are forced even behind islands. There is numerical diffusion, no frequency dispersion inside the shallow band, no closed mass budget and no hollow barrel. Spray does not feed momentum back. On high, advancing fronts drive overlapping displaced foam lobes that fade between 17 and 32 metres from the camera. Sunward noise samples approximate self-shadowing on those lobes. On steep wave faces, three samples toward the sun estimate how far light travels through water before the cosmetic lean is applied. Shallow caustics are procedural. Screen-space reflections can miss occluded surfaces or pick up foreground colour.
