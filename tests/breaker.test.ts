@@ -45,3 +45,14 @@ test('breaker handles rewinds, bad controls and cleanup',()=>{
   wave.dispose()
   assert.equal(scene.children.length,0)
 })
+
+test('the breaker draws a second strip only across the cycle seam',()=>{
+  const wave=createBreaker(new Scene())
+  const {geometry}=wave.mesh
+  const count=geometry.index!.count
+  for(const t of [0,3.5,-4.5,8,0]){
+    wave.update(t)
+    assert.equal(geometry.drawRange.count,t===3.5||t===-4.5?count:count/2)
+  }
+  wave.dispose()
+})

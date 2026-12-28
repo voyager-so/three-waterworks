@@ -1,6 +1,7 @@
 import { DoubleSide, MeshBasicNodeMaterial, Vector3 as V, type Node } from 'three/webgpu'
 import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, wgslFn } from 'three/tsl'
 import { SUN } from '../src/waves'
+import { hullProfile } from './hull-profile'
 import { Batch, ShellBatch } from './assets-geometry'
 
 const ink=0x0b1320,white=0xfffaf0,chrome=0x91b5c9,glass=0x12354a
@@ -17,14 +18,17 @@ const stations=[
   [1.24,.624,.439,-.073],[1.65,.469,.45,.018],[1.97,.31,.457,.133],
   [2.24,.152,.46,.268],[2.4,.019,.459,.394],
 ]
+function raceRib([z,w,h,k]:number[],s=1){
+  const at=(u:number,t:number)=>v(w*u*s,k+(h-k)*t,z)
+  return [at(0,.31),at(.59,.28),at(.8,0),at(.95,.05),at(.992,.4),
+    at(.98,.45),at(.984,.51),at(.995,.848),at(1,.895),at(.99,.96),at(.97,1),
+    v(.8*w*s,h+w*.044,z),v(.51*w*s,h+w*.067,z),v(.38*w*s,h+w*.095,z),v(0,h+w*.122,z)]
+}
+export const raceContact=hullProfile(stations.map(r=>r[0]),stations.map(r=>raceRib(r).map(p=>[p.x,p.y])))
+
 function shell(b:Batch,paint:number,accent:number){
   for(const s of [-1,1]){
-    const rings=stations.map(([z,w,h,k])=>{
-      const at=(u:number,t:number)=>v(w*u*s,k+(h-k)*t,z)
-      return [at(0,.31),at(.59,.28),at(.8,0),at(.95,.05),at(.992,.4),
-        at(.98,.45),at(.984,.51),at(.995,.848),at(1,.895),at(.99,.96),at(.97,1),
-        v(.8*w*s,h+w*.044,z),v(.51*w*s,h+w*.067,z),v(.38*w*s,h+w*.095,z),v(0,h+w*.122,z)]
-    })
+    const rings=stations.map(r=>raceRib(r,s))
     const colors=[ink,ink,accent,ink,white,accent,paint,white,ink,paint,paint,accent,white,paint]
     for(let i=1;i<rings.length;i++){
       const a=rings[i-1],c=rings[i]

@@ -4,7 +4,7 @@ import {type BufferGeometry, InstancedBufferGeometry, Mesh, Scene} from 'three/w
 import {float} from 'three/tsl'
 import {createDiveReef} from '../demo/reef'
 
-test('reef preserves the dive lane and releases the coral, kelp and shoal resources',()=>{
+test('reef preserves the dive lane and releases the coral, rock and shoal resources',()=>{
   const scene=new Scene()
   const reef=createDiveReef(scene,()=>float(1))
   let released=0
@@ -33,4 +33,33 @@ test('reef preserves the dive lane and releases the coral, kelp and shoal resour
   assert.equal(released,8)
   assert.equal(scene.children.length,0)
   assert.throws(()=>reef.update(2),/disposed/)
+})
+
+test('reef detail levels keep the orbit camera clear of overhangs and the swim lane open',()=>{
+  let high=0
+  for(const detail of [true,false]){
+    const scene=new Scene()
+    let projected=0
+    const reef=createDiveReef(scene,()=>float(1),detail,g=>{
+      assert.equal(g.index,null)
+      projected+=g.attributes.position.count
+    })
+    const coral=(scene.getObjectByName('Coral shelves') as Mesh).geometry
+    const rock=(scene.getObjectByName('Reef limestone') as Mesh).geometry
+    assert.equal(projected,coral.index!.count+rock.index!.count)
+    assert.equal(coral.attributes.normal.count,coral.attributes.position.count)
+    assert.equal(rock.attributes.surface.count,rock.attributes.position.count)
+    const vertices=coral.attributes.position.count+rock.attributes.position.count
+    if(detail)high=vertices
+    else assert.ok(vertices<high*.6)
+    for(const shelf of [coral,rock]){
+      const p=shelf.attributes.position
+      for(let i=0;i<p.count;i+=37){
+        const x=p.getX(i),y=p.getY(i),z=p.getZ(i)
+        if(Math.abs(x)<20&&Math.abs(z)<20)assert.ok(reef.cameraFloor(x,z)>=y+.3)
+      }
+    }
+    for(let z=-12;z<=12;z+=.1)for(const x of [-2,0,2])assert.ok(reef.cameraFloor(x,z)<-5)
+    reef.dispose()
+  }
 })

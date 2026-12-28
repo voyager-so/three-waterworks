@@ -6,7 +6,7 @@ import {
 } from 'three/webgpu'
 import { createParticleRenderer } from '../src/particles/renderer'
 
-import {referenceChord} from './ellipsoid-render-gpu'
+import {referenceChord} from './reference-chord'
 
 // Record pass topology and inspect generated shaders without a GPU device.
 function stub(){

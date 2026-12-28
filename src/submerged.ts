@@ -1,5 +1,5 @@
-import { Matrix4, RenderPipeline, Vector3, type Node, type PerspectiveCamera, type Scene, type WebGPURenderer } from 'three/webgpu'
-import { cameraPosition, cameraProjectionMatrix, cameraViewMatrix, pass, positionWorld, reflector, texture, uniform, uv, vec3, vec4, wgsl, wgslFn } from 'three/tsl'
+import { Matrix4, RenderPipeline, Vector3, type Node, type Vector4, type PerspectiveCamera, type Scene, type WebGPURenderer } from 'three/webgpu'
+import { cameraPosition, cameraProjectionMatrix, cameraViewMatrix, pass, positionWorld, reflector, texture, textureSize, uniform, uv, vec2, vec3, vec4, wgsl, wgslFn } from 'three/tsl'
 import { reefIrradianceWGSL, reefPivot, reefSpan, type createCaustics } from './caustics.js'
 import { createDiveStencil, cutWGSL, type DiveField } from './dive-stencil.js'
 import { lensClock, lensWGSL } from './wet-lens.js'
@@ -30,6 +30,10 @@ const mirrorRay=wgslFn(`fn reefMirrorRay(
   return vec4f(st,scale*clip.w,r.y);
 }`)
 
+// Diffuse downwelling attenuation for clear ocean water at the reef's
+// 50 degree solar zenith (Lee et al. 2005, doi:10.1029/2004JC002573).
+const downwelling='vec3f(.296,.0922,.0648)'
+
 const captured=`
     let border=min(coords.x,min(coords.y,min(1.-coords.x,1.-coords.y)));
     let denominator=coords.w-depth*coords.z;
@@ -40,8 +44,9 @@ const captured=`
     // The dive composite accounts for the eye-to-surface segment. Only
     // the reflected segment travels through water here.
     let beer=exp(-extinction*max(0.,travel));
-    let haze=deep*(.62+.39*internal.y);
-    reef=mix(reef,sceneColor*beer+haze*(1.-beer),confidence);
+    let haze=deep*exp(${downwelling}*min(0.,internal.y*max(0.,travel)*.5));
+    let reflectedLight=exp(${downwelling}*min(0.,internal.y*max(0.,travel)));
+    reef=mix(reef,sceneColor*reflectedLight*beer+haze*(1.-beer),confidence);
 `
 
 /** Water to air, with an optional reflected scene below the mean plane. */
@@ -72,11 +77,11 @@ export function underside(optics:ReturnType<typeof wgsl>,field:Node<'vec4'>,time
     let fresnel=saturate(.5*(rs*rs+rp*rp));
     let internal=reflect(incident,n);
     let path=6./max(.23,-internal.y);
-    let point=p.xz+internal.xz*path;
-    let light=.13+.63*waterNoise(point*.78)+.24*waterNoise(point*3.7);
-    var reef=mix(body,vec3f(.23,.64,.47)*light,exp(-.08*path));
+    let beerBack=exp(-extinction*path);
+    var reef=mix(deep,body*exp(-6.*${downwelling}),beerBack);
     ${reflections?captured:''}
-    let color=mix(through,reef,max(fresnel,smoothstep(.994,1.,sine2)));
+    // Reduced radiance L/n² is invariant across refraction before the Fresnel loss.
+    let color=mix(through*ratio*ratio,reef,max(fresnel,smoothstep(.994,1.,sine2)));
     return mix(color,vec3f(.39,.72,.73),saturate(field.w*amount));
   }`,[optics])
   const p=positionWorld,eye=cameraPosition,t=time
@@ -122,13 +127,13 @@ const aperture=`
 // Integrate direct scattering with equal optical mass per interval. The
 // sheared path is constant along a flat-water light ray. Its screen-space
 // projection is not needed, so this works inside a non-uniform wet branch.
-const shafts=`
+const shafts=(shadow:boolean,calibrated:boolean)=>`
   let down=light.xz/(-light.y);
   let startUV=.5+(eye.xz+down*(eye.y+${reefPivot}))/${reefSpan}.;
   let drift=(ray.xz+down*ray.y)/${reefSpan}.;
   let footprint=length(drift)*f32(textureDimensions(fluxMap,0).x);
   let mass=(1.-exp(-.14*limit))/16.;
-  var beam=0.;
+  var beam=${calibrated?'vec3f(0.)':'0.'};
   for(var i=0;i<16;i++){
     let transmittance=1.-(f32(i)+.5)*mass;
     let d=-log(transmittance)/.14;
@@ -141,23 +146,23 @@ const shafts=`
     let irradiance=reefIrradiance(point,layers);
     // Broad diffuse scattering already supplies most of the background.
     let focus=max(0.,irradiance-.72);
-    beam+=focus*exp(.058*min(0.,point.y));
+    ${shadow?`let relative=point.xz+down*point.y-blocker.xy;
+    let r=length(relative-blocker.zw*clamp(dot(relative,blocker.zw)/max(.0001,dot(blocker.zw,blocker.zw)),-1.,1.));
+    let shade=smoothstep(.54,1.23-.11*min(0.,point.y),r);`:'let shade=1.;'}
+    ${calibrated?`// Divide out the scalar importance distribution before
+    // applying wavelength-dependent loss on both legs of the path.
+    let loss=${downwelling}*min(0.,point.y)-d*(extinction-.14);
+    beam+=shade*focus*exp(loss);`:'beam+=shade*focus*exp(.058*min(0.,point.y));'}
   }
   let sunbeams=beam*(mass/.14)*(.022+.21*pow(along,6.))*scatter*key;
 `
 
-function volume(projected:boolean,cut:boolean,lens:boolean){
-  return wgslFn(`fn diveVolume(
-  st:vec2f,rgb:vec3f,depth:f32,world:mat4x4f,eye:vec3f,level:vec3f,sun:vec3f,key:vec3f,deep:vec3f,extinction:vec3f,scatter:vec3f,
-  ${lens?'age:f32,image:texture_2d<f32>,lensSampler:sampler,':''}
-  ${cut?'origin:vec2f,heights:mat4x4f,':''}
-  ${projected?'fluxMap:texture_2d<f32>,smp:sampler':'t:f32'}
-)->vec3f{
+// Signed clearance in lens space. Bend both colour and depth together
+// before reconstructing the water column, preserving hull silhouettes.
+function interfaceRay(cut:boolean,meniscus:boolean){
+  return wgslFn(`fn interfaceRay(st:vec2f,world:mat4x4f,eye:vec3f,level:vec3f,t:f32
+    ${cut?',origin:vec2f,heights:mat4x4f':''})->vec3f{
   let ndc=vec2f(st.x,1.-st.y)*2.-1.;
-  let farPoint=world*vec4f(ndc,depth,1.);
-  let delta=farPoint.xyz/max(1.e-6,farPoint.w)-eye;
-  let distance=min(60.,length(delta));
-  let ray=normalize(delta);
   // Classify the near-plane sample against the local tangent. During
   // submersion different pixels can fall on either side of the meniscus.
   let clipPoint=world*vec4f(ndc,0.,1.);
@@ -165,24 +170,131 @@ function volume(projected:boolean,cut:boolean,lens:boolean){
   let plane=level.x+dot(level.yz,stepToNear.xz);
   let interfaceY=${cut?'diveCut(eye.xz+stepToNear.xz,origin,heights,plane)':'plane'};
   let gap=interfaceY-eye.y-stepToNear.y;
-  let wet=smoothstep(-.002,.002,gap);
-  if(wet==0.){return ${lens?'lensColor(st,rgb,age,image,lensSampler)':'rgb'};}
+  ${meniscus?`let gradient=vec2f(dpdx(gap),dpdy(gap));
+  let normal=gradient/max(1.e-7,length(gradient));
+  // A millimetre of water on the port is about 15 pixels at
+  // 1080p, a 50 mm near plane and a 70 degree vertical field.
+  let lane=st.x*23.+sin(st.x*12.+1.3*t)+1.64*t;
+  let swell=sin(8.7*st.x-1.8*t)+.52*sin(lane);
+  let ripple=sin(lane*2.36-5.1*t)+.44*cos(103.*st.x+3.6*t);
+  let width=max(.00101,2.*length(gradient))*(1.+.17*swell+.09*ripple);
+  let q=(gap+.00063*swell+.00016*ripple)/width;
+  // Steep wet rays clear the grazing underside of the nearest
+  // wave. Return smoothly to the dome projection below the lip.
+  let bend=.052*q*exp(-.94*q*q)+.024*smoothstep(0.,1.,q)*exp(-.067*q*q);
+  let wet=smoothstep(.0,2.,q)*(1.-smoothstep(.04,.52,abs(eye.y-level.x)));
+  // A nearly centred dome port retains a small fraction of the
+  // flat-port angular compression. Bound the warp to the captured frame.
+  let center=world*vec4f(0.,0.,0.,1.);
+  let axis=normalize(center.xyz/center.w-eye);
+  let cosine=dot(normalize(stepToNear),axis);
+  let cos2=cosine*cosine;
+  let scale=sqrt(cos2/(1.333*1.333-1.+cos2));
+  let offset=bend*(normal+vec2f(.13*ripple,0.))-.18*(1.-scale)*(st-.5)*wet*smoothstep(.0008,.005,gap);
+  let room=select(st,1.-st,offset>vec2f(0.));
+  return vec3f(st+offset*smoothstep(vec2f(0.),abs(offset)*1.5+.001,room),q);`
+    :'return vec3f(st,gap);'}
+}`,cut?[cutWGSL]:[])
+}
+
+// The out-of-focus port spreads radiance along and across the
+// interface. Leave the depth on the central refracted ray.
+const defocus=wgslFn(`fn defocus(st:vec2f,port:vec2f,gap:f32,t:f32,c:vec3f,image:texture_2d<f32>,smp:sampler)->vec3f{
+  let weight=1.-smoothstep(.13,2.28,abs(gap));
+  if(weight<=0.){return c;}
+  let size=vec2f(textureDimensions(image));
+  let d=vec2f(size.y/size.x,1.)*(.001+.0045*weight);
+  var blur=c;
+  for(var i=0;i<4;i++){
+    let angle=f32(i)*2.4;
+    let offset=d*vec2f(cos(angle),sin(angle))*sqrt(f32(i)+1.);
+    blur+=textureSampleLevel(image,smp,st+offset,0.).rgb+textureSampleLevel(image,smp,st-offset,0.).rgb;
+  }
+  // A grazing ray sees the inverted scene above the lip. Capillary
+  // slopes break that reflection into streaks along the tangent.
+  let lane=port.x*64.+2.*sin(port.x*17.-t);
+  let slope=sin(lane+2.43*t)+.44*sin(3.16*lane-4.1*t)+.23*sin(7.23*lane+t);
+  let film=gap+.086*slope;
+  let fold=smoothstep(-1.76,-.52,film)*(1.-smoothstep(.2,.61,film));
+  let near=sin(9.*film+1.7*slope+.75*t);
+  let far=sin(19.*film+sin(96.*port.x+t)+slope);
+  let source=port+vec2f(.0016*slope,-.09-.035*near-.011*far-.039*film);
+  let spread=vec2f(.0017,.004);
+  let reflected=(textureSampleLevel(image,smp,source,0.).rgb+
+    textureSampleLevel(image,smp,source-spread,0.).rgb+
+    textureSampleLevel(image,smp,source+spread,0.).rgb)/3.;
+  // A crest can catch open sky between two slopes reflecting the hull.
+  let sky=textureSampleLevel(image,smp,vec2f(source.x,max(0.,port.y-.37)),0.).rgb;
+  let facet=mix(reflected,sky,.17+.22*smoothstep(.67,1.2,near+.29*far));
+  return mix(mix(c,blur/9.,weight),facet,.86*fold);
+}`)
+
+function volume(projected:boolean,meniscus:boolean,lens:boolean,depthLighting:boolean,shadow:boolean){
+  return wgslFn(`fn diveVolume(
+  st:vec2f,rgb:vec3f,depth:f32,world:mat4x4f,eye:vec3f,gap:f32,sun:vec3f,key:vec3f,deep:vec3f,extinction:vec3f,scatter:vec3f,
+  ${shadow?'blocker:vec4f,':''}
+  ${lens?'age:f32,image:texture_2d<f32>,lensSampler:sampler,':''}
+  ${projected?'fluxMap:texture_2d<f32>,smp:sampler':'t:f32'}
+)->vec3f{
+  let ndc=vec2f(st.x,1.-st.y)*2.-1.;
+  let farPoint=world*vec4f(ndc,depth,1.);
+  let delta=farPoint.xyz/max(1.e-6,farPoint.w)-eye;
+  let distance=min(60.,length(delta));
+  let ray=normalize(delta);
+  ${meniscus?'let wet=smoothstep(-.84,.7,gap);':'let wet=smoothstep(-.002,.002,gap);'}
+  if(wet==0.){
+    return ${lens?(meniscus?
+      'mix(rgb,lensColor(st,rgb,age,image,lensSampler),smoothstep(.0,.11,age)*smoothstep(2.,5.,-gap))'
+      :'lensColor(st,rgb,age,image,lensSampler)'):'rgb'};
+  }
   let light=refract(-sun,vec3f(0.,1.,0.),1./1.333);
   let along=saturate(dot(ray,-light));
-  let fog=deep*(.62+.39*ray.y+.48*along);
-  let beer=exp(-extinction*distance)*(1.-smoothstep(32.,55.,distance));
+  ${depthLighting?`// Integrate c L_inf exp(-c s) exp(-Kd z(s)) along the ray.
+  // Interpolate optical depth between the two submerged endpoints.
+  let receiver=min(0.,eye.y+ray.y*distance);
+  let eyeLight=exp(${downwelling}*min(0.,eye.y));
+  let diffuse=exp(${downwelling}*receiver);
+  let optical=extinction*distance;
+  let beer=exp(-optical);
+  let rate=optical-${downwelling}*(receiver-min(0.,eye.y));
+  let nearZero=abs(rate)<vec3f(.001);
+  let integral=(eyeLight-diffuse*beer)/select(rate,vec3f(1.),nearZero);
+  // First angular moment of the downwelling field. Upward views
+  // receive more forward scatter than rays into the seabed.
+  let fog=deep*(.72+.66*ray.y+.52*along)*optical*select(integral,eyeLight*(1.-.5*rate),nearZero);
+  `:`let fog=deep*(.62+.39*ray.y+.48*along);
+  let beer=exp(-extinction*distance)*(1.-smoothstep(32.,55.,distance));`}
   let limit=min(28.,distance);
-  ${projected?shafts:aperture}
-  let color=rgb*beer*vec3f(1.24,1.05,1.)+fog*(1.-beer)+sunbeams;
-  let rim=1.-smoothstep(.001,.005,abs(gap));
-  return mix(rgb,color,wet)*(1.-.26*rim);
-}`,[wgsl(projected?reefIrradianceWGSL:opticsWGSL('reef')),...(cut?[cutWGSL]:[]),...(lens?[lensWGSL]:[])])
+  ${projected?shafts(shadow,depthLighting):aperture}
+  ${depthLighting?`// Meter the camera at the eye, never separately across the split.
+  // Compensate for green irradiance loss over the first five metres
+  // and open approximately one stop once the whole lens is wet.
+  let adaptation=exp(${downwelling}.y*clamp(-eye.y,0.,5.));
+  let color=(rgb*diffuse*beer+fog+sunbeams)*adaptation*mix(1.,2.05,smoothstep(.12,3.,-eye.y));`
+    :'let color=rgb*beer*vec3f(1.24,1.05,1.)+fog*(1.-beer)+sunbeams;'}
+  ${meniscus?`// Sky reflected from the upper curve, then the darker
+  // internally reflecting fold. Keep the scene visible across both.
+  let fold=exp(-9.*(gap-.36)*(gap-.36));
+  let lip=exp(-7.*(gap+.46)*(gap+.46));
+  let glimmer=exp(-18.*(gap-.91)*(gap-.91));
+  let reflection=vec3f(.42,.64,.83)*(.094*lip+.032*glimmer);
+  return mix(rgb,color,wet)*(1.-.43*fold)+reflection;`:
+  `let rim=1.-smoothstep(.001,.005,abs(gap));
+  return mix(rgb,color,wet)*(1.-.26*rim);`}
+}`,[wgsl(projected?reefIrradianceWGSL:opticsWGSL('reef')),...(lens?[lensWGSL]:[])])
 }
 
 export interface DivePassOptions {
   caustics?:Pick<ReturnType<typeof createCaustics>,'irradianceMap'>
   field?:DiveField
   elevation?:(x:number,z:number)=>number
+  /** Attenuate downwelling light by receiver depth as well as viewing distance. */
+  depthLighting?:boolean
+  /** Refract across a curved meniscus at the near-plane waterline. */
+  meniscus?:boolean
+  /** Optional surface shadow for projected shafts. XZ centre followed by
+   * the XZ half-axis of a capsule with a one-metre radius. */
+  shaftBlocker?:Vector4
   wetLens?:boolean
   lighting?:WaterLightingOptions
 }
@@ -190,7 +302,7 @@ export interface DivePassOptions {
 /** Composite in linear light using the depth at each pixel. With a reef
  * projector, integrate sunlight from its four depths. The caller retains
  * ownership of the inputs. */
-export function createDivePass({caustics,field,elevation=()=>0,wetLens=false,lighting}:DivePassOptions={}){
+export function createDivePass({caustics,field,elevation=()=>0,wetLens=false,meniscus=false,depthLighting=false,shaftBlocker,lighting}:DivePassOptions={}){
   const live=bindLighting(lighting)
   const stencil=field&&createDiveStencil(field)
   const world=uniform(new Matrix4()),eye=uniform(new Vector3()),level=uniform(new Vector3())
@@ -201,12 +313,24 @@ export function createDivePass({caustics,field,elevation=()=>0,wetLens=false,lig
   function createPipeline(renderer:WebGPURenderer,scene:Scene,camera:PerspectiveCamera){
     const scenePass=pass(scene,camera)
     const image=scenePass.getTextureNode()
-    const pixel=volume(!!map,!!stencil,!!clock)({...stencil?.args,st:uv(),rgb:image.rgb,
-      ...(clock?{age,image,lensSampler:image}:{}),
+    const ray=interfaceRay(!!stencil,meniscus)({...stencil?.args,st:uv(),world,eye,level,t}) as Node<'vec3'>
+    const st=meniscus?ray.xy:uv()
+    // At depth discontinuities pair colour with its own depth texel.
+    // A neighbourhood maximum erodes thin fins, stems and rigging.
+    const buffer=scenePass.getTextureNode('depth')
+    const depth=buffer.sample(st).r
+    const size=vec2(textureSize(image))
+    const nearest=st.mul(size).floor().add(.5).div(size)
+    const center=meniscus?depth.fwidth().greaterThan(.0005).select(image.sample(nearest).rgb,image.sample(st).rgb):image.sample(st).rgb
+    const rgb=meniscus?defocus(st,uv(),ray.z,t,center,image,image) as Node<'vec3'>:center
+    const blocker=shaftBlocker&&map?uniform(shaftBlocker):null
+    const pixel=volume(!!map,meniscus,!!clock,depthLighting,!!blocker)({st,gap:ray.z,rgb,
+      ...(blocker?{blocker}:{}),...(clock?{age,image,lensSampler:image}:{}),
       sun:live?.sun??vec3(...SUN.reef).normalize(),key:live?.key??vec3(1),
-      deep:live?.deep??vec3(.006,.143,.233),extinction:live?.absorption??vec3(.181,.083,.062),
+      deep:live?.deep??(depthLighting?vec3(.003,.105,.231):vec3(.006,.143,.233)),
+      extinction:live?.absorption??(depthLighting?vec3(.185,.106,.085):vec3(.181,.083,.062)),
       scatter:live?.scatter??vec3(.58,1,.84),
-      depth:scenePass.getTextureNode('depth').r,world,eye,level,...(map?{fluxMap:map,smp:map}:{t})}) as Node<'vec3'>
+      depth,world,eye,...(map?{fluxMap:map,smp:map}:{t})}) as Node<'vec3'>
     return {renderer,scenePass,pipeline:new RenderPipeline(renderer,vec4(pixel,1))}
   }
   let view:ReturnType<typeof createPipeline>|undefined

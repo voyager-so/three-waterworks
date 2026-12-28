@@ -2,6 +2,8 @@ import { Color, Mesh, Vector3, type Scene } from 'three/webgpu'
 import { Batch } from './assets-geometry'
 import { clearanceMap } from './assets-camera'
 import { stacks, tidalBed } from './tidal-bed'
+import { loadShore } from './materials/bay-maps'
+import { scannedStacks } from './stacks-scans'
 import { basaltMaterial } from './stacks-rock'
 
 const {abs,cos,sin,max,min,hypot,PI}=Math
@@ -151,18 +153,29 @@ function outcrops(){
   return geometry
 }
 
-export function createStacks(scene:Scene){
+export function createStacks(scene:Scene,high=true){
   const geometry=outcrops()
-  const cameraFloor=clearanceMap(geometry,1.46)
+  let cameraFloor=clearanceMap(geometry,1.46)
   const rock=new Mesh(geometry,basaltMaterial())
   rock.name='Basalt arch'
   scene.add(rock)
+  const scans=loadShore((source,maps)=>{
+    const arch=scannedStacks(source,maps,high)
+    cameraFloor=arch.cameraFloor
+    rock.removeFromParent()
+    scene.add(...arch.meshes)
+    return ()=>{
+      for(const m of arch.meshes){m.removeFromParent();m.geometry.dispose();m.material.dispose()}
+    }
+  })
   let disposed=false
   return {
-    cameraFloor,
+    ready:scans.ready,
+    cameraFloor:(x:number,z:number)=>cameraFloor(x,z),
     dispose(){
       if(disposed)return
       disposed=true
+      scans.dispose()
       rock.removeFromParent()
       geometry.dispose()
       rock.material.dispose()

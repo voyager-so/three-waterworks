@@ -21,49 +21,77 @@ fn saltNoise(p:vec2f)->f32{
              mix(saltHash(i+vec2f(0.,1.)),saltHash(i+1.),s.x),s.y);
 }
 
-// Surface coverage, tone, submerged air and relief.
-fn whitecapCover(uv:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,crest:f32,amount:f32,
-    froth:texture_2d<f32>,smp:sampler,sun:vec2f)->vec4f{
-  // Work in the mesh's material frame. Warp several unrelated scales
-  // together there so even small pores follow the same downwind slip.
-  let crossWind=vec2f(-wind.y,wind.x);
-  let flow=vec2f(dot(uv,wind.xy)-wind.z*t,dot(uv,crossWind));
-  // Use the unwarped footprint so the pore mip does not fluctuate
-  // with the fine distortion. Take derivatives before skipping clear water.
-  let dx=dpdx(flow);
-  let dy=dpdy(flow);
-  let live=smoothstep(.15,.45,pressure);
-  let mass=max(history,live)*(.74+.26*crest);
-  let present=saturate(amount)*smoothstep(.04,.26,mass);
-  if(present<=0.){return vec4f(0.);}
-  let large=vec2f(.055,.107);
-  let longScale=vec2f(.134,.59);
-  let small=vec2f(.64,.81);
-  let island=textureSampleGrad(froth,smp,flow*large,dx*large,dy*large).rg-.5;
-  let curve=flow+vec2f(.22,.16)*island;
-  let streak=textureSampleGrad(froth,smp,curve*longScale,dx*longScale,dy*longScale).rg-.5;
-  let q=curve+.039*streak;
-  let tuft=textureSampleGrad(froth,smp,q*small,dx*small,dy*small);
-  let grain=textureSampleGrad(froth,smp,vec2f(q.x+q.y,q.y-q.x)*1.67+.024*tuft.rg,
-    vec2f(dx.x+dx.y,dx.y-dx.x)*1.67,vec2f(dy.x+dy.y,dy.y-dy.x)*1.67);
-  // Sample the mound toward the sun. A higher neighbour shades the
-  // near side, and the difference vanishes in the coarser mip levels.
-  let light=vec2f(dot(sun,wind.xy),dot(sun,crossWind));
-  let uphill=textureSampleGrad(froth,smp,(q+.019*light)*small,dx*small,dy*small);
-  let relief=(tuft.r-uphill.r)+.18*(uphill.b-tuft.b);
+// Whitecaps are born on compressed crests. The residue stays on the
+// moving parcels, while sparse wind rows cross successive wave trains.
+fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,crest:f32,amount:f32,
+    froth:texture_2d<f32>,cells:texture_2d<f32>,smp:sampler,sun:vec2f,young:f32)->vec4f{
+  let dx=dpdx(uv);
+  let dy=dpdy(uv);
   let pixel=max(length(dx),length(dy));
   let resolved=1.-smoothstep(.12,1.8,pixel);
-
-  // Compression fills the openings. As it relaxes, only the thicker
-  // ridges survive, stretched into streaming patches by the wind.
-  let film=.15-abs(tuft.g-.5);
-  let pores=.5-tuft.b+.34*(tuft.a-.28);
-  let fleck=.5-grain.b+.42*(grain.a-.28);
-  let breakup=.58*island.x+mix(.66,.32,live)*streak.y+.46*(tuft.r-.5)
-    +.89*film+.24*pores+.32*(grain.g-.5)+.14*fleck;
-  let signal=amount*mass+breakup;
-  let cover=present*smoothstep(.21,.89,signal)*saturate(.72+.16*live+.18*pores+.06*fleck);
-  let tone=.98+.51*(tuft.r-.5)+.15*pores+.18*fleck+.29*(grain.r-.5)+.66*film;
-  let air=present*smoothstep(.08,.76,amount*mass+.36*breakup+.18*island.y);
-  return vec4f(cover*mix(.35,1.,resolved),tone,air*resolved,relief);
+  // Callaghan et al. (2008), eqs. 1–2, percent converted to
+  // fraction. Blend the overlapping fits and stop at the last bin.
+  let u=min(23.09,40.*wind.z);
+  let low=max(0.,u-3.7);
+  let high=u+1.98;
+  let fraction=mix(.0000318*low*low*low,.00000482*high*high*high,smoothstep(9.25,11.25,u));
+  // Calibrate the area of eligible parcels, not the brightness of
+  // every breaker. In stronger seas smaller compressions can spill.
+  let onset=smoothstep(.00005,.0023,fraction);
+  let spread=.88*sqrt(fraction)+.07*smoothstep(.039,.062,fraction);
+  let gale=smoothstep(.31,.53,wind.z);
+  let breaking=young*gale;
+  let compressed=smoothstep(max(.012,.235-1.01*spread),max(.085,.51-1.41*spread),pressure);
+  // Short waves can break in a trough even below mean sea level.
+  let fresh=compressed*mix(smoothstep(.12,.54,crest),1.,.88*breaking);
+  let residue=smoothstep(.13,.82,history);
+  // Long, meandering convergence lines in horizontal metres. Filter
+  // across a row independently of the footprint along its length.
+  let across=vec2f(-wind.y,wind.x);
+  let surface=mix(uv,world,.36);
+  let flow=vec2f(dot(surface,wind.xy)-t*wind.z,dot(surface,across));
+  let width=length(vec2f(dpdx(flow.y),dpdy(flow.y)));
+  let bend=saltNoise(flow*vec2f(.18,.25))-.5;
+  let lane=saltNoise(vec2f(flow.x*.052,(flow.y+.71*bend)*1.67));
+  let rows=gale*smoothstep(.76,.96,lane)*(1.-smoothstep(.05,.21,width));
+  let strength=amount*onset;
+  if(strength*(fresh+residue+rows)<=0.){return vec4f(0.);}
+  // Isotropic air pockets. Displacement shears the patch naturally,
+  // without scaling any of its axes along the wind or wave face.
+  // Include the distance a breaking lip travels during an exposure.
+  // Filter detail in physical units before thresholding the bubble mat.
+  let blur=mix(.009,.011,young)*gale;
+  let du=vec2f(length(dx)+blur,0.);
+  let dv=vec2f(0.,length(dy)+blur);
+  let island=textureSampleGrad(froth,smp,uv*.13,du*.13,dv*.13).rg-.5;
+  let q=uv+.22*island;
+  let eddy=textureSampleGrad(froth,smp,q*.51,du*.51,dv*.51).rg-.5;
+  let warp=q+.074*eddy;
+  let mat=textureSampleGrad(cells,smp,warp*.25,du*.25,dv*.25);
+  let turn=mat2x2f(.8,.6,-.6,.8)*(.93+.58*breaking);
+  let beads=textureSampleGrad(cells,smp,turn*warp,turn*du,turn*dv);
+  let lit=textureSampleGrad(cells,smp,(warp+.012*sun)*.25,du*.25,dv*.25);
+  let pore=.57-mat.b+.55*(mat.a-.27);
+  let speck=.57-beads.b+.57*(beads.a-.27);
+  let holes=dot(mat.rg,vec2f(.53,.33))+dot(beads.rg,vec2f(.2,.16));
+  // A crest can be fully compressed without being a solid sheet.
+  // Leave broad holes between clusters and finer gaps inside each.
+  let lace=1.07*island.x+.82*eddy.y+.25*pore+.21*speck-holes;
+  let edge=.085+min(.21,1.7*(pixel+blur));
+  let fragment=gale*(mix(.04,.17,young)+mix(.17,.34,young)*eddy.x+.34*island.y-.86*speck-.65*pore);
+  let live=fresh*smoothstep(-edge,edge,.18+.55*fresh+lace-fragment);
+  let trail=residue*smoothstep(-edge,edge,.45+.22*residue+lace);
+  let line=rows*saturate(.39+1.85*island.y+eddy.x+.32*speck);
+  // The shoreline bubble atlas carries large voids in R and smaller
+  // cavities in G. Keep their rims in the foam even at full pressure.
+  // As a breaker subsides only the narrowest walls survive.
+  let rim=.69+.09*fresh+.23*pore+.27*speck-dot(beads.rg,vec2f(.63,.59))-.19*mat.g;
+  let strands=smoothstep(-edge,edge,rim);
+  let matting=live+.36*trail+mix(.13,.24,young)*line;
+  let broken=(1.12*live+.58*trail+.54*line)*mix(.49,strands,resolved);
+  let cover=saturate(strength*mix(matting,broken,breaking))*saturate(.86+.22*pore+.23*speck);
+  let tone=.86+.24*fresh+.29*eddy.x+.23*pore+.21*speck;
+  let air=saturate(strength*(.19*fresh+.37*residue+.05*line))*(.65+.48*island.y);
+  let relief=dot(lit.rg-mat.rg,vec2f(.52,.38))+.29*pore+.2*speck;
+  return vec4f(cover*mix(.32+.52*breaking,1.,resolved),tone,air*resolved,relief);
 }`)

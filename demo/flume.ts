@@ -1,16 +1,41 @@
-import type { Scene } from 'three/webgpu'
+import { wgslFn } from 'three/tsl'
+import { Color, type Node, type Scene } from 'three/webgpu'
 import { createParticleCaustics } from '../src/particles/caustics'
 import { createParticleField } from '../src/particles/field'
+import { createParticleRenderer } from '../src/particles/renderer'
 import { createParticleView } from './particle-view'
 import { createFlumeLab, flumePlan, flumeSun, type FlumeLayout } from './flume-lab'
 import type { Runtime } from './runtime'
 
-export function createFlume(scene:Scene,layout?:FlumeLayout,spacing?:number,anisotropy=false):Runtime{
+// Two submerged slot jets recirculate the original charge. Ramp the
+// pump over several solver ticks, then let the displaced sheet fly
+// ballistically. Opposite strokes overlap as the previous crown falls.
+const stroke=wgslFn(`fn flumeStroke(p:vec3f,v:vec3f,t:f32)->vec3f{
+  let side=sign(p.x);
+  let phase=fract((t-.82)/1.91+select(0.,.5,side>0.))*1.91;
+  let pulse=smoothstep(0.,.09,phase)*(1.-smoothstep(.37,.53,phase))*smoothstep(.82,.99,t);
+  let lateral=p.z-.31*sin(3.5*t+side);
+  let slot=vec3f((abs(p.x)-1.89)/.56,(p.y-1.12)/.37,lateral/1.32);
+  let flow=1.-smoothstep(.38,1.,dot(slot,slot));
+  let jet=vec3f(-side*4.3,6.3+.72*sin(lateral*5.+t*7.),1.16*lateral);
+  return (jet-v)*(61.*flow*pulse);
+}`)
+
+export function flumeExperiment(layout?:FlumeLayout,spacing=.125,anisotropy=true){
   const plan=flumePlan(layout,spacing)
-  const field=createParticleField({...plan,anisotropy})
+  const field=createParticleField({...plan,anisotropy,
+    acceleration:(p,v,t)=>stroke(p,v,t) as Node<'vec3'>})
+  return {field,plan}
+}
+
+export function createFlume(scene:Scene,layout?:FlumeLayout,spacing?:number,anisotropy=true):Runtime{
+  const {field,plan}=flumeExperiment(layout,spacing,anisotropy)
   const light=createParticleCaustics(field.positions,{spacing:field.spacing,...plan.domain})
   const lab=createFlumeLab(scene,plan,light.sample)
-  const surface=createParticleView(scene,field,flumeSun)
+  const surface=createParticleView(scene,field,flumeSun,(positions,options)=>
+    createParticleRenderer(positions,{...options,microbubbles:'spray',lighting:{
+      foam:.32,absorption:new Color(1.06,.32,.21),scattering:new Color(.006,.089,.128),
+    }}))
   let previous=-1
   return {
     get time(){return field.time},

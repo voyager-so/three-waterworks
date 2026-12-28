@@ -4,10 +4,11 @@ import {createFjord} from './fjord'
 import {createFloes} from './floes'
 import type {Runtime} from './runtime'
 
-export function createPack(scene:Scene,reflections:boolean):Runtime{
+export function createPack(scene:Scene,reflections:boolean,high=true):Runtime{
   const fjord=createFjord(scene,true)
   const floes=createFloes(scene)
-  const ocean=createOcean(scene,{lighting:'polar',swellScale:.57,reflections})
+  const ocean=createOcean(scene,{lighting:'polar',swellScale:.57,reflections,
+    size:high?257:193,meshDensity:high?4:reflections?3:2})
   const contacts=createContactMap()
   const material=ocean.mesh.material
   material.colorNode=contacts.shade(material.colorNode as Node<'vec3'>,{direction:[-.69,-.66]})
@@ -43,7 +44,7 @@ export function createPack(scene:Scene,reflections:boolean):Runtime{
       floes.impact(x,z,strength)
       ocean.splash(x,z,strength)
     },
-    grid:257,transmission:false,reflections,
+    grid:ocean.simulation.size,transmission:false,reflections,
     dispose(){ocean.dispose();contacts.dispose();floes.dispose();fjord.dispose()},
   }
 }

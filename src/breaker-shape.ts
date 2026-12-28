@@ -104,6 +104,7 @@ export function profileColumn(a:Float32Array,i:number,x:number,s:BreakerProfile)
 }
 
 export function writeStrips(a:Float32Array,t:number){
+  let second=false
   const cycle=Math.floor(breakerClock(0,t))
   const size=4*stride
   for(let i=0;i<=segments;i++){
@@ -116,7 +117,10 @@ export function writeStrips(a:Float32Array,t:number){
         a.fill(0,j,j+size)
         a[j]=phase<=0?-7:5
         a[j+3]=phase<=0?0:1
-      }else profileColumn(a,j,x,profileAtPhase(x,phase))
+      }else{
+        if(sheet===1)second=true
+        profileColumn(a,j,x,profileAtPhase(x,phase))
+      }
     }
   }
   // Differentiation commutes with interpolation in the cubic basis.
@@ -133,4 +137,5 @@ export function writeStrips(a:Float32Array,t:number){
       a[k+3]=(a[k+size+1]-a[k-size+1])*rate
     }
   }
+  return second
 }

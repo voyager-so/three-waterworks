@@ -279,7 +279,7 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
     if (Math.abs(x)<32+r && Math.abs(z)<32+r) rocks.push({x,z,radius:r*.86})
     const decorate = (a:V,b:V,c:V) => {
       const level = (a.y+b.y+c.y)/3
-      random() // Preserve the rock layout stream formerly consumed by face tint.
+      random() // Keep the rock layout deterministic across materials.
       if(brush&&r>2&&level>.58&&distance<59&&leaf()<(style==='reef'?.41:.17)){
         const normal=b.clone().sub(a).cross(c.clone().sub(a)).normalize()
         if(normal.y>.56){

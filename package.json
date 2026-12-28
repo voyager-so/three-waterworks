@@ -1,6 +1,6 @@
 {
   "name": "three-waterworks",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "sideEffects": false,
   "type": "module",
   "repository": {
@@ -16,27 +16,25 @@
     "test:site": "npm run build:lib && node --import tsx --test site/test.mjs",
     "smoke:site": "node site/browser.mjs",
     "test": "node tests/unit.mjs",
-    "smoke": "node tests/browser.mjs",
-    "smoke:isolated": "node tests/isolated.mjs",
-    "standalone": "npm run build && node scripts/standalone.mjs",
-    "capture": "node --import tsx scripts/capture.mjs",
-    "profile": "node --import tsx scripts/profile.mjs",
-    "gallery": "node scripts/gallery.mjs",
-    "reel": "node scripts/reel.mjs",
-    "check:gallery": "node tests/gallery.mjs",
-    "smoke:tank": "node tests/tank-probe.mjs",
-    "smoke:container": "node tests/container-probe.mjs",
-    "smoke:turnover": "node tests/turnover.mjs",
+    "standalone": "node scripts/standalone.mjs",
     "build:lib": "tsc --project tsconfig.lib.json",
-    "prepack": "npm run build:lib && node scripts/check-lib.mjs",
+    "prepack": "npm run build:lib && node scripts/check-lib.mjs && node scripts/pack-readme.mjs prepare",
+    "postpack": "node scripts/pack-readme.mjs restore",
     "prepublishOnly": "node scripts/guard-publish.mjs",
-    "check:package": "node scripts/test-package.mjs",
-    "sheet": "node --import tsx scripts/sheet.mjs"
+    "check:package": "node scripts/test-package.mjs"
   },
   "exports": {
     ".": {
       "types": "./lib/index.d.ts",
       "import": "./lib/index.js"
+    },
+    "./start": {
+      "types": "./lib/start.d.ts",
+      "import": "./lib/start.js"
+    },
+    "./webgl": {
+      "types": "./lib/webgl/index.d.ts",
+      "import": "./lib/webgl/index.js"
     },
     "./react": {
       "types": "./lib/react/index.d.ts",

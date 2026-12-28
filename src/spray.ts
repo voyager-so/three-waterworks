@@ -15,12 +15,12 @@ import {boatAt,type BoatInput} from './fleet.js'
  * trajectory per vertex on the GPU. Expired quads collapse to a point.
  */
 export function createSpray(time:UniformNode<'float',number>,{
-  style='reef',capacity=8192,shore,elevation=(x,z)=>sampleWaves(x,z,time.value,style),swellScale=1,contactHeight,lighting,
+  style='reef',capacity=8192,shore,elevation=(x,z)=>sampleWaves(x,z,time.value,style),swellScale=1,contactHeight,lighting,drainage=false,
 }:{
   style?:WaterStyle; capacity?:number; shore?:StorageBufferAttribute; elevation?:(x:number,z:number)=>number
-  swellScale?:number; contactHeight?:(x:number,z:number,t:number)=>number; lighting?:WaterLightingOptions|WaterLighting
+  swellScale?:number; drainage?:boolean; contactHeight?:(x:number,z:number,t:number)=>number; lighting?:WaterLightingOptions|WaterLighting
 }={}){
-  if (!Number.isInteger(capacity) || capacity<1) throw new RangeError('Invalid spray capacity')
+  if (!Number.isInteger(capacity) || capacity<1) throw new RangeError(`sprayCapacity=${capacity} must be a positive integer`)
   const geometry = new InstancedBufferGeometry()
   const quad = new PlaneGeometry()
   geometry.setIndex(quad.index)
@@ -35,23 +35,25 @@ export function createSpray(time:UniformNode<'float',number>,{
   // broaden fast drops while keeping the slower mist diffuse.
   const move=wgslFn(`fn droplets(p: vec3f, o: vec4f, v: vec4f, t: f32, cam: mat4x4f) -> vec4f {
     let age=max(0.,t-o.w);
-    let life=clamp(v.y*0.205,0.18,1.4);
+    let drain=${drainage?'v.w>1.':'false'};
+    let size=select(v.w,v.w-1.,drain);
+    let life=select(clamp(v.y*0.205,0.18,1.4),.24,drain);
     let phase=clamp(age/life,0.,1.);
     let fade=1.-smoothstep(0.46,1.,phase);
     let air=1.-exp(-age);
     let center=o.xyz + vec3f(v.x*air,age*(v.y-4.905*age),v.z*air);
-    let mist=v.w<0.;
+    let mist=size<0.;
     let depth=dot(cam[3].xyz-center,cam[2].xyz);
     let visibility=smoothstep(.18,select(.88,1.72,mist),depth);
     // Limit the apparent diameter at the camera without broadening the mist.
-    let width=select(min(v.w*(1.+phase*.48),(.002+.024*v.w)*depth),-v.w*(1.+phase*1.67),mist);
+    let width=select(min(size*(1.+phase*.48),(.002+.024*size)*depth),-size*(1.+phase*1.67),mist);
     let extent=width*fade*visibility;
     let velocity=vec3f(v.x*(1.-air),v.y-9.81*age,v.z*(1.-air));
     let tangent=vec2f(dot(cam[0].xyz,velocity),dot(cam[1].xyz,velocity));
     let axis=tangent*inverseSqrt(.08+dot(tangent,tangent));
     let blur=min(extent*2.2,length(tangent)*.008);
     let q=p.xy*extent+axis*dot(axis,p.xy)*blur;
-    let lift=smoothstep(-.045,.09,center.y-o.y);
+    let lift=select(smoothstep(-.045,.09,center.y-o.y),.72,drain);
     let alpha=fade*visibility*lift*select(extent/max(.0001,extent+.38*blur),.052,mist);
     return vec4f(center+cam[0].xyz*q.x+cam[1].xyz*q.y,alpha);
   }`)
@@ -70,8 +72,8 @@ export function createSpray(time:UniformNode<'float',number>,{
   let cursor=0, pending=0, seed=934853, lastBirth=-Infinity, disposed=false
   const rand=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
   const fractions=new Float64Array(8)
-  function emit(x:number,y:number,z:number,vx:number,vy:number,vz:number){
-    const size=rand()<.1?-(.24+rand()*.49):.019+rand()**3*.045
+  function emit(x:number,y:number,z:number,vx:number,vy:number,vz:number,
+    size=rand()<.1?-(.24+rand()*.49):.019+rand()**3*.045){
     origin.setXYZW(cursor,x,y,z,time.value)
     velocity.setXYZW(cursor,vx,vy,vz,size)
     cursor=(cursor+1)%capacity
@@ -97,6 +99,11 @@ export function createSpray(time:UniformNode<'float',number>,{
   }
   return {
     mesh,
+    drip(x:number,y:number,z:number,vx:number,vy:number,vz:number){
+      if(disposed)throw Error('Spray disposed')
+      if(drainage&&[x,y,z,vx,vy,vz].every(Number.isFinite))emit(x,y,z,vx,Math.min(0,vy),vz,1.005+rand()*.012)
+    },
+    flush,
     splash(x:number,z:number,strength=1){
       if(disposed)throw Error('Spray disposed')
       if(![x,z,strength].every(Number.isFinite)||strength<=0)return

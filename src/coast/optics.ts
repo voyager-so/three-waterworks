@@ -1,5 +1,5 @@
 import {DataTexture,HalfFloatType,LinearFilter,RedFormat,DataUtils,type Node} from 'three/webgpu'
-import {cameraProjectionMatrix,cameraViewMatrix,positionWorld,screenUV,texture,viewportTexture,wgsl,wgslFn} from 'three/tsl'
+import {cameraProjectionMatrix,cameraViewMatrix,float,positionWorld,screenUV,texture,viewportTexture,wgsl,wgslFn} from 'three/tsl'
 import type {CoastField} from './field.js'
 
 const project=wgsl(`
@@ -9,6 +9,26 @@ fn bayUV(p:vec3f,view:mat4x4f,proj:mat4x4f)->vec2f{
 }
 fn bayEdge(st:vec2f)->f32{
   return smoothstep(0.,.04,min(min(st.x,st.y),min(1.-st.x,1.-st.y)));
+}`)
+
+// Four bilinear taps evaluate a cubic B-spline of the bed. Subtract
+// it from the continuous wet stage before taking the coverage ramp.
+const signedDepth=wgslFn(`fn coastDepth(p:vec3f,h:f32,bed:texture_2d<f32>,linear:sampler,scale:f32)->f32{
+  if(h<=0.||h>.22||max(abs(p.x),abs(p.z))*scale>.48){return h;}
+  let size=vec2f(textureDimensions(bed));
+  let grid=(.5+p.xz*scale)*size-.5;
+  let f=fract(grid);
+  let g=1.-f;
+  let a=g*g*g/6.;
+  let b=(4.-6.*f*f+3.*f*f*f)/6.;
+  let d=f*f*f/6.;
+  let w=a+b;
+  let lo=(floor(grid)+.5-a/w)/size;
+  let hi=(floor(grid)+1.5+d/(1.-w))/size;
+  let north=mix(textureSampleLevel(bed,linear,hi,0.).r,textureSampleLevel(bed,linear,vec2f(lo.x,hi.y),0.).r,w.x);
+  let south=mix(textureSampleLevel(bed,linear,vec2f(hi.x,lo.y),0.).r,textureSampleLevel(bed,linear,lo,0.).r,w.x);
+  let depth=p.y-mix(north,south,w.y);
+  return mix(h,depth,smoothstep(0.,.009,h)*(1.-smoothstep(.043,.22,h)));
 }`)
 
 // The solver supplies vertical thickness. Trace through a locally sloping
@@ -21,8 +41,8 @@ const bottom=wgslFn(`fn bayBottom(p:vec3f,n:vec3f,st:vec2f,h:f32,view:mat4x4f,pr
   let floor=textureSampleLevel(bed,linear,.5+(p.xz+bent.xz*travel)*scale,0.).r;
   travel=clamp((p.y-floor)/max(.23,-bent.y),.25*travel,1.5*travel);
   let delta=bayUV(p+bent*travel,view,proj)-st;
-  let uv=st+delta/(1.+6.*length(delta));
-  let ok=bayEdge(uv)*smoothstep(.004,.08,h)*(1.-smoothstep(.9,2.,travel));
+  let uv=st+delta/(1.+3.8*length(delta));
+  let ok=bayEdge(uv)*smoothstep(.002,.034,h)*(1.-smoothstep(.9,2.,travel));
   let rgb=mix(textureSampleLevel(color,smp,st,0.).rgb,textureSampleLevel(color,smp,uv,0.).rgb,ok);
   return vec4f(rgb,select(travel,12.,bent.y>-.15));
 }`,[project])
@@ -31,38 +51,41 @@ const bottom=wgslFn(`fn bayBottom(p:vec3f,n:vec3f,st:vec2f,h:f32,view:mat4x4f,pr
 // opaque viewport supplies the hit colour, with sky at offscreen misses.
 const mirror=wgslFn(`fn bayMirror(p:vec3f,r:vec3f,h:f32,sky:vec3f,view:mat4x4f,proj:mat4x4f,
   color:texture_2d<f32>,smp:sampler,bed:texture_2d<f32>,linear:sampler,scale:f32)->vec3f{
-  if(r.y<.01||h>2.6||max(abs(p.x),abs(p.z))*scale>.48){return sky;}
+  if(r.y<-.06||r.y>.84||h>2.6||max(abs(p.x),abs(p.z))*scale>.48){return sky;}
+  // Give near misses a partial reflection. A binary first-hit test
+  // produces jagged islands as grazing rays skim the bank.
   var dist=.047;
-  for(var j=0;j<10;j++){
+  var confidence=0.;
+  var hit=0.;
+  for(var j=0;j<11;j++){
     let at=p+r*dist;
     let gap=at.y-textureSampleLevel(bed,linear,.5+at.xz*scale,0.).r;
-    if(gap<0.){
-      var lo=max(0.,(dist-.018)/1.64);
-      var hi=dist;
-      for(var k=0;k<3;k++){
-        let mid=.5*(lo+hi);
-        let q=p+r*mid;
-        if(q.y>textureSampleLevel(bed,linear,.5+q.xz*scale,0.).r){lo=mid;}else{hi=mid;}
-      }
-      let uv=bayUV(p+r*hi,view,proj);
-      let weight=.83*bayEdge(uv)*(1.-smoothstep(1.8,2.6,h));
-      return mix(sky,textureSampleLevel(color,smp,uv,0.).rgb,weight);
+    let width=.014+.024*dist;
+    let weight=1.-smoothstep(-width,width,gap);
+    if(weight>confidence){
+      hit=mix(hit,dist,1.-confidence/max(.001,weight));
+      confidence=weight;
     }
-    dist=dist*1.64+.018;
+    if(confidence>.995){break;}
+    dist=dist*1.61+.022;
   }
-  return sky;
+  let uv=bayUV(p+r*hit,view,proj);
+  let weight=.83*(1.-smoothstep(.68,.84,r.y))*confidence*bayEdge(uv)*(1.-smoothstep(1.8,2.6,h))*smoothstep(-.06,.08,r.y);
+  return mix(sky,textureSampleLevel(color,smp,uv,0.).rgb,weight);
 }`,[project])
 
 export function shoreOptics(n:Node<'vec3'>,ray:Node<'vec3'>,sky:Node<'vec3'>,h:Node<'float'>,{size,dx,state}:CoastField){
   const color=viewportTexture()
+  color.value.magFilter=LinearFilter
   const data=Uint16Array.from({length:size*size},(_,i)=>DataUtils.toHalfFloat(Math.min(65504,state.array[4*i+3])))
   const map=new DataTexture(data,size,size,RedFormat,HalfFloatType)
   map.minFilter=map.magFilter=LinearFilter
   map.needsUpdate=true
   const bed=texture(map)
-  const args={p:positionWorld,h,view:cameraViewMatrix,proj:cameraProjectionMatrix,color,smp:color,bed,linear:bed,scale:1/(dx*size)}
+  const depth=signedDepth(positionWorld,h,bed,bed,float(1/(dx*size))) as Node<'float'>
+  const args={p:positionWorld,h:depth,view:cameraViewMatrix,proj:cameraProjectionMatrix,color,smp:color,bed,linear:bed,scale:1/(dx*size)}
   return {
-    bed:bottom({...args,n,st:screenUV}) as Node<'vec4'>,
+    depth,bed:bottom({...args,n,st:screenUV}) as Node<'vec4'>,
     reflection:mirror({...args,r:ray,sky}) as Node<'vec3'>,
     dispose(){color.dispose();map.dispose()},
   }

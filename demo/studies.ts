@@ -1,5 +1,5 @@
 import { createPilot, type Pilot } from './pilot'
-import type { Scene, WebGPURenderer } from 'three/webgpu'
+import { Color, type Scene, type WebGPURenderer } from 'three/webgpu'
 import { createCascade, createFeeder, createRain, type BoatState, type OceanOptions, type InteractionField } from '../src'
 import { createSurf } from '../src/surf'
 import { createBeach } from './beach'
@@ -38,6 +38,8 @@ export const studies = [
   study('night','Living light','Alongside',{wake:true}),
   study('sail','Sea trial','Chase',{wake:true,flow:true}),
   study('coast','Breakwater Bay','On the sand'),
+  study('flats','The turning tide','Along the bars'),
+  study('cargo','Spilled cargo','Salvage run',{wake:true}),
 ] as const
 export type StudyID=typeof studies[number]['id']
 
@@ -52,10 +54,10 @@ interface Study {
   cameraFloor(x:number,z:number,sightLine?:boolean):number
   dispose():void
 }
-export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'rescue'|'dive'|'bath'|'port'|'ice'|'race'|'tank'|'passage'|'tide'|'ballast'|'airlift'|'flood'|'beacon'|'ford'|'flume'|'night'|'sail'|'coast'>, allowTransmission:boolean,shoaling=false):Study {
+export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'rescue'|'dive'|'bath'|'port'|'ice'|'race'|'tank'|'passage'|'tide'|'ballast'|'airlift'|'flood'|'beacon'|'ford'|'flume'|'night'|'sail'|'coast'|'flats'|'cargo'>, allowTransmission:boolean,shoaling=false,coarse=false):Study {
   if(id==='cascade'){
     const gorge=createGorge(scene)
-    const cascade=createCascade(scene)
+    const cascade=createCascade(scene,{quality:coarse?'low':'high'})
     const river=createFeeder(scene,{rocks:[{x:-2.3,z:-10,radius:.55},{x:1.4,z:-16,radius:.55}]})
     return {
       options:{style:'reef',swellScale:.1,rocks:gorge.rocks,transmission:allowTransmission},
@@ -72,9 +74,11 @@ export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'
   }
   if(id==='surf'){
     const beach=createBeach(scene)
-    const surf=createSurf(scene)
+    const lighting={deepColor:new Color(.013,.061,.09),shallowColor:new Color(.062,.315,.296),
+      scattering:new Color(.086,.351,.335),foam:.83}
+    const surf=createSurf(scene,{lighting})
     return {
-      options:{style:'reef',shoreline:{start:-3,end:5.5},transmission:allowTransmission},
+      options:{style:'reef',lighting,shoreline:{start:-3,end:5.5},transmission:allowTransmission,volumetricSky:true},
       boat:()=>null,
       update(renderer,t,spray,foam,swellTime){
         beach.update(t)

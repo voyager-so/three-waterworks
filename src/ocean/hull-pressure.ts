@@ -21,14 +21,14 @@ export const hullKernel=wgsl(`fn hullKernel(
 }`)
 
 function prepare(lines:HullSections,dx:number){
-  if(!Array.isArray(lines)||lines.length<2||lines.length>16)throw RangeError('Expected 2–16 hull sections')
+  if(!Array.isArray(lines)||lines.length<2||lines.length>16)throw RangeError(`pressureHull.length=${lines?.length} must be in [2,16]`)
   const rings=lines.map((line,i)=>{
-    if(!Array.isArray(line)||line.length<3||line.length>128)throw RangeError('Expected closed hull sections')
+    if(!Array.isArray(line)||line.length<3||line.length>128)throw RangeError(`pressureHull[${i}].length=${line?.length} must be in [3,128]`)
     const z=line[0].z
-    if(i&&z<=lines[i-1][0].z)throw RangeError('Hull sections must run stern to bow')
+    if(i&&z<=lines[i-1][0].z)throw RangeError(`pressureHull[${i}] z=${z} must be > ${lines[i-1][0].z} (stern to bow)`)
     return line.map(({x,y,z:w})=>{
       if(!(Math.max(Math.abs(x),Math.abs(y),Math.abs(w))<=16)||w!==z)
-        throw RangeError('Expected finite transverse sections within 16 m of the origin')
+        throw RangeError(`pressureHull[${i}] point=[${x},${y},${w}] must have coordinates in [-16,16] and z=${z}`)
       return new Vector3(x,y,w)
     })
   })

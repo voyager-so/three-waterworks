@@ -1,3 +1,4 @@
+import type {Node} from 'three/webgpu'
 import type {GPUImpactorOptions} from './gpu-body.js'
 import { localSolids, solidDistance, validTriple } from './solids.js'
 
@@ -24,6 +25,9 @@ export interface ParticleOptions {
   fill?: readonly FillBox[]
   /** Acceleration in m/s². Defaults to [0,-9.81,0]. */
   gravity?: Triple
+  /** Additional TSL acceleration (m/s²) at world position (m), velocity
+   * (m/s) and simulation time (s). Evaluated before pressure projection. */
+  acceleration?:(position:Node<'vec3'>,velocity:Node<'vec3'>,time:Node<'float'>)=>Node<'vec3'>
   /** Defaults to true only for the built-in dam break. */
   impactor?: boolean
   /** Accumulate impulses on the moving sphere until explicitly sampled. */

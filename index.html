@@ -5,11 +5,12 @@
 <title>Three Waterworks / Water studies</title>
 <link rel="stylesheet" href="/demo/style.css">
 </head><body>
+<img id="preview" hidden alt="">
 <canvas aria-label="Ocean simulation. Drag to orbit, scroll to zoom and click the water to splash."></canvas>
 <div id="ui">
 <header>
   <div class="brand"><svg width="35" height="28" viewBox="0 0 35 28" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M1 11Q9 11 15 5T34 5M1 18Q9 18 15 12T34 12M1 25Q9 25 15 19T34 19"/></svg>Three Waterworks</div>
-  <div class="stats"><span id="fps">— FPS</span><span>WEBGPU</span>
+  <div class="stats"><span id="fps">— FPS</span><span id="renderer">WEBGPU</span>
     <select id="quality" aria-label="Render quality" title="Changing quality restarts the scene">
       <option value="auto">Auto</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
     </select><button id="settings" aria-expanded="false" aria-controls="panel">Controls</button></div>
@@ -36,7 +37,7 @@
   <button id="reset">Reset view</button>
 </section>
 <footer>
-  <div><small id="count"></small><h1></h1><p id="hint">Drag to orbit · Scroll to zoom · Tap water to splash</p></div>
+  <div><small id="count"></small><h1></h1><p id="hint">Drag to orbit · Scroll to zoom · Tap water to splash</p><p id="compatibility" role="status" hidden></p></div>
   <div id="helm" hidden role="group" aria-label="Helm">
     <button data-key="KeyA" aria-label="Steer left">A</button>
     <button data-key="KeyD" aria-label="Steer right">D</button>

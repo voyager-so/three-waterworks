@@ -1,9 +1,10 @@
+import type { WaterLamp } from './lamps.js'
 import {
   Color, Vector3, type CubeTexture, type DirectionalLight, type MeshBasicNodeMaterial, type Node, type Scene, type Texture,
 } from 'three/webgpu'
 import {
   Fn, backgroundIntensity, backgroundRotation, cameraPosition, cubeTexture, equirectUV, float, materialEnvIntensity, materialEnvRotation,
-  pmremTexture, positionWorld, texture, uniform, vec3,
+  pmremTexture, positionWorld, texture, uniform, vec3, wgslFn,
 } from 'three/tsl'
 
 /** Borrowed, world-space light. Direction points from water toward the source. */
@@ -44,12 +45,12 @@ export function sunDirection(source:WaterSun|DirectionalLight,out=new Vector3(),
   if('direction' in source)out.copy(source.direction)
   else source.getWorldPosition(out).sub(source.target.getWorldPosition(target))
   const length=out.length()
-  if(!(length>0&&Number.isFinite(length)))throw RangeError('Invalid water sun direction')
+  if(!(length>0&&Number.isFinite(length)))throw RangeError(`Invalid water sun direction=[${out.toArray()}]. Expected a finite, nonzero vector`)
   return out.divideScalar(length)
 }
 
 function scalar(value:number,name:string,max=Infinity){
-  if(!Number.isFinite(value)||value<0||value>max)throw RangeError('Invalid water '+name)
+  if(!Number.isFinite(value)||value<0||value>max)throw RangeError(`Invalid water ${name}=${value}. Expected ${max===Infinity?'a finite value >= 0':'[0,'+max+']'}`)
   return value
 }
 
@@ -138,4 +139,64 @@ export function lightSpray(material:MeshBasicNodeMaterial,options?:WaterLighting
   if(!key)return
   const base=material.colorNode??uniform(material.color).rgb
   material.colorNode=key.rgb.mul(.7).add(.3).mul(base as Node<'vec3'>)
+}
+
+// Optional local light model for the inlet and harbour. Share one
+// filtered slope field across every source, including the lunar disk.
+export class RippleLamp implements WaterLamp {
+  constructor(readonly position:Vector3,readonly intensity:Color,
+    readonly slopes:Node<'vec4'>,readonly visibility:Node<'float'>){}
+}
+
+const localGlint=wgslFn(`fn localGlint(p:vec3f,eye:vec3f,n:vec3f,variance:f32,
+  lamp:vec3f,intensity:vec3f,visible:f32)->vec3f{
+  let d=lamp-p;
+  let d2=max(.04,dot(d,d));
+  let l=d*inverseSqrt(d2);
+  let view=normalize(eye-p);
+  let sum=l+view;
+  let h=sum*inverseSqrt(max(.0001,dot(sum,sum)));
+  let nh=saturate(dot(n,h));
+  let nl=saturate(dot(n,l));
+  let nv=saturate(dot(n,view));
+  let vh=saturate(dot(view,h));
+  // Finite source size prevents the near-field lobe collapsing to a point.
+  let a2=.00071+variance+.003/(d2+.4);
+  let denom=1.-nh*nh*(1.-a2);
+  let D=a2/(3.141593*denom*denom);
+  let G=.5/max(.0001,nl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(nl*nl*(1.-a2)+a2));
+  let F=.0204+.9796*pow(1.-vh,5.);
+  let falloff=visible*(1.-smoothstep(225.,900.,d2))*smoothstep(0.,.2,d.y)/(.24+d2);
+  let spec=min(3.,D*G*nl*F*falloff);
+  let spill=vec3f(.004,.014,.023)*nl*falloff*(1.-F);
+  return intensity*(spec+spill);
+}`)
+
+const glitter=wgslFn(`fn lunarPath(p:vec3f,eye:vec3f,n:vec3f,variance:f32,moon:vec3f)->vec3f{
+  let view=normalize(eye-p);
+  let sum=moon+view;
+  let h=sum*inverseSqrt(max(.0001,dot(sum,sum)));
+  let a2=.00055+variance*1.5;
+  let nh=saturate(dot(n,h));
+  let q=(1.-nh*nh)/a2;
+  let energy=.00265/(a2*(1.+q)*(1.+q));
+  let mask=smoothstep(.0,.14,dot(n,view))*smoothstep(.0,.19,dot(n,moon));
+  return vec3f(.78,.87,1.)*energy*mask;
+}`)
+
+export function rippleLights(lamps:readonly WaterLamp[],state:Node<'vec4'>,moon?:Node<'vec3'>){
+  const first=lamps[0]
+  if(!(first instanceof RippleLamp))return
+  const ripple=first.slopes
+  const slope=ripple.xy.mul(1.34).sub(state.yz)
+  const n=vec3(slope.x,1,slope.y).normalize()
+  const variance=ripple.w.sub(ripple.xy.dot(ripple.xy)).max(0).mul(1.34**2)
+  const args={p:positionWorld,eye:cameraPosition,n,variance}
+  const lights=lamps.map(lamp=>{
+    if(!(lamp instanceof RippleLamp))throw Error('Expected a shared ripple field')
+    return localGlint({...args,lamp:uniform(lamp.position),intensity:uniform(lamp.intensity),
+      visible:lamp.visibility}) as Node<'vec3'>
+  })
+  if(moon)lights.push(glitter({...args,moon}) as Node<'vec3'>)
+  return lights.reduce((a,b)=>a.add(b)).mul(state.w.saturate().oneMinus())
 }

@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Object3D, Vector3 } from 'three/webgpu'
+import { bluewaterPreset } from '../src/presets'
+import { waveBands } from '../src/spectral/bands'
 import { createVesselMotion } from '../demo/vessel'
 import { createSpectralProbe } from '../src/spectral/probe'
 import { makeSpectrum } from '../src/spectral/spectrum'
@@ -82,4 +84,41 @@ test('cutter heave follows the encountered sea, with finite attitude and localiz
   assert.ok(pmax<.47&&rmax<.59)
   assert.ok(peak>0&&peak<=1&&mean/N<.5)
   assert.ok(extent<28)
+})
+
+test('cutter heave tracks both the developed sea and the young crossing sea',()=>{
+  const storm=bluewaterPreset('storm')
+  for(const state of [
+    {windSpeed:14,fetch:140000,direction:1.04,choppiness:1.35},
+    {...storm,windSpeed:14,choppiness:1.35},
+    storm,
+  ]){
+    const sea=waveBands(state,true)
+    try{
+      const probe=createSpectralProbe(sea.bands.map(b=>b.spectrum))
+      const motion=createVesselMotion(new Object3D(),probe)
+      let error=0,energy=0
+      for(let i=0;i<300;i++){
+        const t=i/30
+        const s=motion.update(t)
+        const h=probe.sample(s.x,s.z,t).height
+        error+=(s.heave-h)**2
+        energy+=h*h
+      }
+      assert.ok(error<.15*energy&&Math.sqrt(error/300)<.2)
+    }finally{sea.dispose()}
+  }
+})
+
+test('a wider cutter turn follows the same speed law with less banking',()=>{
+  const root=new Object3D(),probe=createSpectralProbe([])
+  assert.throws(()=>createVesselMotion(root,probe,0),RangeError)
+  const training=createVesselMotion(root,probe)
+  const offshore=createVesselMotion(new Object3D(),probe,62)
+  for(const t of [0,1,1.125,2,8,19,32]){
+    const a=training.update(t),b=offshore.update(t)
+    assert.ok(Math.abs(Math.hypot(b.x+7.2,b.z+10)-62)<1e-9)
+    assert.ok(Math.abs(Math.hypot(a.vx,a.vz)-Math.hypot(b.vx,b.vz))<1e-9)
+    assert.ok(b.roll<0&&b.roll>a.roll)
+  }
 })

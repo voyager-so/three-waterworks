@@ -1,8 +1,8 @@
 import {
   AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Mesh, MeshBasicNodeMaterial,
-  type Node, type Vector3,
+  Color, type Node, Vector3,
 } from 'three/webgpu'
-import {attribute,cameraPosition,cameraWorldMatrix,positionGeometry,positionWorld,uv,wgsl,wgslFn} from 'three/tsl'
+import {attribute,cameraPosition,cameraWorldMatrix,positionGeometry,positionWorld,uniform,uv,varying,wgsl,wgslFn} from 'three/tsl'
 
 const helpers=wgsl(`
 fn dockGrain(x:vec2f)->f32{
@@ -20,11 +20,79 @@ fn lampLight(p:vec3f,n:vec3f,q:vec3f)->f32{
   return (.23+lit)*max(0.,1./(.42+r)-.026);
 }`)
 
+// The same bearing drives the sky disc, water BRDF and blue rim on the quay.
+// Only the visible sky and planar reflection resolve individual cloud wisps.
+const moon=new Vector3(-.207,.114,-.978).normalize()
+const sky=wgsl(`
+fn portAir(ray:vec3f,l:vec3f)->vec3f{
+  let d=length(ray-l);
+  let haze=exp(-9.*abs(ray.y));
+  let night=mix(vec3f(.002,.006,.019),vec3f(.054,.078,.123),haze);
+  return night+vec3f(.59,.78,1.)*(.0016/(d*d+.002)+.13*exp(-11.*d*d));
+}`)
+const air=wgslFn(`fn portHaze(ray:vec3f,l:vec3f)->vec3f{return portAir(ray,l);}`,[sky])
+const clouds=wgslFn(`fn portSky(p:vec3f,eye:vec3f,t:f32,l:vec3f)->vec3f{
+  let ray=normalize(p-eye);
+  let d=length(ray-l);
+  let width=clamp(length(fwidth(ray)),.0001,.005);
+  let disc=1.-smoothstep(.016-width,.016+width,d);
+  let uv=ray.xz/max(.04,ray.y+.077)-t*vec2f(.009,.001);
+  let warp=vec2f(dockGrain(uv*1.63),dockGrain(uv*1.19+17.));
+  var q=uv*vec2f(1.63,1.94)+.56*warp;
+  var volume=0.;
+  var gain=.426;
+  for(var i=0;i<6;i++){
+    volume+=gain*dockGrain(q);
+    q=mat2x2f(1.73,1.27,-1.27,1.73)*q+warp;
+    gain*=.59;
+  }
+  let cover=smoothstep(.42,.78,volume)*smoothstep(.002,.078,ray.y);
+  let silver=vec3f(.68,.82,1.)*(.015+.22*exp(-d*5.))*smoothstep(.33,.52,volume)*
+    (1.-smoothstep(.52,.75,volume));
+  let vapour=mix(vec3f(.018,.028,.053),vec3f(.004,.009,.022),cover);
+  return mix(portAir(ray,l),vapour,.89*cover)+silver*smoothstep(.01,.054,ray.y)
+    +vec3f(6.,6.3,6.6)*disc*(1.-.84*cover);
+}`,[helpers,sky])
+
+// The ocean already resolves the short waves and the sharp lunar glints.
+// Convolve the wider halo with the geometric swell slope only.
+const glitter=wgslFn(`fn portGlitter(p:vec3f,eye:vec3f,l:vec3f)->vec3f{
+  let v=normalize(eye-p);
+  let h=v+l;
+  let face=cross(dpdx(p),dpdy(p));
+  let slope=-face.xz*sign(face.y)/max(.0000001,abs(face.y));
+  let width=.018;
+  let offset=h.xz/max(.04,h.y)+slope;
+  let lobe=exp(-.5*dot(offset,offset)/width);
+  let grazing=pow(1.-saturate(.5*length(h)),5.);
+  let cover=smoothstep(.0,.045,v.y)*(1.-smoothstep(85.,155.,length(p-eye)));
+  return vec3f(.73,.84,1.)*(.007/width)*lobe*grazing*cover;
+}`)
+
+// Preserve navigation lights and the illuminated wheelhouse while
+// letting the exterior enamel fall into the same blue fill as the pier.
+export const moonlitPaint=wgslFn(`fn moonlitPaint(rgb:vec3f)->vec3f{
+  let lit=smoothstep(.54,1.35,max(rgb.r,max(rgb.g,rgb.b)));
+  return rgb*mix(vec3f(.16,.21,.31),vec3f(1.),lit);
+}`)
+
+export function harborLight(){
+  const t=uniform(0),l=uniform(moon)
+  const lighting={
+    sun:{direction:moon,color:new Color(.275,.34,.42)},
+    environment:(ray:Node<'vec3'>)=>air(ray,l) as Node<'vec3'>,
+    deepColor:new Color(.001,.003,.009),shallowColor:new Color(.003,.012,.019),
+    scattering:new Color(.004,.012,.021),roughness:.049,
+  }
+  return {lighting,t,glitter:glitter(positionWorld,cameraPosition,l) as Node<'vec3'>,
+    sky:clouds(positionWorld,cameraPosition,t,l) as Node<'vec3'>}
+}
+
 // Four lanterns illuminate the boards. A second, much dimmer blue key keeps
 // silhouettes legible on the unlit side of the sheds. Tint > 1 denotes glass.
 export function portMaterial(lights:Vector3[]){
   const lamps=lights.map(p=>'lampLight(p,n,vec3f('+p.toArray().map(x=>x.toFixed(3)).join(',')+'))')
-  const light=wgslFn(`fn dockColor(p:vec3f,c:vec3f,eye:vec3f)->vec3f{
+  const light=wgslFn(`fn dockColor(p:vec3f,c:vec3f,eye:vec3f,l:vec3f)->vec3f{
     let view=eye-p;
     let dist=length(view);
     let normal=cross(dpdx(p),dpdy(p));
@@ -39,19 +107,19 @@ export function portMaterial(lights:Vector3[]){
     let stain=(.55+.42*dirt+.44*patina+.54*fibre)*(.48+.52*washed);
     let pools=${lamps.join('+')};
     let light=vec3f(1.91,.714,.171)*pools;
-    let ambient=vec3f(.092,.154,.296)*(.77+.52*n.y+.12*n.z);
-    let rim=vec3f(.175,.178,.212)*saturate(dot(n,vec3f(-.46,.5,-.73)));
+    let ambient=vec3f(.027,.05,.102)*(.77+.52*n.y+.12*n.z);
+    let rim=vec3f(.124,.175,.26)*saturate(dot(n,l));
     let lit=c*(ambient+rim+light)*stain;
     let haze=1.-exp(-.000118*dist*dist);
-    let mist=vec3f(.119,.151,.234);
+    let mist=vec3f(.039,.062,.103);
     let emissive=c.r>1.;
     let window=c.r<4.&&c.g>.3;
-    let shade=.25+.64*dirt+.23*patina;
+    let shade=(.09+.61*dirt*dirt+.21*patina)*(.48+.52*dockGrain(uv*vec2f(.88,13.)));
     let glow=c*select(1.,shade*(1.-.62*haze),window);
     return select(mix(lit,mist,haze),glow*(1.-.67*haze),emissive);
   }`,[helpers])
   const material=new MeshBasicNodeMaterial({side:DoubleSide,fog:false})
-  material.colorNode=light({p:positionWorld,c:attribute('color','vec3'),eye:cameraPosition}) as Node<'vec3'>
+  material.colorNode=light({p:positionWorld,c:attribute('color','vec3'),eye:cameraPosition,l:uniform(moon)}) as Node<'vec3'>
   return material
 }
 
@@ -87,4 +155,37 @@ export function portHalos(points:Vector3[],beacons:Vector3[]){
   mesh.name='Harbor lantern haze'
   mesh.frustumCulled=false
   return mesh
+}
+
+// Intersect water-to-light rays with the actual planked spans. Reuse the
+// deck dimensions for the two outer rows of piles beneath each span.
+export function pierVisibility(decks:number[][]){
+  const tests=decks.map(([x,z,w,d,y])=>{
+    const n=Math.ceil(2*w/2.61)
+    return `pierShade(p,ray,vec2f(${x},${z}),vec2f(${w},${d}),${y},${2*w/n})`
+  })
+  const shade=wgslFn(`fn pierVisibility(p:vec3f,lamp:vec3f)->f32{
+    let ray=(lamp.xz-p.xz)/max(.1,lamp.y-p.y);
+    return ${tests.join('*')};
+  }`,[wgsl(`
+  fn pierShade(p:vec3f,ray:vec2f,center:vec2f,halfSize:vec2f,y:f32,spacing:f32)->f32{
+    let origin=p.xz-center;
+    let atDeck=abs(origin+ray*(y-p.y)) - halfSize;
+    let edge=max(atDeck.x,atDeck.y);
+    let deck=smoothstep(-.08,.08,edge);
+    // Nearest post at the crossing of the ray with each row.
+    let end=ray*(y+.37-p.y);
+    var visibility=deck;
+    for(var side=-1.;side<=1.;side+=2.){
+      let row=side*(halfSize.y-.071);
+      let u=saturate((row-origin.y)/select(.0001,end.y,abs(end.y)>.0001));
+      let x=clamp(origin.x+u*end.x,-halfSize.x,halfSize.x);
+      let post=round((x+halfSize.x)/spacing)*spacing-halfSize.x;
+      let delta=vec2f(post,row)-origin;
+      let along=saturate(dot(delta,end)/max(.0001,dot(end,end)));
+      visibility*=smoothstep(.14,.32,length(delta-along*end));
+    }
+    return visibility;
+  }`)])
+  return (_i:number,p:Node<'vec3'>,lamp:Node<'vec3'>)=>varying(shade(p,lamp) as Node<'float'>)
 }

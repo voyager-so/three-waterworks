@@ -83,9 +83,11 @@ fn wakeFroth(dx:vec2f,dy:vec2f,labels:vec2f,mass:f32,young:f32,sun:vec2f,
   let ridge=tuft.r-.5;
   let relief=tuft.r-cap.r+.22*(cap.b-tuft.b);
   let lace=.73*swirl.x+.65*island.x+.53*ridge+.23*pore+.18*grain+mix(1.26,.57,young)*film;
-  let signal=mass*mix(.64,.94,young)+lace;
-  let edge=smoothstep(.0,.35,mass);
-  let density=edge*smoothstep(.24,.94,signal)*saturate(.86+.09*pore+.13*grain+.16*ridge);
+  // Keep strands of older wash at low mass. Larger voids open
+  // between them while younger tufts retain dense bubble clusters.
+  let signal=sqrt(mass)*mix(.61,.91,young)+1.24*lace+.54*(fine.g-.5);
+  let edge=smoothstep(.0,.26,mass);
+  let density=edge*smoothstep(.33,.85,signal)*saturate(.86+.09*pore+.13*grain+.16*ridge);
   let tone=1.+.54*ridge+.23*pore+.37*grain+.54*film+.92*relief;
   return vec3f(density,tone,edge*smoothstep(.03,.88,mass+.3*lace));
 }`

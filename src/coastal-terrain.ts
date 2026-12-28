@@ -19,9 +19,9 @@ export interface CoastalTerrainOptions {
 export function bakeCoastalTerrain(root:Object3D,{
   size=257,fallbackDepth=40,ceiling,conservative=false,
 }:CoastalTerrainOptions={}){
-  if(!Number.isInteger(size)||size<32||size>1024)throw RangeError('Invalid coastal grid size')
+  if(!Number.isInteger(size)||size<32||size>1024)throw RangeError(`Coastal grid size=${size} must be an integer in [32,1024]`)
   if(!Number.isFinite(Math.fround(fallbackDepth))||Math.fround(fallbackDepth)<=0)
-    throw RangeError('Expected positive uncovered depth')
+    throw RangeError(`fallbackDepth=${fallbackDepth} must be a finite positive float32 depth`)
   const raster=(n:number)=>meshBed(root,{
     width:n,height:n,dx:64/(n-1),fallback:-fallbackDepth,conservative,
     // Accept the positive half of the same roundoff interval before

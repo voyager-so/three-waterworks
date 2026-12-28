@@ -172,7 +172,13 @@ export function createBreaker(scene:Scene,options?:WaterLightingOptions){
     foamAmount.value=Math.max(0,foam)
     oceanTime.value=swellTime
     time.value=t
-    writeStrips(data.array as Float32Array,t)
+    // The second sheet only crosses the patch during a cycle boundary.
+    // Otherwise all its cubic controls coincide and it has no area.
+    const second=writeStrips(data.array as Float32Array,t)
+    const divisor=second?1:2
+    mesh.geometry.setDrawRange(0,mesh.geometry.index!.count/divisor)
+    data.clearUpdateRanges()
+    data.addUpdateRange(0,data.array.length/divisor)
     data.needsUpdate=true
   }
   update(0)

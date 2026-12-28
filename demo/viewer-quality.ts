@@ -7,6 +7,16 @@ export function initialLevel(touch:boolean,cores:number,vendor:string):Level{
   return cores>=10&&/apple|nvidia|amd/i.test(vendor)?'high':'medium'
 }
 
+// Leave small viewports at the original caps. On a large display, reserve
+// more of the frame for simulation and offscreen passes as resolution grows.
+export function tierRatio(level:Level,full:number,width:number,height:number){
+  if(level==='high')return full
+  const scale=Math.max(1,Math.sqrt(1920*1080/Math.max(1,width*height)))
+  if(level==='medium')return Math.min(full,.96,.70*scale)
+  if(level==='low')return Math.min(full,.76,.50*scale)
+  return Math.min(full,.55,.39*scale)
+}
+
 // Ignore startup and isolated long frames. Require two consecutive slow
 // windows, then only move down until the visitor explicitly resets Auto.
 export function frameBudget(){
@@ -23,7 +33,9 @@ export function frameBudget(){
       }
       last=now
       if(elapsed<1350)return false
-      slow=frames*1000<45*elapsed?slow+1:0
+      // A 50 Hz display can't show more than 50 frames. Stay below that rate,
+      // since Auto never steps back up by itself.
+      slow=frames*1000<48*elapsed?slow+1:0
       frames=elapsed=0
       if(slow<2)return false
       reset()
@@ -50,7 +62,7 @@ export function viewerQuality(params:URLSearchParams,explore:boolean,vendor:stri
     get level(){return level},
     ratio(){
       const full=Math.min(devicePixelRatio,explore?1.25:1.75)
-      return level==='high'?full:level==='medium'?Math.min(.96,full):Math.min(level==='low'?.76:.55,full)
+      return tierRatio(level,full,innerWidth,innerHeight)
     },
     choose(){
       level=select.value==='auto'?initial:select.value as Level
@@ -66,14 +78,24 @@ export function viewerQuality(params:URLSearchParams,explore:boolean,vendor:stri
     options(id:string){
       const low=(level==='low'||level==='minimum')&&!tuned
       const water=oceanSettings(id,params)
-      if(low){
-        if(['offshore','passage','rescue'].includes(id))Object.assign(water,{meshDensity:4,waveShadows:false})
-        if(['reef','sunset','storm','surf','cascade'].includes(id))water.meshDensity=2
+      const medium=level==='medium'&&!tuned
+      if(low||medium){
+        if(['offshore','passage','rescue'].includes(id)){
+          water.meshDensity=low?2:4
+          water.waveShadows=false
+          water.spectrumSize=128
+        }
+        if(['reef','sunset','storm','surf','cascade'].includes(id))water.meshDensity=low?2:3
       }
+      // Keep the bed visible through shallow water at medium. On low
+      // use the river shader's fallback without a viewport copy.
+      const river=['river','beacon','ford','flood','tide'].includes(id)
+      const mirror=!low&&!(medium&&(river||id==='ice'||id==='dive'))
       const coarse=low||import.meta.env.DEV&&params.has('coarse')
       return {
-        water,reflections:!low&&params.get('reflections')!=='off',
-        spacing:coarse?(id==='flume'?.21:.22):undefined,
+        water,reflections:mirror&&params.get('reflections')!=='off',
+        transmission:!(low&&river)&&params.get('transmission')!=='off',
+        spacing:coarse?(id==='flume'?.21:.22):medium&&['tank','flume','ballast'].includes(id)?.15:undefined,
       }
     },
   }

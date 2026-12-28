@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BoxGeometry, Group, Mesh, MeshBasicMaterial, Scene, Vector3, WebGPURenderer } from 'three/webgpu'
 import { createFloat, createOcean, bluewaterPreset, oceanPreset, assertWaterRenderer, initWaterRenderer } from '../src/index.js'
+import { floatMask } from '../src/float-mask.js'
 import { makeTestRenderer } from './frame-fixtures.js'
 
 test('looks leave tier sizing alone and every call owns its lighting options',()=>{
@@ -77,4 +78,36 @@ test('explicit pontoons allow an empty group and reject degenerate hull masks',(
   const float=createFloat(object,{pontoons,inertia:new Vector3(1,1,1)})
   assert.throws(()=>float.step(-1,()=>({height:0})),RangeError)
   assert.equal(float.loads(()=>({height:0}))[0].fraction,.5)
+})
+
+test('automatic mask follows a tapered hull in model coordinates, excluding the deck',()=>{
+  const object=new Group(),geometry=new BoxGeometry(2,1,4)
+  const pos=geometry.getAttribute('position')
+  for(let i=0;i<pos.count;i++)if(pos.getY(i)<0)pos.setX(i,pos.getX(i)*.5)
+  const hull=new Mesh(geometry,new MeshBasicMaterial())
+  hull.position.x=.2
+  const deck=new Mesh(new BoxGeometry(3,.1,5),hull.material)
+  deck.position.y=.6
+  object.add(hull,deck)
+  object.rotation.y=.4
+  createFloat(object,{mask:true})
+  const fit=floatMask(object)!
+  const inside=(x:number,y:number)=>fit.planes.every(p=>x*p.x<=p.offset+y*p.slope)
+  assert.ok(inside(1,.3))
+  assert.ok(!inside(1,-.3))
+  assert.ok(inside(.79,-.3))
+  assert.ok(!inside(1.21,.4))
+  geometry.dispose()
+  deck.geometry.dispose()
+  hull.material.dispose()
+})
+
+test('float and ocean diagnostics report the value and constraint',()=>{
+  const model=new Group(),pontoons=[{center:new Vector3(),radius:.25}]
+  assert.throws(()=>createFloat(model,{pontoons,mass:0}),/mass=0.*> 0/)
+  assert.throws(()=>createFloat(model,{pontoons,density:-1}),/density=-1.*> 0/)
+  assert.throws(()=>createFloat(model,{pontoons,gravity:NaN}),/gravity=NaN.*>= 0/)
+  assert.throws(()=>createOcean(new Scene(),{size:1}),/size=1.*32,1024/)
+  assert.throws(()=>createOcean(new Scene(),{swellScale:3}),/swellScale=3.*0,2/)
+  assert.throws(()=>createOcean(new Scene(),{style:'sun' as 'sunset'}),/style=sun.*sunset/)
 })

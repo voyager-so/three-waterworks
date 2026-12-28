@@ -50,7 +50,7 @@ export function presetSun(lighting:WaterLighting):readonly [number,number,number
   return lighting==='moonlight'?[-.55,.36,-.74]:lighting==='twilight'?[-.45,-.049,-.89]:lighting==='polar'?[-.69,.27,-.66]:SUN[lighting]
 }
 
-export function opticsWGSL(style: WaterStyle,lighting:WaterLighting=style,history=false,windRipples=false,moving=false) {
+export function opticsWGSL(style: WaterStyle,lighting:WaterLighting=style,history=false,windRipples=false,moving=false,fft=false) {
   const g = grades[lighting]
   const surfaceFrame=`
   let footprint = max(length(dpdx(p)),length(dpdy(p)));
@@ -149,7 +149,7 @@ fn sunCaustic(p: vec2f, t: f32, depth: f32, footprint: f32, incidence:f32) -> f3
   let width = .067+min(.46,2.7*footprint+spread);
   let flux = .22*inverseSqrt(jac*jac+width*width);
   let contrast=smoothstep(.02,.58,incidence)*(1.-smoothstep(.045,.16,footprint));
-  return mix(.29,flux,contrast)*smoothstep(.04,.69,depth);
+  return max(0.,mix(.29,flux,contrast${fft?'*1.26':''}))*smoothstep(.04,.69,depth);
 }
 
 // Expose the same filtered normal to external TSL samplers.
@@ -161,7 +161,7 @@ fn coastalNormal(p:vec2f,state:vec4f,t:f32)->vec3f{
 ${foamLightWGSL}
 ${wakeFrothWGSL}
 ${history?bubbleWGSL:''}
-fn oceanColor(pos: vec3f, eye: vec3f, t: f32, state: vec4f, flow: ${history?'vec4f':'vec2f'}, boat: vec4f, amount: f32, sdf: f32, reflectedScene: vec3f, blend: f32, bed: vec4f, skyLight: vec3f, horizon: vec3f,
+fn oceanColor(pos: vec3f, eye: vec3f, t: f32, state: vec4f, flow: ${history?'vec4f':'vec2f'}, boat: vec4f, amount: f32, sdf: f32, reflectedScene: vec3f, blend: f32, bed: vec4f, bedSlope:vec2f, skyLight: vec3f, horizon: vec3f,
     sunDir:vec3f,sunTint:vec3f,direct:vec3f,deep:vec3f,shallow:vec3f,scatter:vec3f,extinction:vec3f,widthExtra:f32,hazeAmount:f32,froth:texture_2d<f32>,smp:sampler${windRipples?", variance:f32":""}) -> vec3f {
   let view = normalize(eye-pos);
   let dist = distance(eye,pos);
@@ -198,9 +198,11 @@ fn oceanColor(pos: vec3f, eye: vec3f, t: f32, state: vec4f, flow: ${history?'vec
   let side = vec2f(-axis.y,axis.x);
   let present = smoothstep(0.0,0.2,speed);
   let backlight = pow(saturate(dot(-view,sunDir)),3.0);
-  let transmission = scatter*crest*(0.17+0.75*backlight*direct);
+  let transmission = scatter*crest*(0.17+0.75*backlight*direct)${windRipples?'*(.8+.36*saturate(dot(n,sunDir)))':''};
   var interior = body*(0.70+0.52*saturate(dot(n,sunDir))*direct)+transmission;
-  let floorHit = pos + refract(-view,n,1./1.333)*bed.w;
+  // Use the same ray for the colour lookup, light path and caustic footprint.
+  let bedNormal = ${windRipples?'normalize(vec3f(-bedSlope.x,1.,-bedSlope.y))':'n'};
+  let floorHit = pos + refract(-view,bedNormal,1./1.333)*bed.w;
   let path = max(0.,pos.y-floorHit.y);
   let light = refract(-sunDir,vec3f(0,1,0),1./1.333);
   let incident = path/max(.15,-light.y);

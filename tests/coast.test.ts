@@ -87,3 +87,68 @@ test('the original two-argument coast setup still accepts terrain and swell',()=
   assert.equal(scene.children.length,0)
   assert.throws(()=>createCoast(scene,{terrain:()=>-1,swell:2}),/sea state/)
 })
+
+test('only detailed coasts allocate a second foam phase, driven by fixed ticks',()=>{
+  const renderer={hasInitialized:()=>true,compute(){}} as unknown as WebGPURenderer
+  for(const quality of ['low','medium','high','ultra','full'] as const){
+    const field=coastField(()=>-1,{quality})
+    assert.equal(!!field.second,quality!=='low'&&quality!=='medium')
+    if(field.second)assert.equal(field.second.count,field.size**2)
+    for(let i=0;i<8;i++)field.step(renderer,.05)
+    assert.equal(field.phase.value,.5)
+    for(let i=0;i<8;i++)field.step(renderer,.05)
+    assert.equal(field.phase.value,0)
+    field.dispose()
+  }
+})
+
+test('natural bay lighting is opt-in and does not change sun direction',async()=>{
+  const {bayLighting}=await import('../demo/bay')
+  const original=bayLighting(new URLSearchParams())
+  assert.deepEqual(bayLighting(new URLSearchParams('look=other')),original)
+  assert.deepEqual(Object.keys(original),['sun'])
+  const natural=bayLighting(new URLSearchParams('look=natural'))
+  assert.deepEqual(natural.sun.direction,original.sun.direction)
+  assert.ok(natural.scattering&&natural.scattering.b>natural.scattering.r)
+  assert.ok(natural.absorption&&natural.absorption.r>natural.absorption.b)
+  assert.ok(natural.sun.intensity&&natural.sun.intensity<1)
+})
+
+test('coast wind follows the sea state unless locally overridden',()=>{
+  const terrain=()=>-2
+  const spectrum={windSpeed:9,size:128} as const
+  for(const windSpeed of [-1,NaN,Infinity])
+    assert.throws(()=>coastField(terrain,{windSpeed}),RangeError)
+  for(const [options,expected] of [[{},7.5],[{spectrum},9],[{spectrum,windSpeed:0},0]] as const){
+    const field=coastField(terrain,options)
+    assert.equal(field.windSpeed,expected)
+    field.dispose()
+  }
+})
+
+test('foam tiles retain separate void, grain and relief channels across coast lifetimes',async()=>{
+  const {foamStructure}=await import('../src/detail/foam-structure')
+  const first=foamStructure(),second=foamStructure()
+  assert.notEqual(first,second)
+  first.dispose()
+  assert.equal(second.generateMipmaps,true)
+  const {data,width,height}=second.image
+  assert.ok(data)
+  const dark=[0,0,0,0],light=[0,0,0,0]
+  for(let i=0;i<data.length;i++){
+    if(data[i]<64)dark[i%4]++
+    if(data[i]>192)light[i%4]++
+  }
+  for(const area of [...dark,...light])assert.ok(area>width*height*.01)
+  second.dispose()
+})
+
+test('suspended sand uses mg/L and attenuates each metre of travel',async()=>{
+  const {sandExtinction}=await import('../src/coast/shade')
+  assert.equal(sandExtinction(0),0)
+  const clear=sandExtinction(10),broken=sandExtinction(300)
+  assert.ok(Math.abs(clear-.056604)<1e-6)
+  assert.ok(Math.abs(broken-30*clear)<1e-10)
+  assert.ok(Math.exp(-2*broken*.01)>.96)
+  assert.ok(Math.exp(-2*broken)<.04)
+})

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createSpectrumPass, evolveSpectrum, makeSpectrum } from '../src/spectral/spectrum'
+import { createSpectrumPass, evolveSpectrum, makeSpectrum, seedSpectrum } from '../src/spectral/spectrum'
 
 const close = (a: number, b: number, tolerance = 1e-6) => {
   assert.ok(Math.abs(a - b) <= tolerance, String(a) + ' differs from ' + b)
@@ -87,4 +87,19 @@ test('rejects invalid grids, parameters and nonfinite evolution times', () => {
   const pass = createSpectrumPass(s)
   pass.dispose()
   pass.dispose()
+})
+
+test('short-fetch gravity waves spread across wind without losing peak energy', () => {
+  for (const direction of [.13, .78, 1.21]) {
+    const options = { size: 256, length: 128, direction, windSpeed: 21, fetch: 8200, minWavelength: 3, maxWavelength: 9 }
+    const { coefficients: c, dispersion: d, variance } = seedSpectrum(options, true)
+    let cross = 0, total = 0
+    for (let i = 0; i < c.length; i += 4) {
+      const energy = 2 * (c[i] ** 2 + c[i + 1] ** 2)
+      cross += energy * (d[i] * Math.sin(direction) - d[i + 1] * Math.cos(direction)) ** 2
+      total += energy * (d[i] ** 2 + d[i + 1] ** 2)
+    }
+    close(variance / makeSpectrum(options).variance, 1, .1)
+    assert.ok(cross / total > .38 && cross / total < .5)
+  }
 })

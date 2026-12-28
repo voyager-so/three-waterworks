@@ -70,3 +70,36 @@ test('ocean shaders share one resolved slope for reflection, refraction and loca
     ocean.dispose()
   }
 })
+
+test('coastal FFT tiles replace the analytic packet only at the requested quality',()=>{
+  const canvas={width:960,height:576,style:{},addEventListener(){},removeEventListener(){}} as unknown as HTMLCanvasElement
+  const renderer=new WebGPURenderer({canvas})
+  Object.assign(renderer.backend,{renderer})
+  Object.assign(renderer,{_bindings:{getSharedBindGroup:(g:unknown)=>g}})
+  const scene=new Scene()
+  for(const options of [
+    {size:129,ripples:true,windRipples:false},
+    {size:193,meshDensity:3},
+    {size:257,windRipples:true},
+    {size:257,windRipples:true,ripples:false},
+  ]){
+    const ocean=createOcean(scene,{...options,reflections:true,transmission:true})
+    const builder=new WGSLNodeBuilder(ocean.mesh,renderer) as WGSLNodeBuilder & {
+      build():void;fragmentShader:string
+    }
+    builder.scene=scene
+    builder.camera=new PerspectiveCamera()
+    builder.build()
+    const shader=builder.fragmentShader
+    const fft=options.ripples!==false
+    assert.equal(shader.includes('fn coastalRipples'),fft)
+    assert.ok(shader.includes('refract(-view,bedNormal'))
+    assert.ok(shader.includes('normalize(vec3f(-bedSlope.x,1.,-bedSlope.y))'))
+    assert.equal(shader.includes('contrast*1.26'),fft)
+    assert.equal(shader.includes('fn windRipples'),!fft)
+    assert.equal(shader.match(/= coastalRipples\(/g)?.length??0,fft?1:0)
+    assert.ok(shader.includes('0.70*variance'))
+    for(const name of ['mirrorCoords','oceanRefract','oceanColor'])assert.ok(shader.includes('fn '+name))
+    ocean.dispose()
+  }
+})

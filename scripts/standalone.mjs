@@ -2,6 +2,12 @@
 // future asset or dynamic chunk would silently make the file non-portable.
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
+import {build} from 'vite'
+
+await build({base:'./',build:{
+  assetsInlineLimit:2000000,
+  rolldownOptions:{output:{codeSplitting:false}},
+}})
 
 const assets=await readdir('dist/assets')
 const js=assets.filter(name=>name.endsWith('.js'))

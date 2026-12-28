@@ -1,8 +1,4 @@
-# Amber Rapids
-
-Build a bed from [level meshes](MESH-BED.md) or [sample the live current](RIVER-QUERIES.md) for gameplay.
-
-Open `?scene=river`. Switch to Upriver for a moving view, or Overhead for the effect of changing discharge. Run the clock for a while after moving the slider. Only the upstream boundary changes immediately. A pulse takes time to travel downstream. Taps push the local fluid outward without adding depth. Picking uses the approximate initial stage to avoid reading back GPU state.
+# Rivers and floods
 
 ## Bring your own bed
 
@@ -74,8 +70,6 @@ Call `setSluice` before stepping. For the CPU reference, pass the current `sluic
 
 The barrier has zero hydraulic thickness and blocks the full water column. Draw the wall and leaves separately. Overlap the two adjacent rows by half a cell to conceal surface interpolation. Account for the time step limit during closure, when reflected flow can increase the maximum wave speed.
 
-Run `node --import tsx --test tests/sluice.test.ts` for the CPU checks and `CHROME=/path/to/chrome node tests/river-layout.mjs` for GPU readback against the CPU reference. The optional `node --import tsx scripts/flood-stress.ts` runs 30 seconds of the town fixture on the CPU with repeated releases, throttling and corner impacts. It checks the stability bound, dry building footprints and arrival at the outlet.
-
 ## Floating cargo
 
 Use `createRiverDebris` to move a small set of props without reading water heights back to JavaScript. Create it from the river's initial state before the first dispatch. Pass the same grid, outlet mode and optional sluice as the solver.
@@ -101,7 +95,13 @@ Use one instance per input in list order. Pose contains world X, bottom elevatio
 
 A fixed 60 Hz update uses two dispatches and 40 bytes per prop. For closest synchronization, interleave the solver and debris once per 1/60 s tick. A longer debris update reuses the last water state. Each call accepts at most 50 ms of simulation time. Start between 1 and 512 props clear of solids, fully inside the grid, with a circular radius up to eight cells. The upstream and side boundaries confine props. At an open downstream end props leave the simulation at Y = −10000 after the footprint clears the domain.
 
-This is one-way transport. Drag and shear use local discharge, with a velocity limit of 0.8 cell per tick. Nearby circles repel softly, so interpenetration is possible under compression. Pair work scales quadratically. For contact, a disc slides against raised bed cells above its bottom, allowing gentle slopes. Place thin barriers at least one cell wide or use the sluice. The current does not react to props. Run `node --import tsx --test tests/debris.test.ts` and the GPU layout test above to check grounding, wall handling and release.
+This is one-way transport. Drag and shear use local discharge, with a velocity limit of 0.8 cell per tick. Nearby circles repel softly, so interpenetration is possible under compression. Pair work scales quadratically. For contact, a disc slides against raised bed cells above its bottom, allowing gentle slopes. Place thin barriers at least one cell wide or use the sluice. Props can add foam without changing the current.
+
+### Optional foam wakes
+
+Include `wakeFoam: river.foam` alongside `props` and the grid options in `createRiverDebris` to enable wakes. Supply the same `RiverField` that owns the state and advance debris after the water each tick. Omit `wakeFoam` to leave the river untouched. The prop field borrows this buffer, so dispose the props before the river.
+
+The local current minus the resolved prop velocity sets trail direction and strength. A drifting piece matching the current is quiet. A pinned crate can shed a broad wake as water streams past it. Each emitting prop checks a small square of cells around its footprint, skipping dry cells and rejecting straight paths through a closed part of the sluice. The river then carries the deposited foam and lets it fade.
 
 ## Solver
 
@@ -110,18 +110,6 @@ This is one-way transport. Drag and shear use local discharge, with a velocity l
 - Side walls reflect. Upstream reflects by default. Set an inlet stage and speed for a prescribed upstream state. The outlet extrapolates by default. Set `outletStage` for a tailwater level or `outletClosed` for a reflecting wall. A prescribed state controls the numerical flux indirectly. Discharge in the demo is a multiplier on inlet depth and its square root scales speed.
 - Two 1/120 s passes per 1/60 s tick return the result to the same bound buffer. Each call accepts up to 50 ms of elapsed time. The CPU function `stepRiver` advances a single step into distinct output storage. Use `riverTimeStep` on representative CPU states for the CFL time bound. The GPU checks initial conditions and rejects excessive inlet settings but does not adapt the time step or track the current maximum speed. Keep a safety margin for acceleration, taps and converging flows.
 - Compression and vorticity create a decaying turbulence signal that seeds whitewater. Foam and material coordinates travel with the flow. Coordinates relax back to world space to bound distortion. Rendered spray uses the current cell state for the whole trajectory and can shift under sudden changes. A single depth cannot represent overturning, cavities or two independent surfaces above one cell.
-
-## Verification
-
-Run `npm test` for closed-basin mass, lake-at-rest balance, dry-bed dam break convergence, uniform stream drag, open boundaries, initial stability and ownership. The smoke test checks the WebGPU result against the CPU reference in both an interrupted lake and a moving channel with a mid-run inlet change. Readbacks occur only in tests. The local SwiftShader run matched the lake exactly and the moving state within 4.8e-7 after fourteen substeps. The browser also exercises the river after the waterfall and returns to the reef.
-
-## Empty cells and inactive spray
-
-The solver reconstructs the four boundary states before checking for an entirely dry stencil. A dry cell with any wet neighbor still participates in the flux solve. Tracers read the upwind neighbor on each axis plus the center. Flat-colored vegetation reuses a local vertex only when both position and tint agree.
-
-Call `spray.prepare(renderer, camera)` **after** the last hydraulic step and **before** the first view each frame. This optional pass clears an indirect draw count, then appends each cell above the existing energy threshold. Three instances share each source cell. Random phases use the original grid ID, so atomic append order cannot change a droplet's trajectory. The reflected view can reuse the list.
-
-When skipping disabled spray, call prepare again before showing it. If you never call prepare, the initial identity list covers the whole field. Once you have prepared a list, it stays active until replaced. This path uses GPU indirect drawing, with no per-frame CPU readback. The draw call count is unchanged. Savings depend on coverage and the cost of two extra dispatches.
 
 ## Wet edges
 
@@ -142,42 +130,195 @@ Use this node in a bed material to darken the sand or increase its specular resp
 
 After each field step call `film.step(renderer, elapsedSimulationSeconds)`. The pass reads the current depth and records one scalar at each fixed location. Ground starts to wet at 18 mm of water and saturates at 50 mm. Water leaves a film that loses half its remaining drying time in four seconds with the default settings. Its coverage then reads 0.25. It reaches zero after eight seconds and immediately replenishes on immersion. Retire the film with `film.dispose()` before disposing of the field. This mask is visual and does not remove water from the simulation.
 
-## Black arch
-
-Select Black arch or load `?scene=tide`. In Controls, adjust Swell to change the next pulses at the ocean boundary. Try the overhead view as the wave runs past the arch. The dark patches on the beach behind the retreating foam are the wetness history. Click water to disturb it. Picking uses a still-water approximation.
-
-The example simulates a 192 × 144 grid at 18 cm spacing with a closed landward boundary. The topography includes the arch feet, an off-centre channel and a depression. The arch span sits above the simulated flow. A 38 m visual extension connects the simulated inlet to the distant ocean. The visible sand shares solver elevations at cell centres, with an additional apron beyond the grid.
-
-The incoming 6.8-second swell is shaped for a short run-up followed by a longer return flow. Its inlet velocity comes from a shallow-water simple wave with a reference depth of 1.5 m. This test represents a beach swash cycle. It does not model an astronomical tide, overturning waves or undercut rocks. The prescribed boundary can reflect outgoing energy. The planar reflection uses a fixed sea-level plane.
-
-### Shared lighting
-
-Give `createRiverSurface` a nonzero finite `sun` vector pointing toward the light. The surface copies and normalizes it. A `sunAt(positionWorld)` callback can return a scalar TSL node for direct visibility at the displaced water position. Supply the same callback to [flood spray](flood-spray.md) and to the bank material to keep shadows aligned. Omit it for full sun.
-
-## Floodgate
-
-Open `?scene=flood&flow=1.5&camera=follow` to track a surge through a market. Press **G** with the canvas active to close or reopen the gate. The Gate slider requests an aperture between 0 and 100 percent. The default flow of 1 requests 60 percent. A full stroke takes 48 simulation ticks (0.8 seconds). Closing the gate lets the street drain. **Drain and restart** resets the water and all cargo immediately and preserves the selected aperture.
-
-The 32 × 48 m domain uses 192 × 288 cells. The upper boundary feeds the reservoir, the lower boundary drains it. Raised curbs, crossings and building footprints share coordinates with the mesh. A wetness field darkens the pavement. Compare the first advancing front from orbit at tick 112 and switch to follow at tick 232 to inspect the reflection and spray against the shops.
-
-The water carries eight crates, six spars and forty oranges. These objects sample the current and bed. They do not displace water, dam the gate or resolve collisions against each other. Doors, shop fittings and small street details are decorative. The simulation represents a single water height per cell. [Spray](flood-spray.md) adds airborne motion without changing the conserved volume.
-
-### Optional foam wakes
-
-Include `wakeFoam: river.foam` alongside `props` and the grid options in `createRiverDebris` to enable wakes. Supply the same `RiverField` that owns the state and advance debris after the water each tick. Omit `wakeFoam` to leave the river untouched. The prop field borrows this buffer, so dispose the props before the river.
-
-The local current minus the resolved prop velocity sets trail direction and strength. A drifting piece matching the current is quiet. A pinned crate can shed a broad wake as water streams past it. Each emitting prop checks a small square of cells around its footprint, skipping dry cells and rejecting straight paths through a closed part of the sluice. The river then carries the deposited foam and lets it fade.
-
-This costs one extra storage binding in the existing contact pass, with no extra dispatches or history allocations. Only foam coverage and churn energy change. Nonnegative float32 values in these lanes have the same order as their unsigned bit representations. Atomic maximum retains the strongest overlapping source, including any existing foam. The two material coordinates, depth and discharge remain unchanged. This optical wake exerts no force on the water.
-
-For water flowing between tall structures set `reflectionHeight` to a typical positive receiver height above the mean plane in metres. The mirror then projects reflected rays from the displaced surface toward that height and filters the result with mipmaps. The projection assumes a perspective camera. Floodgate uses four metres. It cannot sample occluded surfaces or recover accurate parallax for structures at every distance. Leave the option out for the original slope offset with no mip chain.
-
 ### A film for advancing and receding water
 
-Black arch uses `createBackwash(field.state)` in place of the basic wetness tracker. Pass `backwash: history.film` when constructing the river surface. Seed the initial bed with `history.step(renderer, 0)`, then call `history.step(renderer, dt)` after each hydraulic update. The first call takes a depth snapshot even when given a nonzero interval. This prevents the initial fill from being interpreted as a wave.
+Use `createBackwash(field.state)` in place of the basic wetness tracker. Pass `backwash: history.film` when constructing the river surface. Seed the initial bed with `history.step(renderer, 0)`, then call `history.step(renderer, dt)` after each hydraulic update. The first call takes a depth snapshot even when given a nonzero interval. This prevents the initial fill from being interpreted as a wave.
 
 The borrowed state must be a fixed bed. The owned vec4 stores moisture, aeration, deposited foam and previous depth. A shallow moving sheet excites the aeration channel. As the sheet drains, its depth change and residual air deposit foam that fades more slowly. Returning water clears the residue. Moisture dries separately over `drySeconds` (default 5.1). The history is visual and does not affect flow, water volume or collisions. Dispose the history after the surface and any receiving materials.
 
-For a matching beach, sample the history and material coordinates at the same vertices as the river. The demo uses the same triangle diagonal and a small vertical offset. `backwashLace(positionWorld.xz, film, labels)` takes the interpolated history and `field.foam.yz` material labels. It returns coverage, relative foam brightness and a shallow edge cutoff in metres. The foam follows the moving labels in deeper water and anchors to sand as depth approaches zero. The wet-sand shader approximates the arch reflection with a silhouette. This part is specific to the demo.
+For a matching beach, sample the history and material coordinates at the same vertices as the river. The demo uses the same triangle diagonal and a small vertical offset. `backwashLace(positionWorld.xz, film, labels)` takes the interpolated history and `field.foam.yz` material labels. It returns coverage, relative foam brightness and a shallow edge cutoff in metres. The foam follows the moving labels in deeper water and anchors to sand as depth approaches zero.
 
-The optional path adds one history update per hydraulic step with no neighbor reads. A 192 × 144 field requires 432 KiB for the history, 324 KiB more than a scalar wetness buffer. The procedural edge pattern runs on both water and sand. Other river surfaces omit this shading path by default. The browser check `node tests/backwash-probe.mjs` verifies still water, a draining pulse, a paused update and drying.
+## Shared lighting
+
+Give `createRiverSurface` a nonzero finite `sun` vector pointing toward the light. The surface copies and normalizes it. A `sunAt(positionWorld)` callback can return a scalar TSL node for direct visibility at the displaced water position. Supply the same callback to [flood spray](RIVER.md#flood-spray) and to the bank material to keep shadows aligned. Omit it for full sun.
+
+For water flowing between tall structures set `reflectionHeight` to a typical positive receiver height above the mean plane in metres. The mirror then projects reflected rays from the displaced surface toward that height and filters the result with mipmaps. The projection assumes a perspective camera. Floodgate uses four metres. It cannot sample occluded surfaces or recover accurate parallax for structures at every distance. Leave the option out for the original slope offset with no mip chain.
+
+## Mesh beds
+
+Use this when the ground, embankments and hydraulic obstacles already exist as meshes. Pass a subtree containing only solids that should affect flow. Bake once, before constructing the river.
+
+```ts
+import { meshBed, createRiverState, createRiverField } from 'three-waterworks'
+
+const grid = { width: 160, height: 240, dx: .25 }
+const bed = meshBed(levelCollision, {
+  ...grid,
+  fallback: -2,
+  ceiling: 3,
+})
+const field = createRiverField(createRiverState(bed, 0), grid)
+```
+
+All coordinates are in world metres, with +Y up and +Z downstream. This example covers X from −20 to 20 and Z from −30 to 30. A cell at column i and row j stores its highest bed elevation at `bed[j * width + i]`. Its centre is `((i + .5 - width/2) * dx, (j + .5 - height/2) * dx)` in XZ. Move the level into the solver frame before baking if it is offset. The returned Float32Array is CPU data and can also initialize the reference solver.
+
+- **fallback** fills only cells with no surface. Geometry below this elevation still wins. Uncovered cells below the water level become water, so choose an elevated fallback for sealed boundaries.
+- **ceiling** ignores hits above that elevation. A bridge can leave room for water underneath while its supports still obstruct flow. A sloped ramp crossing the ceiling is clipped there. Remove roofed objects from the collision subtree if their undersides should also be ignored.
+- **conservative** defaults to false. Ordinary sampling tests cell centres against projected triangles and interpolates height. A vertical wall has no projected area and a narrow bank may pass between samples. Set this option to true to clip triangles to each closed cell footprint and take the highest contact, including vertical faces. A wall on a cell boundary occupies both adjacent cells. This raises slopes and can seal narrow channels.
+
+For smooth terrain with thin barriers, bake the barriers separately and combine by maximum. Choose a barrier fallback below the lowest terrain elevation.
+
+```ts
+import { meshBed } from 'three-waterworks'
+
+const walls = meshBed(wallGroup, { ...grid, fallback: -100, conservative: true })
+for (let i = 0; i < bed.length; i++) bed[i] = Math.max(bed[i], walls[i])
+```
+
+Combine before calling `createRiverState`. A high bed step blocks water only until it is overtopped. For an operable gate use the solver's sluice boundary.
+
+## Current queries
+
+Call `createRiverQueries` with the live state buffer of a [river](#bring-your-own-bed) and the same centred grid. Use this for CPU gameplay, sounds, a buoyancy controller or a crossing-depth indicator. For a large population of props, [river debris](RIVER.md) already runs on the GPU.
+
+```ts
+import { createRiverQueries, type RiverSample } from 'three-waterworks'
+
+const queries = createRiverQueries(field.state, { width, height, dx, capacity: 8 })
+let last: { time: number, water: RiverSample | null } | null = null
+let active = true
+
+function frame(dt: number) {
+  field.step(renderer, dt)
+  if (!queries.pending) {
+    const time = field.time
+    queries.sample(renderer, [player.position]).then(([water]) => {
+      if (active) last = { time, water }
+    }).catch(console.error)
+  }
+  renderer.render(scene, camera)
+}
+
+function release() {
+  active = false
+  queries.dispose()
+  field.dispose()
+}
+```
+
+The returned array follows input order. Each wet sample includes surface `height` and `depth` in metres and `velocity` in m/s with Y set to zero. `normal` is the upward unit normal of the reconstructed triangle. A sample is compatible with the water argument of [sphereBuoyancy](BUOYANCY.md). Dry points, points shallower than the 18 mm rendering threshold, and points beyond the outermost cell centres return null. Visual extensions carry no hydraulic data. The optional foam and backwash patterns can shift the visible edge slightly.
+
+The kernel evaluates the same triangle split, six-neighbour surface and signed shoreline depth as the river mesh. It interpolates physical discharge and divides by interpolated positive depth, avoiding a false speed spike beside dry walls. The velocity is depth averaged. There is no vertical velocity, object displacement or two-way rigid-body coupling.
+
+Use an initialized renderer and keep one batch in flight per query object. The call records the current state, copies the point coordinates before returning and asynchronously reads 32 bytes per point. It can arrive several frames later. Keep the submission tick and discard stale results. Never wait for the GPU inside a fixed-step loop. Reentrant calls reject. Default capacity is 64, maximum 65,536. The compute dispatch and input upload scale with capacity. The result copy scales with the requested count. Disposal releases the owned buffers once a pending read completes, without disposing the field.
+
+## Flood spray
+
+`createFloodSpray` is an optional layer for rapidly advancing water. A moving front can leave a cell in under one frame. This layer stores the launch time, velocity and water height so each burst finishes its arc after the front moves on.
+
+```ts
+import { createFloodSpray } from 'three-waterworks'
+
+const spray = createFloodSpray(scene, field, {
+  sunAt: town.sunAt, // optional scalar node, 0 in shade and 1 in sunlight
+})
+
+// Use simulation seconds. After all hydraulic steps, before any draws
+spray.update(renderer, simulationTime, { enabled })
+spray.prepare(renderer, camera)
+
+// When retiring this scene
+spray.dispose()
+```
+
+Use matching grid dimensions in the solver and renderer. The active list is shared across all cameras and reflection draws. Disabled and repeated paused frames skip computation. Rewind and reactivation reset the list. After a gap longer than 250 ms, the first draw distributes new burst ages over up to 55% of their lifetimes. It estimates missed emissions from the current field. To reproduce identical motion during capture, run the same prepare steps in the same order.
+
+## Impact plumes
+
+Use `const plumes = createImpactPlumes(scene, field, { width, height, dx })` for tall upward steps in a static riverbed. Rebuild the effect after changing the bed.
+
+After advancing the river, call `plumes.update(renderer, simulationSeconds, { enabled })` then `plumes.prepare(renderer, camera)`. For repeatable fast-moving impacts, prepare after each water tick even when skipping displayed frames. A paused update at the same time reuses the existing history. A rewind or a disabled interval resets the history. Call `plumes.dispose()` before disposing the river.
+
+### Dynamic breaker lines
+
+`createSpindrift` adds a GPU foam tracer to `createRiverSurface`. Storm watch uses it for the advancing bore and whitewater left behind after impact. Strong local convergence combined with a steep, moving free surface produces fresh whitecaps. The history follows the water velocity plus an optional wind drift and has a half-life of about 0.86 seconds in deep water. Shallow water clears earlier. This models visible air coverage. It does not displace the surface or modify momentum.
+
+```ts
+import { createRiverSurface, createSpindrift } from 'three-waterworks'
+import { Vector2 } from 'three/webgpu'
+
+const caps = createSpindrift(field, {
+  ...layout, drift: new Vector2(.21, .48),
+})
+const surface = createRiverSurface(scene, field, {
+  ...layout, shade: caps.shade,
+})
+caps.step(renderer, 0) // Optional initial sample before the first tick
+// Within the fixed simulation loop
+field.step(renderer, 1 / 60)
+caps.step(renderer, 1 / 60)
+// Before drawing, using accumulated simulation time
+caps.update(renderer, elapsedSeconds, { foam: foamAmount })
+surface.update(renderer, elapsedSeconds, { foam: foamAmount })
+```
+
+Use the same layout and extension settings for both constructors. Supply `sunAt` to both for light occlusion. To fade into a separate horizon, compose the layers as `shade: (p, c) => horizon(p, caps.shade(p, c))`. The outer pass receives final control at the seam. Do not use the height of the constrained boundary as the outer whitecap signal. In Storm watch, a uniform incoming wave can elevate an entire grid row at once, producing a bright stripe. The outer shader uses phase and steepness of its own swell. Reflection normals come from the displaced surface tangents along the seam, then blend into smooth analytic gradients. This prevents full-height wave normals from reflecting a strip of sky across calm water.
+
+## Wheel spray
+
+`createWheelSpray` records the wake of a two-axle vehicle in a RiverField. Each tire samples local water depth, elevation and discharge near its leading shoulder. Signed speed selects the leading axle and current direction influences the launch. The surface sheet and the finer droplets share their launch velocity. Airborne drops keep moving after a stop.
+
+```ts
+import { createWheelSpray } from 'three-waterworks'
+
+const spray = createWheelSpray(scene, field.state, {
+  ...grid, // width and height in cells, dx in metres, matching the river
+  track: 1.60,
+  wheelbase: 2.60,
+  radius: .42,
+  tireWidth: .30,
+})
+
+// Each simulation tick, after stepping the river and before rendering
+spray.update(renderer, simulationSeconds, {
+  vehicle: {
+    x: vehicle.position.x,
+    z: vehicle.position.z,
+    heading: vehicle.rotation.y,
+    speed: signedForwardMetresPerSecond,
+  },
+  enabled: showSpray,
+})
+spray.prepare(renderer, camera)
+
+// Before retiring the field
+spray.dispose()
+```
+
+Use the centre between axles, with +Y up and local +Z forward. A heading of π/2 radians drives towards world +X at positive speed. Dimensions default to the example. The field is centred on the world origin. Keep the scene transform at identity.
+
+Use the same initialized WebGPU renderer throughout the effect's lifetime. Sample at 60 simulation ticks per second, including ticks skipped for capture. A ring of 96 four-wheel records uses 12 KiB and receives at most 80 samples per second. Repeating an unchanged time reuses the stored contacts. Disabling the effect, moving time backwards, jumping the vehicle or advancing more than 120 ms between samples clears the visible history. Use a continuous clock for slow motion.
+
+## Moving a body through a river
+
+For a physical wake call `createRiverDrag` separately. It forces horizontal momentum under a set of submerged elliptical sections. Changing velocity changes the impulse. Turning or reversing the object changes which side receives the push.
+
+```ts
+import { createRiverDrag } from 'three-waterworks'
+
+const drag = createRiverDrag(river.state, { ...grid, sections: [
+  { x: 0, z: 0, bottom: .37, width: 1.84, length: 3.8 },
+  ...[-.8, .8].flatMap(x => [-1.3, 1.3].map(z =>
+    ({ x, z, bottom: 0, width: .31, length: .79 }))),
+] })
+
+// Per 60 Hz tick. The caller owns the rigid body and the accumulator.
+drag.apply(renderer, { body: { x, y, z, heading, vx, vz, turnRate } })
+river.step(renderer, 1 / 60)
+spray.update(renderer, time, { vehicle: { x, z, heading, speed } })
+spray.prepare(renderer, camera)
+```
+
+Use world metres and seconds, local +Z forward, yaw in radians and yaw rate in radians per second. Section coordinates and bottom heights are relative to the body origin. Use full dimensions and one to sixteen sections. A single dispatch covers a bounding patch around the body. Sections below a cell in dry terrain produce no source. A body matching the current produces no impulse. Disable the forcing by skipping `apply` and dispose with `drag.dispose()` before releasing the river.
+
+This is one-way forcing. The method preserves water depth at each impulse. The finite-volume step then pushes water across cell faces. It does not exclude all fluid from inside a hull, calculate the reaction on the driver or model suspension. Excessive velocities are limited locally. The caller must still check the [river stability condition](RIVER.md).

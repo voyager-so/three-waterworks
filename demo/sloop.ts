@@ -152,5 +152,5 @@ export function createSloop(scene:Scene){
     root.removeFromParent()
     for(const item of [rope,cord,main.geo,jib.geo,paint,canvas,yard.geometry,boom.geometry])item.dispose()
   }
-  return {root,trim,dispose,main:main.geo,jib:jib.geo,footCount:25}
+  return {root,paint,trim,dispose,main:main.geo,jib:jib.geo,footCount:25}
 }

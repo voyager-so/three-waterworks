@@ -25,8 +25,9 @@ export interface ParticleRenderOptions {
   ellipsoids?:ParticleEllipsoids
   /** Optional borrowed float32 gas fraction per particle in [0,1]. */
   aeration?:StorageBufferAttribute
-  /** Attach fine optical bubbles and spray to particles with entrained air. */
-  microbubbles?:boolean
+  /** Attach fine optical bubbles to particles with entrained air.
+   * 'spray' resolves detached parcels as beads outside the liquid surface. */
+  microbubbles?:boolean|'spray'
   /** March transmitted rays through the opaque depth buffer. Useful for
    * submerged solids. Adds up to 16 depth taps on covered pixels. */
   tracedRefraction?:boolean
@@ -62,6 +63,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   if(!(spacing>=.0001&&spacing<=1000))throw RangeError('Invalid particle spacing')
   if(!Number.isFinite(sun.lengthSq())||sun.lengthSq()<1e-12)throw RangeError('Invalid sun direction')
   const axes=options.ellipsoids?principalAxes(options.ellipsoids,positions.count):null
+  const beads=options.microbubbles==='spray'
   const points=options.ellipsoids?.centers??positions
   const live=bindLighting(options.lighting),sky=environment(options.lighting)
   const light=uniform(sun.clone().normalize())
@@ -91,11 +93,17 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     // Isolated tips have no neighbors to replace the missing liquid.
     // Reduce their projected optical mass as well as their silhouette.
     // Retain enough support for the half-resolution integration grid.
-    const dense=smoothstep(.51,.82,particle.w)
+    const dense=axes?smoothstep(.43,.82,particle.w):smoothstep(.51,.82,particle.w)
     // Stable variation for isolated spray only. Dense support and the
     // integration kernel stay independent of particle ordering.
     const drop=instanceIndex.mul(uint(2654435761)).shiftRight(24).toFloat().mul(.07/255).add(.04)
-    const radius=(volume?mix(.39,1.21,dense):mix(drop,.84,dense)).mul(spacing)
+    const gas=aeration?storage(aeration,'float').toReadOnly().element(instanceIndex):null
+    const size=volume?mix(.39,1.21,dense):mix(drop,.84,dense)
+    // Airborne beads in the micro pass must not inherit the integrated
+    // path through a disconnected pool behind them.
+    const spray=beads&&gas?smoothstep(.16,.4,gas).mul(smoothstep(.38,.54,particle.w).oneMinus()):null
+    const fade=spray&&live?spray.mul(smoothstep(0,.2,live.foam)):spray
+    const radius=(fade?size.mul(fade.oneMinus()):size).mul(spacing)
     const c=vec4(centre.xy,centre.z.negate(),radius)
     const bounds={c,q:positionGeometry.xy,projection:cameraProjectionMatrix,clip}
     const ray={c:varying(c),st:screenUV,frustum,clip,solid}
@@ -108,7 +116,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
       // Smooth support removes lattice bands from the path integral.
       const weight=2/(Math.PI*1.21**3)
       const path=hit.z.mul(weight).mul(hit.w.pow(5))
-      const air=aeration?varying(storage(aeration,'float').toReadOnly().element(instanceIndex)):float(0)
+      const air=gas?varying(gas):float(0)
       const stretch=axes?varying(max(axes.u.w,max(axes.v.w,axes.w.w))):float(1)
       const visibility=churn({stretch,depthMap:texture(front.texture),st:screenUV,z:hit.x,air,spacing}) as Node<'vec2'>
       material.fragmentNode=vec4(visibility.mul(path),0,1)
@@ -126,7 +134,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   const nearest=splats(false),integral=splats(true)
   // The four alternating depth filters share one compute pass. Each dispatch reads
   // the preceding depth image and writes every pixel of the next one.
-  const filters=[.96,1.86].flatMap((span,i)=>[0,1].map(vertical=>{
+  const filters=(axes?[.74,1.64]:[.96,1.86]).flatMap((span,i)=>[0,1].map(vertical=>{
     const input=texture(vertical?ping:i===0?front.texture:pong)
     const output=vertical?pong:ping
     const axis=vertical?vec2(0,1):vec2(1,0)
@@ -140,7 +148,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     })().computeKernel([8,8,1]).setName(`Relax particle depth ${i+1} ${vertical?'Y':'X'}`)
   }))
   const mist=options.microbubbles&&aeration?
-    createMicrobubbles(points,aeration,spacing,pong,solid,clip):null
+    createMicrobubbles(points,aeration,spacing,pong,solid,clip,beads):null
   if(mist)targets.push(mist.target)
   const colorMap=texture(background.texture)
   const frame={st:screenUV,surface:texture(pong),frustum,viewToWorld,spacing}

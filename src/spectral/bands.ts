@@ -4,10 +4,12 @@ import {
 } from 'three/webgpu'
 import { Fn, instanceIndex, storage, textureStore, uint, uniform, uvec2, vec4, wgslFn } from 'three/tsl'
 import { createInverseFFT, type FFTSize } from './ifft.js'
-import { createSpectrumDispatch, makeSpectrum, type SpectrumOptions } from './spectrum.js'
+import { createSpectrumDispatch, makeSpectrum, seedSpectrum, type SpectrumOptions } from './spectrum.js'
 
 export interface SeaState extends Omit<SpectrumOptions,'size'|'length'|'minWavelength'|'maxWavelength'>{
   size?:FFTSize
+  /** Long waves from a second wind field. Direction in radians, speed in m/s, fetch in metres. */
+  swell?:{direction:number;windSpeed:number;fetch:number}
 }
 
 function makeMap(n:number){
@@ -21,19 +23,35 @@ function makeMap(n:number){
 
 // B carries slope Z, dDx/dx, dDx/dz, dDz/dz. Use the exact cofactor
 // normal until a crest starts to fold, then bound its horizontal slope.
-// History travels with the displaced surface, in material coordinates.
+// Store residue on a material parcel q, whose horizontal position is
+// q + D(q,t). Its transport velocity is exactly dD/dt, even across a
+// periodic boundary. No screen projection or resampling between steps.
 const resolve=wgslFn(`fn resolveBand(a:vec4f,b:vec4f,age:f32,dt:f32)->vec4f{
   let x=1.+b.y;
   let z=1.+b.w;
   let jac=x*z-b.z*b.z;
-  let fold=1.-smoothstep(.56,.855,jac);
-  let cap=max(age*exp(-dt*.89),fold);
+  // A fold starts when the smaller principal stretch crosses zero.
+  // Retain the approach to folding so sub-grid breakers leave a trail.
+  let stretch=.5*(x+z-length(vec2f(x-z,2.*b.z)));
+  let fold=1.-smoothstep(.57,.833,stretch);
+  let cap=max(age*exp(-dt*.74),fold);
   let normal=vec2f(b.z*b.x-z*a.w,b.z*a.w-x*b.x);
   return vec4f(normal/max(.36,jac),jac,cap);
 }`)
 
-function createBand(options:SpectrumOptions & {size:FFTSize},scratch:StorageBufferAttribute,invalidate:(retired?:boolean)=>void){
-  const spectrum=makeSpectrum(options)
+function createBand(options:SpectrumOptions & {size:FFTSize;unified:boolean;swell?:SeaState['swell']},scratch:StorageBufferAttribute,invalidate:(retired?:boolean)=>void){
+  const spectrum=seedSpectrum(options,options.unified)
+  // Independently phased remote sea. Only long waves survive the
+  // journey. The two systems share depth, dispersion and displacement
+  // scale, so their complex amplitudes add before evolution and probing.
+  if(options.swell&&options.length===512){
+    const {direction,windSpeed,fetch}=options.swell
+    if(![direction,windSpeed,fetch].every(Number.isFinite))throw RangeError('Invalid swell parameters')
+    const remote=makeSpectrum({...options,direction,windSpeed,fetch,
+      minWavelength:32,seed:((options.seed??1)^0x61c88647)>>>0})
+    for(let i=0;i<spectrum.coefficients.length;i++)spectrum.coefficients[i]+=remote.coefficients[i]
+    spectrum.variance+=remote.variance
+  }
   const modes=createSpectrumDispatch(spectrum)
   const n=options.size
   const first=createInverseFFT(n,modes.a,modes.a,scratch)
@@ -85,6 +103,10 @@ function createBand(options:SpectrumOptions & {size:FFTSize},scratch:StorageBuff
 }
 
 export function createWaveBands(options:SeaState={}){
+  return waveBands(options,false)
+}
+
+export function waveBands(options:SeaState,unified:boolean){
   const {size=256,seed=1}=options
   if(![128,256,512].includes(size))throw RangeError('Unsupported FFT size')
   if(!Number.isSafeInteger(seed))throw RangeError('Invalid spectrum seed')
@@ -97,9 +119,17 @@ export function createWaveBands(options:SeaState={}){
   // Six sequential row/column pairs, none interleaved. A single temporary
   // survives until the aggregate is disposed, even when one band retires.
   const scratch=new StorageBufferAttribute(size*size,4)
+  // Concentrate horizontal motion at long-wave crests in a gale.
+  // Keep geometry, normals and the CPU probe on the same dispersion.
+  const steepness=unified?Math.min(1,Math.max(0,((options.windSpeed??10)-12)/9)):0
+  // At short fetch the gravity peak approaches the Nyquist edge of
+  // the swell lattice. Move the handoff toward the finer 64 m grid.
+  const handoff=8+8*steepness*Math.max(0,1-(options.fetch??100000)/16000)
   const jobs=[512,64,8].map((length,i)=>createBand({
-    ...options,size,length,seed:((seed>>>0)+1013*i)>>>0,
-    minWavelength:i===2?0:length/64,maxWavelength:i===0?Infinity:length/8,
+    ...options,unified,size,length,
+    choppiness:(options.choppiness??1.1)*(1+(i===0?.38:0)*steepness),
+    seed:((seed>>>0)+1013*i)>>>0,
+    minWavelength:[handoff,1,unified?.24:0][i],maxWavelength:[Infinity,handoff,1][i],
   },scratch,invalidate))
   const bands=jobs.map(job=>job.band)
   // One compute pass. Each dispatch has its own WebGPU usage scope.

@@ -7,6 +7,8 @@ import type { WaterLightingOptions } from './lighting.js'
 export interface CascadeSettings {
   /** Share with the receiving pool and feeder. */
   lighting?:WaterLightingOptions
+  /** Reduce sheet and pool tessellation and particle counts on smaller GPUs. */
+  quality?:'low'|'high'
   height:number
   lipZ:number
   width:number
@@ -19,6 +21,9 @@ export const CASCADE_DEFAULTS:Readonly<CascadeSettings>=Object.freeze({
 })
 
 export function cascadeConfig(options:Partial<CascadeSettings>={}):CascadeSettings {
+  if(options.quality!==undefined&&options.quality!=='high'&&options.quality!=='low'){
+    throw new RangeError('Expected low or high cascade quality')
+  }
   const config={...CASCADE_DEFAULTS,...options}
   const {height,lipZ,width,speed,discharge}=config
   if(![height,lipZ,width,speed,discharge].every(Number.isFinite)||height<=0||width<=0||speed<0||

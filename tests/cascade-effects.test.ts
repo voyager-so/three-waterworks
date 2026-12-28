@@ -1,7 +1,7 @@
 import { testRenderer as renderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Scene } from 'three/webgpu'
+import { Mesh, Scene } from 'three/webgpu'
 import { cascadeConfig, impactZ } from '../src/cascade-config'
 import { createCascadeEffects } from '../src/cascade-effects'
 
@@ -54,4 +54,27 @@ test('the cascade drives the actual landing line and leaves the pool independent
   assert.throws(()=>fall.drive(pool),/disposed/)
   pool.setInflow(0,1,6,0)
   pool.dispose()
+})
+
+test('low cascade quality preserves soft underwater plumes with less geometry',()=>{
+  function counts(quality:'low'|'high'){
+    const scene=new Scene()
+    const fall=createCascade(scene,{quality})
+    const sizes=scene.children.map(mesh=>{
+      assert.ok(mesh instanceof Mesh)
+      if(mesh.name==='Cascade • submerged bubbles'){
+        assert.ok(mesh.material.transparent)
+        assert.equal(mesh.material.depthWrite,false)
+        assert.equal(mesh.material.alphaTest,0)
+        assert.ok(mesh.renderOrder< -1000)
+      }
+      return mesh.geometry.instanceCount??mesh.geometry.attributes.position.count
+    })
+    fall.dispose()
+    return sizes
+  }
+  const high=counts('high'),low=counts('low')
+  assert.equal(low.length,8)
+  assert.ok(low.every((count,i)=>count>0&&count<high[i]))
+  assert.throws(()=>cascadeConfig({quality:'invalid' as 'low'}),RangeError)
 })

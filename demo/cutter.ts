@@ -3,6 +3,7 @@ import {
   Mesh, MeshBasicNodeMaterial, PlaneGeometry, Vector3 as V, type Node, type Scene,
 } from 'three/webgpu'
 import { attribute, cameraPosition, positionGeometry, positionWorld, uniform, uv, wgslFn } from 'three/tsl'
+import { hullProfile } from './hull-profile'
 import { Batch } from './assets-geometry'
 
 const navy=0x102439, keel=0x811e12, rubber=0x161a20, steel=0x9aa9ae, pipe=0x485461
@@ -68,17 +69,20 @@ function station(z:number){
   const a=stations[i-1],b=stations[i]
   return a.map((u,j)=>u+(b[j]-u)*(z-a[0])/(b[0]-a[0]))
 }
+function cutterRib([z,w,h,k]:number[],s=1){
+  const point=(u:number,y:number)=>v(s*w*u,y,z)
+  const high=(u:number,f:number)=>point(u,k+(h-k)*f)
+  return [
+    point(0,k),high(.78,.24),high(.835,.27),high(.895,.31),high(.911,.35),
+    high(.918,.39),high(.961,.69),high(.967,.73),high(.983,.8),
+    high(.984,.845),high(1,.875),high(1,.966),point(.975,h),point(.86,h),point(0,h),
+  ]
+}
+export const cutterContact=hullProfile(stations.map(r=>r[0]),stations.map(r=>cutterRib(r).map(p=>[p.x,p.y])))
+
 function hull(b:Yard){
   for(const s of [-1,1]){
-    function rib([z,w,h,k]:number[]){
-      const point=(u:number,y:number)=>v(s*w*u,y,z)
-      const high=(u:number,f:number)=>point(u,k+(h-k)*f)
-      return [
-        point(0,k),high(.78,.24),high(.835,.27),high(.895,.31),high(.911,.35),
-        high(.918,.39),high(.961,.69),high(.967,.73),high(.983,.8),
-        high(.984,.845),high(1,.875),high(1,.966),point(.975,h),point(.86,h),point(0,h),
-      ]
-    }
+    const rib=(row:number[])=>cutterRib(row,s)
     const bands=[keel,navy,keel,white,navy,navy,white,navy,orange,rubber,rubber,rubber,white,deck]
     const ribs=stations.map(rib)
     for(let j=0;j<bands.length;j++){
@@ -420,7 +424,7 @@ export function createCutter(scene:Scene){
   scene.add(root)
   let disposed=false
   return {
-    root,
+    root,material,
     update(t:number,direction:V,sunColor:Color){
       if(disposed)throw new Error('Cutter has been disposed')
       if(!Number.isFinite(t)||!Number.isFinite(direction.lengthSq())||!direction.lengthSq())

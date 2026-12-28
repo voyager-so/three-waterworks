@@ -11,7 +11,7 @@ export function shorelineScale(z:number, shore?: Shoreline) {
 export function shoreWGSL(shore?: Shoreline){
   if(!shore)return 'return vec4f(wave, foam);'
   const width=shore.end-shore.start
-  if(!Number.isFinite(width)||!Number.isFinite(shore.start)||width<.01)throw new RangeError('Shoreline needs increasing finite Z values at least 1 cm apart')
+  if(!Number.isFinite(width)||!Number.isFinite(shore.start)||width<.01)throw new RangeError(`Shoreline start=${shore.start}, end=${shore.end} must be finite with end >= start + 0.01`)
   // Derivative of the product gives a continuous gradient at both edges.
   return `
     let u=clamp((p.y - ${shore.start}) / ${width},0.,1.);

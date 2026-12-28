@@ -1,10 +1,6 @@
-# Three-dimensional tank
-
-See [static obstacles and the impact flume](PARTICLE-SOLIDS.md) for fixed boxes, spheres and capsules.
+# Particle water
 
 Use the particle field for a small volume with a moving obstacle, overturning water and detached drops. The axis-aligned bounds are fixed when the field is created. For a navigable sea or river, use the spectral or shallow-water systems.
-
-Open `?scene=tank` for the dam break. In Controls, select **Ball drop** to [launch a free sphere](PARTICLE-REACTION.md) or set **Surface fit** to Ellipsoids. Changing either option restarts the experiment. In Dam break, grab the orange sphere and drag it up through the water. Drag elsewhere to orbit. Use Controls → Restart dam break to refill the tank. During development, `?scene=tank&coarse` uses 22 cm spacing for software validation. The number of initial layers is rounded at each spacing, so the water volume can differ.
 
 ## Simulate without reading back
 
@@ -22,7 +18,7 @@ function advance(dt: number) {
 // Dispose the field after the final consumer of its storage buffer.
 ```
 
-The default dam occupies the negative X end of a 6 × 4 × 4 m chamber centred at (0, 2, 0). All six sides constrain particles, including the ceiling at Y = 4. The initial condition fills the other end to 44 cm. A kinematic sphere of radius 62 cm travels through the wave. Call `field.setImpactor(x, y, z)` to guide its centre toward a world position at up to 5 m/s and `field.releaseImpactor()` to resume the scripted path. By default the sphere follows its target regardless of fluid load. Enable [sphere reaction](PARTICLE-REACTION.md) to measure impulses or drive a delayed dynamic response. Set `impactor: false` at construction for an unobstructed tank.
+The default dam occupies the negative X end of a 6 × 4 × 4 m chamber centred at (0, 2, 0). All six sides constrain particles, including the ceiling at Y = 4. The initial condition fills the other end to 44 cm. A kinematic sphere of radius 62 cm travels through the wave. Call `field.setImpactor(x, y, z)` to guide its centre toward a world position at up to 5 m/s and `field.releaseImpactor()` to resume the scripted path. By default the sphere follows its target regardless of fluid load. Enable [sphere reaction](PARTICLES.md#sphere-reaction) to measure impulses or drive a delayed dynamic response. Set `impactor: false` at construction for an unobstructed tank.
 
 `field.positions` remains the same storage attribute across steps. Each vec4 contains world XYZ in metres and a normalized density estimate from the last constraint evaluation, before the final projection. Bind it read-only in other GPU passes. Its CPU array only describes the initial state. Use `field.time` for the simulation clock. Intervals in [0, 1] seconds accumulate into 120 Hz steps. A long frame can therefore submit substantial work. Limit the interval in a live loop.
 
@@ -52,17 +48,11 @@ Custom integration uses tank-local positions held in the existing working buffer
 
 Each axis must admit at least one layer. The optional sphere requires at least twice its radius plus two spacings along every axis. Use 1–64 fill boxes covering at least one site in total. Allocation limits are 262,144 particles and 2,097,152 padded grid cells. The centre must lie within 2²⁰ spacings of the origin per axis. Initial speeds are limited to the smaller of 12 m/s and 0.87 spacings per 1/120 s. The gravity magnitude limit is 100 m/s².
 
-Run `node --import tsx --test tests/container.test.ts` for lattice, validation and lifetime checks. Run `CHROME=/path/to/chrome node tests/container-probe.mjs` to compare translated boxes 4,096 m apart along X, follow a single accelerated particle and step the vessel above.
-
 ## Numerical model
 
 At 11 cm spacing there are 28,512 particles. Choose spacing in [0.09, 0.4] metres and 1–8 pressure iterations. Halving spacing roughly octuples the count. Each step predicts motion under gravity, applies unilateral density constraints and publishes corrected positions. The default three iterations cost fourteen compute dispatches per step. Each iteration rebuilds linked lists with atomic cell insertion and searches 27 neighbouring cells for pairs inside twice the rest spacing. There is no fixed neighbour count. A very dense cell can be expensive, and parallel insertion order means floating-point reductions need not reproduce exactly.
 
 Density uses a compact Wendland kernel calibrated on an interior cubic lattice. Boundary terms approximate missing fluid with local planes. The last iteration adds velocity smoothing and prevents inward velocity at contact. Gravity, pressure relaxation, speed limits and smoothing are tuned for the demo. This is a visual solver with approximate volume preservation.
-
-## Check the implementation
-
-Run `npm run smoke:tank` with a WebGPU browser, setting `CHROME` to its executable if needed. Set `SOFTWARE=1` for Chromium with SwiftShader. The test compares a deliberately dense neighbourhood to a brute-force calculation, then advances a coarse tank for one simulated second. It checks displacement, contact, bounds, density and buffer release. `FULL=1` selects the default spacing and a single step. Set `FRAMES=120` to run a full second at that density.
 
 ## Draw a continuous surface
 
@@ -87,11 +77,7 @@ Use a standard perspective camera outside the liquid with conventional WebGPU de
 
 For clear water around obstacles or above a patterned floor, pass `tracedRefraction: true` to `createParticleRenderer`. This follows the transmitted direction into the opaque depth buffer using a water index of 1.333. Where a crossing is found, the colour lookup and absorption distance use that intersection. The search stops at 4 metres or earlier for thin layers. Misses fall back to bounded UV displacement. Where the depth or the final bilinear footprint indicates a nearer occluder, the renderer fades to the original pixel to avoid duplicating that object. A texture seam can remain at the transition on a patterned floor.
 
-The option adds up to 10 search taps, one fallback depth tap and 5 refinement taps per covered pixel in the existing composite. It allocates no new render targets. This is a single-interface screen-space approximation. Thin objects can fall between taps and a nearby depth discontinuity can obscure the true receiver. The GPU smoke test places a coloured stripe at the predicted Snell intersection below a tilted bed of particles, then checks foreground rejection and a submerged occluder.
-
 ## Optional ellipsoid reconstruction
-
-Try `?scene=tank&anisotropy=1` or `?scene=flume&layout=piles&anisotropy=1`. Set the flag to 0 for spherical splats. Use the same simulation tick when comparing the two.
 
 ```ts
 import { createParticleField, createParticleRenderer } from 'three-waterworks'
@@ -110,31 +96,11 @@ function draw(dt: number) {
 
 Fit after the last physics step for a frame, including the first paused frame. One fit covers all cameras at that tick. Calling it again at the same tick does no work. Dispose the surface before the field. The field owns the display buffers.
 
-The fit rebuilds the neighbourhood grid and measures a weighted covariance over two particle spacings. Dense sheets flatten along their thinnest axis. Isolated droplets stay spherical. A centre moves by at most 0.18 spacings. Relative principal radii multiply to one and stay between 0.70 and 1.43. The renderer intersects camera rays with each oriented ellipsoid for depth and optical thickness. These changes only affect the image. The simulation, collisions and caustic projection use the original particles. The sum of the individual ellipsoid volumes is preserved, but overlaps can change the apparent outline or create gaps.
-
-Budget three additional compute dispatches per displayed tick and 48 bytes of GPU storage per particle (1.31 MiB for 28,512 particles), plus the additional vertex and ray work. The cheaper sphere path is the default.
-
-Run `node tests/ellipsoids-probe.mjs` and `node tests/ellipsoid-render-probe.mjs` with `CHROME` set for WebGPU. The first checks a tilted sheet and translated vessel. The second checks analytic ray depths, path lengths, rotations, near clipping and occlusion.
-
 ## Optional aeration
 
 Set `aeration: true` when constructing the field and pass `aeration: field.aeration` to the renderer. The field owns the scalar float32 buffer, with one value in [0, 1] per particle. A value of one indicates saturated visual whitewater. The tracer is passive and has no effect on fluid mass, pressure or particle velocity.
 
-The source combines neighbour-relative velocity variance with the asymmetry of the local density kernel. Missing neighbours at solid boundaries are compensated by the same wall term as the pressure solve. Coherent ballistic flight alone generates no foam. The tracer moves with each particle, exchanges with its neighbours and decays faster when submerged. The final velocity pass stages new values in its unused fourth lane, then the publish pass updates the history. This avoids reading partially updated neighbours and adds no dispatches. At default spacing, aeration adds 114,048 bytes of storage and the last pressure sweep uses eight storage bindings.
-
-Run `AERATION=1 CHROME=/path/to/chrome node tests/tank-probe.mjs` for quiet-start, entrainment, passive-pressure, dissolution and resource checks.
-
-## Optical bubbles
-
-Enable via `createParticleRenderer(field.positions,{spacing:field.spacing,aeration:field.aeration,microbubbles:true})`. It needs a field created with `aeration:true`. Omitting either option leaves the ordinary thickness pass and material intact.
-
-Three candidate clusters share an axis seeded from each particle ID. The cluster centres translate in world space with the particle, forming a broader cloud near it, a streak farther out and a small spray tip. Relative density spreads the clusters around isolated particles. The whole effect fades with the solver's gas fraction. A camera-facing footprint uses three independently filtered scales of irregular clumps, folded strands and tiny sparkling tips. The opaque scene clips the clusters. The reconstructed liquid depth attenuates buried grains. Bubbles alter the transmitted color before reflection and glints. A modest broad gas tint replaces fully opaque blue-white extinction.
-
-This is surface detail driven by the solver, with no secondary pressure solve. Individual bubbles have no independent lifetime, velocity, collision or lighting query. Their randomized axes aren't derived from flow direction. Tips may cross an invisible tank wall or extend beyond the liquid. Very close or steep side views can reveal the camera-facing texture of a cluster. IDs should remain stable across frames.
-
-Enabled cost is one additive RG16F pass and one texel read in the final composite. The attachment takes 4 bytes per working pixel, roughly 8 MiB at 1080p, with no depth buffer. At 28,512 particles, the extra draw has 85,536 indexed candidate quads (342,144 distinct vertices). Low-air quads are collapsed before rasterization, so vertex work still scales with the particle count. There is no extra compute dispatch, CPU per-particle work, history texture or readback. The demo enables this pass. Profile it on the target GPU before enabling it in a game.
-
-A 0.95 s checkpoint at rest spacing 0.11 m had 6,125 primary clusters, 3,839 streaks and 3,051 tips above their optical threshold. About 15% of candidate quads reached rasterization before view clipping. These counts describe only this fixture.
+With `aeration` bound, set `microbubbles: true` on the renderer for fine bubbles. Use `microbubbles: 'spray'` to render detached parcels as beads outside the continuous liquid surface. These effects leave particle motion unchanged.
 
 ## Floor caustics
 
@@ -155,14 +121,141 @@ light.update(renderer, field.time, { direction: sun })
 
 The six compute passes estimate the top interface and liquid thickness from the light's viewpoint, filter the field in two axes, refract four samples per pixel and resolve accumulated flux onto the horizontal receiver. Outside the tank the multiplier is one. Light slopes clamp to 0.65 to bound the working set. The effect fades at grazing angles and skips dispatches below a normalized light elevation component of 0.18. It models one refracting interface. It misses internal reflections, multiple sheets of spray and shadows cast by solids. Dispose with `light.dispose()` after removing the receiving material.
 
-Run `CHROME=/path/to/chrome npm run smoke:container` for the translated tank and numerical lighting checks. These include a flat slab, reversing wave crests, an oblique source, repeatability and night fade.
+## Static obstacles
 
-## Ballast tank
+Add up to eight fixed shapes to `createParticleField`. The bounds and shape coordinates are world metres. This configuration places a submerged sill, a sphere and an angled round bar across a flume.
 
-Open `?scene=ballast`. The tank is 8 × 2.2 metres in plan and 3 metres high. At rest it holds a 1.2 m layer of water, represented by 21,120 particles at 10 cm spacing. Use **Controls → Ship motion** to vary the drive. The lowest setting eases the deck to level. The water keeps its momentum. **Reset ballast** recreates the initial layer and restarts the drive.
+```ts
+import { createParticleField, type ParticleSolid } from 'three-waterworks'
 
-The solver works in deck coordinates. It rotates gravity and the incoming light into the ship frame every fixed step, and the horizon moves relative to the deck. The primary forcing frequency is 86% of the lowest linear slosh mode, with a second axis and a smaller modulation. This is a prescribed tilt experiment. It omits the other accelerations of a rotating frame, vessel displacement and fluid feedback on the ship. The outside sea is an analytic backdrop. The tank has a solid upper bound, even though the inspection faces are open for visibility.
+const solids: ParticleSolid[] = [
+  { type: 'box', min: [-1, 0, -1.7], max: [-.6, .8, 1.7] },
+  { type: 'sphere', center: [.5, 1.2, .45], radius: .47 },
+  { type: 'capsule', a: [2, .7, -.95], b: [2, 1.5, .95], radius: .24 },
+]
+const water = createParticleField({
+  domain: { min: [-4, 0, -1.7], max: [4, 4, 1.7] },
+  fill: [{ min: [-4, 0, -1.7], max: [-1.5, 3, 1.7] }],
+  spacing: .12,
+  solids,
+})
+```
 
-For games with changing gravity, the aeration model uses a minimum reference acceleration of 1 m/s² and attenuates the directional rise term below that value. This bounds the gain at zero gravity. The actual force still goes continuously to zero.
+Draw matching opaque meshes separately. A box is axis aligned. The capsule endpoints are the two hemisphere centres. Its straight section spans the distance between endpoints, and coincident endpoints give a sphere. The solver removes initial sites closer than half a spacing to the solid. The initial volume decreases by the excluded particles. A nonempty list without a fill starts half full in the specified or default domain. An empty list preserves the standard [tank](PARTICLES.md) defaults.
 
-The custom lattice counts candidate sites in the tank frame, including near integer cell boundaries and tangencies to the excluded sphere. A one-particle-thick axis cannot separate a coincident pair. The collision fallback chooses from the other axes when they admit multiple centres. These rules improve stability in thin chambers. They do not turn the three-dimensional density kernel into a calibrated two-dimensional solver.
+### Clearance
+
+- Every box dimension must be at least one spacing. A rounded solid needs at least half a spacing of radius.
+- Keep the whole shape inside the tank. Box faces may sit flush against tank walls. All other wall gaps, including the gaps to rounded shapes, must be at least 1.05 spacings.
+- Separate each pair of axis-aligned bounding boxes by at least 1.05 spacings on one or more axes. This check is conservative. It can reject angled objects that would miss each other. It avoids pinching centres between contacts during projection.
+- The moving impactor is disabled with static obstacles. Explicitly combining both is rejected.
+
+## Sphere reaction
+
+```ts
+import { createParticleField, createImpactorBody } from 'three-waterworks'
+
+const field = createParticleField({
+  domain: { min: [-3, 0, -2], max: [3, 4, 2] },
+  fill: [{ min: [-3, 0, -2], max: [3, 1.65, 2] }],
+  impactor: true,
+  reaction: true,
+  fluidDensity: 1000,
+})
+const body = createImpactorBody(field, {
+  mass: 650,
+  velocity: [-1.5, 0, 0],
+  gravity: [0, -9.81, 0],
+})
+
+function frame(dt: number) {
+  body.step(renderer, Math.min(.05, dt))
+  const p = field.impact()
+  ballMesh.position.set(p.x, p.y, p.z)
+  surface.render(renderer, scene, camera)
+}
+
+// At teardown, release consumers before their source.
+body.dispose()
+surface.dispose()
+field.dispose()
+```
+
+Use an initialized WebGPU renderer and the [particle surface](#draw-a-continuous-surface) bound to the field. Add an opaque sphere of radius `field.impact().radius` in the same scene. A fresh field starts at the usual scripted position, subject to tank clearance. For custom fills or domains request both `impactor: true` and `reaction: true`. Static tank solids remain incompatible with the moving sphere.
+
+The controller owns field stepping, sphere targets and the initial gravity setting. It advances the body and fluid together at 120 Hz, including when a display frame spans several ticks. Use `body.applyImpulse(x, y, z)` in N·s for game events. Read `body.velocity` in m/s. Disposing the controller releases the sphere back to the built-in trajectory and leaves the field alive. The sphere speed limit remains 5 m/s. Tank walls stop the centre one radius plus one particle spacing from the wall.
+
+Use `distribute: true` to smooth delayed feedback over several steps. `maxAge` defaults to 0.1 seconds. Monitor `body.expired` for discarded samples and `body.error` for readback failures.
+
+## Use another physics engine
+
+Create the field with `reaction: true` and drive it directly, omitting the controller. Call `field.setImpactor(x, y, z)` with each target, then advance the field normally. The source of truth for collisions is the sphere returned by `field.impact()`. If an external body exceeds the speed or tank limits, its pose can separate from the actual collider.
+
+```ts
+// After submitting the frame's simulation ticks.
+void field.readReaction(renderer).then(sample => {
+  if (!sample) return
+  const age = field.time - sample.time + sample.duration
+  if (age <= .1) rigidBody.applyCentralImpulse(...sample.impulse)
+}).catch(reportReadbackError)
+```
+
+A sample contains a world-space impulse triple in N·s, an interval mean force triple in N, the end time and duration in simulation seconds. Each successful submission drains the accumulated ticks since the previous submission. Concurrent requests and requests with no new ticks resolve to `null`. A failed mapping after submission loses that interval. Later ticks continue accumulating separately. Treat the impulse as an integrated momentum change. Do not multiply it by frame time or additionally apply the mean force.
+
+A GPU consumer can instead call `field.flushReaction(renderer)`. When it returns true, the one-element `field.reaction` storage buffer contains `vec4(impulseXYZ, duration)` for that interval. Consume it in queue order before the next flush. A false result means the buffer was unchanged. Flushing and reading drain the same accumulator. Disabled fields have no reaction buffer, return false from flush and null from read.
+
+## GPU sphere
+
+Use `gpuBody` for a dynamic sphere whose pose stays on the GPU. The body advances at the same 120 Hz as the fluid. One display frame can submit several ticks without waiting for a reaction sample. The existing [CPU controller](PARTICLES.md#sphere-reaction) is useful when a gameplay system needs the pose on the host.
+
+```ts
+import {createParticleField, createParticleRenderer} from 'three-waterworks'
+import {Mesh, MeshBasicNodeMaterial, SphereGeometry} from 'three/webgpu'
+import {positionGeometry, storage, uint} from 'three/tsl'
+
+const field = createParticleField({
+  fill: [{min: [-3, 0, -2], max: [3, 1.58, 2]}],
+  gpuBody: {mass: 610, velocity: [-1.28, 0, .31]},
+})
+const water = createParticleRenderer(field.positions, {spacing: field.spacing})
+const pose = storage(field.gpuBody!, 'vec4').toReadOnly().element(uint(0))
+const paint = new MeshBasicNodeMaterial({color: 0xff5025})
+paint.positionNode = positionGeometry.mul(pose.w).add(pose.xyz)
+const ball = new Mesh(new SphereGeometry(1, 48, 24), paint)
+ball.frustumCulled = false
+scene.add(ball)
+
+function launch() {
+  field.applyImpactorImpulse(-1500, 1800, 0)
+}
+function frame(dt: number) {
+  field.step(renderer, Math.min(.05, dt))
+  water.render(renderer, scene, camera)
+}
+
+function dispose() {
+  ball.removeFromParent()
+  ball.geometry.dispose()
+  paint.dispose()
+  water.dispose()
+  field.dispose()
+}
+```
+
+Initialize the renderer before the first frame. The sphere mesh above should have an identity world transform. Its vertex shader places the sphere in world space. CPU frustum culling and raycasts still see a unit sphere at the origin. The lab also feeds the GPU pose to its deck lighting, so the shadow and visible ball move together.
+
+### Storage and controls
+
+The field owns `gpuBody`, a storage attribute with three vec4 entries. Consumers should bind it read-only. The CPU array only describes the starting state.
+
+| Index | XYZ | W |
+| --- | --- | --- |
+| 0 | World position in metres | Radius in metres |
+| 1 | Velocity in m/s after fluid feedback | Zero |
+| 2 | Measured fluid impulse in N·s for the latest tick | Tick duration in seconds, initially zero |
+
+`applyImpactorImpulse(x, y, z)` queues a world-space impulse in N·s. Multiple calls add together. A partial tick leaves it queued. The next completed tick consumes it once. The result of index 2 is measured before response limiting and excludes these external commands. It is one tick of telemetry, even when the frame spans multiple ticks.
+
+The sphere starts at the same position as the scripted impactor and retains a radius of 0.62 m. Gravity from `setGravity` affects both sphere and water. Settings default to 650 kg, zero velocity, 0.36 s⁻¹ damping, 0.18 wall restitution and a 60 m/s² cap on acceleration from the liquid. The 5 m/s speed limit and one-spacing wall clearance of the scripted sphere still apply. A custom fill excludes the initial sphere.
+
+GPU control is exclusive. It implies an active impactor and cannot be combined with static particle obstacles, `impactor: false`, or `reaction: true`. The host functions `impact`, `setImpactor`, and `releaseImpactor` reject calls. No host reaction history is accumulated. Calling `readReaction` gives null and `flushReaction` gives false. A diagnostic can inspect `renderer.getArrayBufferAsync(field.gpuBody!)` separately, but simulation and rendering never require that transfer.

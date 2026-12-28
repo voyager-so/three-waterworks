@@ -30,7 +30,12 @@ const basalt=wgslFn(`fn shadeGorge(p:vec3f,eye:vec3f,tint:vec3f)->vec3f {
   let moss=mix(.46,1.2,smoothstep(.34,.67,a*.31+b*.49+c*.2));
   let shaded=(tint*mix(moss,1.,rock)*(1.+patina+rock*(strata-.5)*.45)+lichen*rock*vec3f(.084,.119,.031))*(.33+.67*wet);
   let mist=1.-exp(-.000135*d*d);
-  return mix(shaded,vec3f(.37,.58,.68),mist);
+  // Water seeps down the basalt behind the broken curtain.
+  let spray=rock*(1.-smoothstep(3.7,5.3,abs(p.x)+.7*a))*(1.-smoothstep(8.8,9.6,p.y))
+    *(1.-smoothstep(-4.,-1.,p.z));
+  let film=smoothstep(.56,.83,.42*b+.32*c+.26*strata+.14*grit);
+  let soaked=shaded*.52+vec3f(.13,.22,.26)*film;
+  return mix(mix(shaded,soaked,spray),vec3f(.37,.58,.68),mist);
 }`,[noise])
 
 export function createGorge(scene:Scene) {

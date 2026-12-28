@@ -12,15 +12,15 @@ const smooth=(a:number,b:number,x:number)=>{
   return u*u*(3-2*u)
 }
 
-function route(t:number){
+function route(t:number,turn:number){
   // Integrate speed analytically so seeking never requires replaying a lap.
-  const heading=Math.atan2(3,-2)+(7.75*t+2*Math.sin(.34*t))/radius
+  const heading=Math.atan2(3,-2)+(7.75*t+2*Math.sin(.34*t))/turn
   const speed=7.75+.68*Math.cos(.34*t)
   const sin=Math.sin(heading),cos=Math.cos(heading)
-  return {x:-7.2-radius*cos,z:-10+radius*sin,vx:speed*sin,vz:speed*cos,heading,speed}
+  return {x:-7.2-turn*cos,z:-10+turn*sin,vx:speed*sin,vz:speed*cos,heading,speed,yawRate:speed/turn}
 }
 
-export type VesselTrack = ReturnType<typeof route> & {yawRate?:number}
+export type VesselTrack = ReturnType<typeof route>
 function water(probe:Probe,t:number,track:VesselTrack){
   const {x,z,heading,speed}=track
   const sin=Math.sin(heading),cos=Math.cos(heading)
@@ -33,20 +33,20 @@ function water(probe:Probe,t:number,track:VesselTrack){
   // with dynamic lift and a small bow-up trim proportional to speed squared.
   const planing=speed*speed/64
   const lift=.08*planing
-  const bank=.23*Math.atan(speed*(track.yawRate??speed/radius)/9.81)
+  const bank=.23*Math.atan(speed*track.yawRate/9.81)
   const heave=.20*(bow+stern+port+starboard+amid)+lift
   const pitch=limit(Math.atan2(stern-bow,2*keel)-.033*planing,.39)
   const roll=limit(Math.atan2(port-starboard,2*beam)-bank,.49)
   return {heave,pitch,roll,bow}
 }
 
-function initialize(probe:Probe,t:number,track=route(t)){
+function initialize(probe:Probe,t:number,track:VesselTrack){
   const target=water(probe,t,track)
   return {...target,target,dh:0,dp:0,dr:0,impact:0}
 }
 type State=ReturnType<typeof initialize>
 
-function advance(probe:Probe,s:State,t:number,track=route(t)):State{
+function advance(probe:Probe,s:State,t:number,track:VesselTrack):State{
   const target=water(probe,t,track)
   // Three semi-implicit damped spring modes. Relative damping follows the
   // moving waterplane. Absolute damping suppresses short-wave chatter.
@@ -72,7 +72,9 @@ function advance(probe:Probe,s:State,t:number,track=route(t)):State{
 /** Prescribed helm and speed for a 14 m rescue cutter. The root's local
  * +Z points toward the bow and Y=0 is the loaded waterline. Five buoyancy
  * stations drive heave, pitch and roll. Time is absolute, in seconds. */
-export function createVesselMotion(root:Object3D,probe:Probe){
+export function createVesselMotion(root:Object3D,probe:Probe,turn=radius){
+  if(!Number.isFinite(turn)||turn<=0)throw RangeError('Invalid turn radius')
+  const course=(t:number)=>route(t,turn)
   let tick=0
   let a:State|undefined,b:State|undefined
   return {
@@ -82,16 +84,16 @@ export function createVesselMotion(root:Object3D,probe:Probe){
       // Pre-roll on a seek. Bound the cost of a background-tab resume.
       if(!a||!b||next<tick||next>tick+rate){
         tick=next-rate
-        a=initialize(probe,tick*dt)
-        b=advance(probe,a,(tick+1)*dt)
+        a=initialize(probe,tick*dt,course(tick*dt))
+        b=advance(probe,a,(tick+1)*dt,course((tick+1)*dt))
       }
       while(tick<next){
         tick++
         a=b
-        b=advance(probe,a,(tick+1)*dt)
+        b=advance(probe,a,(tick+1)*dt,course((tick+1)*dt))
       }
       const f=t*rate-next
-      const {x,z,vx,vz,heading}=route(t)
+      const {x,z,vx,vz,heading}=course(t)
       const heave=a.heave+(b.heave-a.heave)*f
       const pitch=a.pitch+(b.pitch-a.pitch)*f
       const roll=a.roll+(b.roll-a.roll)*f

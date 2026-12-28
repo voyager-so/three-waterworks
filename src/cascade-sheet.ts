@@ -21,15 +21,18 @@ const fall=wgslFn(`fn fallPoint(q:vec2f, cfg:vec4f, time:f32, flow:f32, layer:f3
   let born=time-age;
   let x=q.x;
   let w=discharge(x,born);
-  let launch=dropNoise(vec2f(x*3.,born*2.))-.5;
-  let offset=layer*.16*flow;
+  // Adjacent parcels share a launch direction. Different initial
+  // vertical velocities stretch the leading edge and fold the tail.
+  let lane=vec2f(x*cfg.z,born);
+  let launch=dropNoise(lane*vec2f(.98,2.25)+.37*layer)-.5;
+  let crossFlow=dropNoise(lane*vec2f(2.3,3.4)+.43*layer)-.5;
   let edge=smoothstep(.34,.5,abs(x));
-  let lateral=x*cfg.z+age*min(1.,cfg.z*.2)*(.14*launch+.05*sin(x*52.+born*3.)+.27*edge*sign(x));
+  let lateral=x*cfg.z+age*min(1.,cfg.z*.2)*(.39*launch+.19*crossFlow+.18*edge*sign(x));
   let thickness=lipHeight(x,born,flow,layer);
-  let speedZ=speed*(1.+(w-.5)*.22+launch*.11+offset*.42-edge*.09);
-  let sway=age*.067*(sin(113.*x+born*7.)+sin(27.*x+born*5.3));
-  let y=height-4.905*age*age+thickness*(1.-smoothstep(0.,.65,q.y));
-  let z=cfg.y+age*speedZ+sway+thickness*smoothstep(0.,.25,q.y);
+  let speedZ=speed*(1.+(w-.5)*.31+launch*.14+layer*.052-edge*.09);
+  let lift=(launch*.94+crossFlow*.46)*min(1.,sqrt(height)*.5);
+  let y=height+age*(lift-4.905*age)+thickness*(1.-smoothstep(0.,.65,q.y));
+  let z=cfg.y+age*speedZ+thickness*smoothstep(0.,.25,q.y);
   return vec3f(lateral,y,z);
 }`,[field])
 
@@ -42,25 +45,28 @@ const surface=`
   let fall=smoothstep(.055,.8,q.y);
   let edge=smoothstep(.40,.51,abs(x));
   let uv=vec2f(x*cfg.z,time-age);
-  let shear=vec2f(dropNoise(uv*vec2f(1.9,4.7)),dropNoise(uv*vec2f(3.7,6.)))-.5;
-  let r=uv+vec2f(.085,.044)*shear+vec2f(layer*2.3);
-  let folds=dropNoise(r*vec2f(4.,3.15));
-  let current=dropNoise(r*vec2f(17.,5.8));
-  let lace=dropNoise(r*vec2f(42.,15.));
+  // Mask all layers with the same low-frequency channels. Fine
+  // perforations and spray vary by layer, preserving depth in the gaps.
+  let shear=vec2f(dropNoise(uv*vec2f(1.7,4.3)),dropNoise(uv*vec2f(3.7,6.)))-.5;
+  let r=uv+vec2f(.17,.058)*shear;
+  let pulse=dropNoise(r*vec2f(1.26,3.7));
+  let band=dropNoise(vec2f(x*12.7+.21*shear.x,1.82));
+  let channels=.34*w+.21*band+.45*pulse;
+  let st=r+layer*1.93;
+  let folds=dropNoise(st*vec2f(4.,23.));
+  let current=dropNoise(st*vec2f(15.,87.)+.42*folds);
+  let lace=dropNoise(st*vec2f(38.,247.)+.54*current);
   let size=length(fwidth(r));
-  let droplets=mix(dropNoise(r*vec2f(95.,44.)),.5,smoothstep(.009,.05,size));
-  let bubbles=.28*folds+.27*current+.3*lace+.15*droplets;
-  let eddy=smoothstep(.3,.75,bubbles);
-  // Stream thinning reveals the rock behind the curtain in the narrow channels.
-  let sheet=saturate(.54+flow*.24-.13*layer);
-  let density=w+.43*(current-.5)+.54*(bubbles-.5)-.35*edge;
-  let gaps=.36+.15*layer+.18*fall-.38*(flow-.8);
-  let veil=smoothstep(gaps-.16,gaps+.08,density);
+  let droplets=mix(dropNoise(st*vec2f(94.,530.)+.6*lace),.5,smoothstep(.009,.05,size));
+  let bubbles=.33*folds+.27*current+.25*lace+.15*droplets;
+  let eddy=smoothstep(.25,.78,bubbles);
+  let density=channels+.36*(bubbles-.5)+.13*(current-.5)-.22*edge;
+  let gaps=.28+.14*fall+.04*layer-.21*(flow-1.);
+  let veil=smoothstep(gaps-.055,gaps+.069,density);
   let rim=1.-smoothstep(.476,.5,abs(x)+.024*(lace-.5));
-  let coverage=mix(saturate(.8*flow+.24),veil,smoothstep(.01,.38,q.y));
-  let opacity=sheet*coverage*rim;
-  let foam=smoothstep(.40,.72,.17*fall+.31*q.y+.33*edge+
-    .46*(1.-w)+.55*bubbles-.04*layer);
+  let coverage=mix(saturate(.8*flow+.24),veil,smoothstep(.04,.40,q.y));
+  let opacity=(.73+.14*flow-.09*layer)*coverage*rim;
+  let foam=smoothstep(.32,.74,.265*fall+.18*edge+.49*bubbles+.24*(1.-channels)-.035*layer);
   let view=normalize(eye-p);
   let normal=normalize(vec3f((current-.5)*.95,max(.0,cfg.w)+.01+1.7*(folds-.5),9.81*age+.6*(lace-.5)));
   let ray=reflect(-view,normal);`
@@ -73,13 +79,12 @@ const fragment=wgslFn(`fn fallColor(${inputs},sun:vec3f,key:vec3f,deep:vec3f,jad
   ${surface}
   let fresnel=pow(1.-saturate(abs(dot(view,normal))),4.);
   let sparkle=pow(saturate(dot(ray,sun)),85./(1.+42.*widthExtra*widthExtra))*2.8;
-  let shadow=smoothstep(.12,.86,w+layer*.11+shear.x*.24);
-  let body=mix(deep,jade,.24+.64*shadow);
-  let gloss=mix(body,sky,.54*fresnel)+key*sparkle;
-  let cap=mix(vec3f(.25,.51,.61),vec3f(1.63,1.88,1.91),.36*eddy+.47*shadow+.17*lace);
-  let lane=dropNoise(vec2f(23.*x+.07*shear.x,born*1.15));
-  let shade=.22+.80*smoothstep(.27,.74,lane*.58+folds*.26+.16*current);
-  let c=mix(gloss,cap*(.3+.7*key),saturate(foam*amount))*(.69+.32*bubbles+layer*.1)*shade;
+  let shadow=smoothstep(.23,.79,channels+.36*shear.x+.13*layer);
+  let body=mix(deep,jade,.13+.67*shadow);
+  let gloss=mix(body,sky,.51*fresnel)+key*sparkle;
+  let cap=mix(vec3f(.16,.39,.43),vec3f(1.55,1.79,1.84),.52*eddy+.31*shadow+.17*lace);
+  let shade=.19+.68*smoothstep(.26,.76,.27*pulse+.38*folds+.35*current);
+  let c=mix(gloss,cap*(.3+.7*key),saturate(foam*amount))*(.54+.48*bubbles+.22*(lace-.5)+layer*.09)*shade;
   if(layer<.5||q.y>.18){return vec4f(c,opacity);}
   let blend=smoothstep(0.,.18,q.y);
   return mix(vec4f(lipColor(x*cfg.z,born,flow,amount,.3+.7*key),1.),vec4f(c,opacity),blend);
@@ -92,9 +97,9 @@ function constants(config:CascadeSettings) {
   return {cfg:uniform(new Vector4(height,lipZ,width,speed)),time:uniform(0),flow:uniform(discharge)}
 }
 
-function curtain(controls:Controls, layer:number,{lighting}:CascadeSettings){
+function curtain(controls:Controls, layer:number,{lighting,quality}:CascadeSettings){
   const live=bindLighting(lighting),sky=environment(lighting)
-  const geometry=new PlaneGeometry(1,1.12,180,84).translate(0,.56,0)
+  const geometry=new PlaneGeometry(1,1.12,quality==='low'?96:180,quality==='low'?48:84).translate(0,.56,0)
   const material=new MeshBasicNodeMaterial({transparent:true,side:DoubleSide,depthWrite:false})
   material.forceSinglePass=true
   const args={...controls,layer:uniform(layer)}
@@ -115,8 +120,7 @@ function curtain(controls:Controls, layer:number,{lighting}:CascadeSettings){
 
 /** Billboards aligned to the instantaneous ballistic velocity. Velocity and
  * spread differ across the plume, so the jet breaks up into detached ropes. */
-function strands(controls:Controls){
-  const count=11520
+function strands(controls:Controls,count:number){
   const geo=new InstancedBufferGeometry()
   const plane=new PlaneGeometry()
   geo.setIndex(plane.index)
@@ -133,19 +137,19 @@ function strands(controls:Controls){
     let a=fract(time/(flight*1.15)+r.y)*1.15;
     let age=flight*a;
     let w=discharge(r.x,time-age);
-    let lateral=(r.z-.5)*.72;
+    let lateral=(r.z-.5)*.85;
     let speed=cfg.w*(1.+.27*(w-.5)+.34*(r.w-.32));
     let lift=r.z-.45;
     let center=vec3f(r.x*cfg.z+age*lateral,cfg.x+age*(lift-4.905*age),cfg.y+speed*age);
     let velocity=vec3f(lateral,lift-9.81*age,speed);
     let v=vec2f(dot(cam[0].xyz,velocity),dot(cam[1].xyz,velocity));
     let dir=v/max(.001,length(v));
-    let scale=.009+.070*r.z*r.z;
-    let stretch=min(12.,length(v)*.92);
+    let scale=.005+.041*r.z*r.z;
+    let stretch=min(5.,length(v)*(.17+.24*r.w));
     let q=(p.xy+dir*dot(dir,p.xy)*stretch)*scale;
     let position=center+cam[0].xyz*q.x+cam[1].xyz*q.y;
     let alpha=smoothstep(.025,.29,a)*(1.-smoothstep(1.,1.1,a))*saturate(.8*flow+.14-r.y*.44);
-    return vec4f(position,alpha);
+    return vec4f(position,alpha*(.23+.77*smoothstep(.28,.63,w)));
   }`,[field])
   const point=parcel({...controls,p:positionGeometry,r:attribute('fallSeed','vec4'),cam:cameraWorldMatrix}) as Node<'vec4'>
   const material=new MeshBasicNodeMaterial({transparent:true,depthWrite:false})
@@ -163,7 +167,7 @@ function strands(controls:Controls){
 export function createCascadeSheet(scene:Scene,options:Partial<CascadeSettings>={}){
   const config=cascadeConfig(options)
   const controls=constants(config)
-  const drops=strands(controls)
+  const drops=strands(controls,config.quality==='low'?4608:11520)
   lightSpray(drops.material,config.lighting)
   const objects=[...[-1,0,1].map(layer=>curtain(controls,layer,config)),drops]
   scene.add(...objects)

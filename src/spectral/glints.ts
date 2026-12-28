@@ -27,6 +27,22 @@ export function glintMoments(bands:readonly {spectrum:Spectrum}[]){
     .02*.65*Math.sqrt(speed2),Math.min(.0015,.052*slope2))
 }
 
+// Cox & Munk clean-water mean square slope (wind at 12.5 m).
+// Deduct the realized gravity modes before allocating the budget
+// for ripples. Never amplify the short cascade for absent long waves.
+export function slopeBudget(bands:readonly {spectrum:Spectrum}[],speed:number){
+  const [swell,chop,short]=bands.map(({spectrum:{coefficients:c,dispersion:d}})=>{
+    let sum=0
+    for(let i=0;i<c.length;i+=4){
+      sum+=2*(c[i]**2+c[i+1]**2)*(d[i]**2+d[i+1]**2)
+    }
+    return sum
+  })
+  const residual=Math.max(0,.003+.00512*Math.min(25,speed)/.9766-swell-chop)
+  const weight=Math.min(1,Math.sqrt(residual/Math.max(short,1e-12)))
+  return {weight,rms:Math.sqrt(Math.max(0,residual-weight*weight*short))}
+}
+
 // Tabulate the energy removed by the slope mips in the wind frame.
 // One lookup covers all cascades. The 8 m band gets its own channels so
 // a gust can modulate both its resolved slopes and its residual variance.
@@ -63,17 +79,16 @@ export function slopeLoss(bands:readonly {spectrum:Spectrum}[],direction:number)
 
 // Project a fixed exposure onto the surface. At grazing incidence retain
 // some cross-crest structure instead of using the full long axis everywhere.
-export const glintFilter=wgslFn(`fn glintFilter(uv:vec2f,p:vec3f,eye:vec3f,params:vec3f,density:f32)->vec2f{
+export const glintFilter=wgslFn(`fn glintFilter(uv:vec2f,p:vec3f,eye:vec3f,params:vec3f,density:f32,slip:f32)->vec2f{
   let dx=dpdx(uv);
   let dy=dpdy(uv);
   let area=abs(dx.x*dy.y-dy.x*dx.y);
-  let pixel2=.48*max(dot(dx,dx),dot(dy,dy))+.52*area;
+  // For foam-bearing seas preserve lateral compression across the
+  // breaker. Retain the shutter limit along a moving crest.
+  let pixel2=mix(.48*max(dot(dx,dx),dot(dy,dy))+.52*area,area,slip);
   let sweep=params.x+params.y/max(.28,abs(normalize(eye-p).y));
-  // The short repeat slips against the moving normal field. Integrate
-  // more of that sweep into its mip, transferring the lost variance to
-  // the specular lobe without softening the resolved gravity waves.
-  let width=sqrt(1.86*pixel2+1.96*sweep*sweep);
-  return vec2f(log2(max(1.,density*width)),sqrt(1.18*pixel2+.59*sweep*sweep));
+  let width=sqrt(1.18*pixel2+.59*sweep*sweep);
+  return vec2f(log2(max(1.,density*width)),width);
 }`)
 
 // GGX in a tangent frame aligned to wind. Return directional albedo and
@@ -101,3 +116,44 @@ fn waterSpecular(n:vec3f,v:vec3f,l:vec3f,wind:vec2f,alpha:vec2f)->vec2f{
   let F=.0204+.9796*pow(1.-saturate(dot(v,h)),5.);
   return vec2f(energy,F*D*vis*nl);
 }`
+
+// The nearest metre can resolve capillaries smaller than the FFT texels.
+// Integrate a fixed shutter and roll off before the 60 Hz Nyquist limit.
+// Higher frequencies still broaden reflection, even at the camera.
+export const capillaries=Array.from({length:24},(_,i)=>{
+  const k=2*Math.PI*10*20**((i/23)**.59)
+  const angle=1.18*Math.sin(i*2.399963)
+  const omega=Math.sqrt(k*(9.81+.073/1025*k*k))
+  const roll=Math.min(1,Math.max(0,(60*Math.PI-omega)/70))
+  const transfer=Math.exp(-((omega/60)**2)/24)*roll*roll*(3-2*roll)
+  return {x:k*Math.cos(angle),z:k*Math.sin(angle),omega,transfer}
+})
+
+function packet(i:number){
+  const modes=capillaries.slice(i,i+4)
+  const pack=(f:(mode:typeof modes[number])=>number)=>'vec4f('+modes.map(m=>f(m).toFixed(8)).join(',')+')'
+  return `{
+    let kx=${pack(m=>m.x)};
+    let kz=${pack(m=>m.z)};
+    let phase=kx*q.x+kz*q.y-${pack(m=>m.omega)}*t+${pack(m=>m.omega*3.37%6.283185)};
+    let dx=kx*du.x+kz*du.y;
+    let dy=kx*dv.x+kz*dv.y;
+    let amp=gain*${pack(m=>m.transfer)}*exp(-.12*(dx*dx+dy*dy));
+    let r=amp*cos(phase);
+    slope+=vec2f(dot(r,${pack(m=>m.x/Math.hypot(m.x,m.z))}),dot(r,${pack(m=>m.z/Math.hypot(m.x,m.z))}));
+    lost-=.5*dot(amp,amp);
+  }`
+}
+
+export const closeRipples=wgslFn(`fn closeRipples(uv:vec2f,t:f32,wind:vec3f,d:f32,rms:f32)->vec3f{
+  let q=vec2f(dot(uv,wind.xy),dot(uv,vec2f(-wind.y,wind.x)));
+  let du=dpdx(q);
+  let dv=dpdy(q);
+  var lost=rms*rms;
+  var slope=vec2f(0.);
+  if(d<3.5){
+    let gain=rms*(1.-smoothstep(1.1,3.5,d))*${Math.sqrt(2/capillaries.length)};
+    ${[0,4,8,12,16,20].filter(i=>capillaries[i].transfer>0).map(packet).join('\n')}
+  }
+  return vec3f(wind.xy*slope.x+vec2f(-wind.y,wind.x)*slope.y,max(0.,lost));
+}`)

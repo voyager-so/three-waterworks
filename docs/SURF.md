@@ -17,7 +17,7 @@ function tick(dt:number){
   surf.update(renderer,ocean.time)
   renderer.render(scene,camera)
 }
-// When removing the study, call surf.dispose() and ocean.dispose().
+// When leaving the scene, call surf.dispose() and ocean.dispose().
 ```
 
 Provide an opaque sand plane rising at 0.16 m per metre toward +Z, with sea level at z=6. The breaker spans ±26 m in X and is designed for this slope. Place the camera above mean water looking toward negative Z. In the interactive example the ground shader also uses `swashFront(x,t)` to compute a drying film.
@@ -32,10 +32,3 @@ The foam shader stretches streaks along the curling sheet and breaks them into s
 ## Inside the curl
 
 Open `?scene=surf&camera=barrel&phase=.55`. The camera follows a periodic path down the inside of the wave and pulls out toward shore. It uses the same eight-second clock as the phase slider. Scrubbing the camera leaves the interactive solver clock unchanged. Phase 1 wraps to 0. The camera path assumes this beach and breaker profile. A sampled sweep checks distances to the local parametric section. It does not guarantee clearance from arbitrary meshes or user disturbances.
-
-```sh
-npm run capture -- curl 'scene=surf&camera=barrel&phase=.50&reflections=off' 54 0 30 768 432
-TAKE=crest SURF_FRAMES=barrel-entry,barrel,barrel-run,barrel-exit,impact,rewind node tests/surf-sequence.mjs
-```
-
-Six cubic arcs form a continuous section. Two short arcs round the edge so particles can leave a common point on the folds without a cut in the glints. The CPU writes a column every 4.17 cm, including its lateral derivative. The shader evaluates exact tangents along each arc. The finite strip still represents a prescribed wave shape, independent of the water field underneath it. Foam and spray follow the release curve. They cannot respond to an obstacle the breaker profile does not know about.

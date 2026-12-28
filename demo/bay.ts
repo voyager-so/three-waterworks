@@ -1,14 +1,18 @@
-import {BufferAttribute,Mesh,MeshBasicNodeMaterial,PlaneGeometry,Vector3,type Node,type Scene} from 'three/webgpu'
-import {attribute,cameraPosition,normalWorld,positionWorld,texture,varying,wgslFn} from 'three/tsl'
+import {BufferAttribute,Color,Mesh,MeshBasicNodeMaterial,PlaneGeometry,Vector3,type Node,type Scene} from 'three/webgpu'
+import {attribute,cameraPosition,normalWorld,positionWorld,texture,texture3D,uniform,varying,wgslFn} from 'three/tsl'
 import {ImprovedNoise} from 'three/addons/math/ImprovedNoise.js'
 import {createCoast,createOceanSky} from '../src'
 import {frothTexture} from '../src/spectral/froth'
+import {noiseVolume} from '../src/noise-volume'
 import {outcrop} from './outcrop'
+import {shingle} from './bay-pebbles'
+import {loadPebbles} from './materials/bay-maps'
+import {beachMaps,parameters,sediment} from './materials/bay-sand'
 import {bayScatter} from './bay-scatter'
 import type {Runtime} from './runtime'
 
 const noise=new ImprovedNoise()
-const sun=new Vector3(-.82,.65,-.38).normalize()
+const sun=new Vector3(-.31,.85,-.93).normalize()
 function beach(x:number,z:number){
   const u=z-9+.009*Math.min(900,x*x)+.72*Math.sin(.38*x)
   return u*(u<0?.149:.162)+.082*noise.noise(x*.35,z*.47,14)+.19*noise.noise(x*.12,z*.18,5)
@@ -20,10 +24,10 @@ function bed(x:number,z:number){
   const rib=x-z*.32+noise.noise(x*.22,z*.15,1)*.9
   const crag=1.1*noise.noise(rib*.62,z*.18,15)+.47*noise.noise(rib*1.2,z*.53,3)
     +.19*noise.noise(x*2.7,z*1.9,7)+.12*noise.noise(x*5,z*4,13)
-  const point=5.8-.058*(x+21-z*.28)**2-.014*(z-5)**2+1.8*noise.noise(x*.17,z*.14,7)
-  const far=9-.062*(x-27)**2-.018*(z-7)**2+2*noise.noise(x*.16,z*.14,12)
-  const shelf=1.2-.082*(x+10-z*.27)**2-.05*(z-4)**2
-  const rock=1.34-.23*(x-6-z*.21)**2-.13*(z+2)**2
+  const point=5.46-.058*(x+24-z*.28)**2-.014*(z-6)**2+1.8*noise.noise(x*.17,z*.14,7)
+  const far=7.51-.062*(x-28)**2-.018*(z-7)**2+2*noise.noise(x*.16,z*.14,12)
+  const shelf=1.2-.082*(x+12-z*.27)**2-.05*(z-4)**2
+  const rock=1.05-.23*(x-7-z*.21)**2-.13*(z+2)**2
   const spur=.46-.46*(x-9-z*.26)**2-.094*(z-1)**2
   const reef=.14-.83*(x+4-z*.29)**2-.45*(z-6.3)**2
   const stack=.43-.73*(x-9-z*.32)**2-.21*(z-6)**2
@@ -31,8 +35,8 @@ function bed(x:number,z:number){
   return Math.max(sand,Math.max(point,far,rock,spur,shelf,reef,stack,toe)+crag)
 }
 
-const ground=wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye:vec3f,key:vec3f,wet:f32,air:f32,
-    mask:vec2f,map:texture_2d<f32>,smp:sampler)->vec3f{
+const ground=(scan:boolean)=>wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye:vec3f,key:vec3f,wet:f32,air:f32,
+    depth:f32,natural:f32,mask:vec2f,shade:texture_2d<f32>,filterMap:sampler,map:texture_2d<f32>,smp:sampler${scan?parameters:''})->vec3f{
   let v=normalize(eye-p);
   let a=mineral(p*.115,n,map,smp);
   let b=mineral(p*.57,n,map,smp);
@@ -50,8 +54,15 @@ const ground=wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye:vec3f,key:vec3f,wet:f32,ai
   let ripple=(sin(phase)+.33*sin(2.*phase))*(1.-smoothstep(.65,3.,fwidth(phase)));
   let line=1.-smoothstep(.009,.058,abs(tide-.59));
   let wrack=line*.43*smoothstep(.23,.71,c.r)+.11*damp+.08*(1.-smoothstep(.015,.057,abs(tide-.44)));
-  let sand=mix(vec3f(.66,.446,.255),vec3f(.264,.162,.086),max(film,.57*damp))*
-    grain*(1.-wrack+.16*ripple*(1.-film)*smoothstep(.11,.68,a.r));
+  let pale=mix(vec3f(.66,.446,.255),vec3f(.56,.472,.375),natural);
+  let dark=mix(vec3f(.18,.112,.062),vec3f(.215,.175,.139),natural);
+  let plain=mix(mix(pale,dark,max(film,.57*damp)),mix(pale,vec3f(.59,.554,.453),.61),smoothstep(.006,.31,depth))*
+    mix(grain,1.,.31*smoothstep(.03,.32,depth))*(1.-wrack+.16*ripple*(1.-film)*smoothstep(.11,.68,a.r));
+
+  ${scan?sediment:`
+  let sandNormal=vec3f(0.);
+  let gravel=0.;
+  let sand=plain;`}
 
   let algae=band*smoothstep(.23,.53,tide)*smoothstep(.29,.69,.51*b.g+.49*c.g);
   let dry=vec3f(.242,.205,.176)*coastalBeds(p,n,a,b,c);
@@ -61,16 +72,27 @@ const ground=wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye:vec3f,key:vec3f,wet:f32,ai
   let granite=mix(stone,turf,foliage);
   let rock=smoothstep(.01,.23,mask.x+.13*(b.g-.5));
   let diffuse=mix(mix(sand,turf,smoothstep(1.55,2.67,tide+.63*a.r)),granite,rock);
-  let normal=normalize(n+rock*.46*vec3f(c.r-.5,b.g-.5,c.g-.5));
+  let normal=normalize(n+(1.-rock)*sandNormal+rock*.46*vec3f(c.r-.5,b.g-.5,c.g-.5));
   let irradiance=vec3f(.36,.41,.51)*(.74+.26*n.y)*(.68+.32*mask.y)+
     vec3f(1.31,1.16,.97)*max(0.,dot(normal,key))*mask.y;
-  let fresnel=.035+.74*pow(1.-saturate(dot(n,v)),4.);
+  let fresnel=.035+.74*pow(1.-saturate(dot(normal,v)),4.);
   let glint=pow(saturate(dot(reflect(-v,normal),key)),162.)*(.14+.27*c.r);
-  let sheen=vec3f(.66,.85,1.)*fresnel+glint*mask.y*smoothstep(.75,.98,wet)*(.14+.49*fleck.x);
-  let lace=abs(.65*a.y+.35*b.r-.5);
-  let rim=(1.-smoothstep(.004,.056,lace+.048*(c.y-.5)));
-  let residue=film*smoothstep(.04,.68,air)*rim*(1.-.8*rock);
-  let lit=mix(diffuse*irradiance+film*film*sheen*(1.-.85*rock)*smoothstep(-.08,.18,p.y)+rock*max(band,film)*(.012+.23*glint)*max(n.y,.04),vec3f(.82,.88,.91)*grain,residue);
+  // The water supplies its own sky reflection above submerged grains.
+  let exposed=1.-smoothstep(.003,.026,depth);
+  // Runoff drains towards -Z in this bay. Streaks persist only on
+  // freshly exposed sand while its mirror sheen breaks up.
+  let runoff=textureSample(map,smp,p.xz*vec2f(.83,.115)+.05*b.rg).r-.5;
+  let sheen=exposed*smoothstep(.68,.97,wet+.26*runoff)*
+    (vec3f(.83,1.03,1.19)*fresnel+glint*mask.y*smoothstep(.75,.98,wet)*(.24+.59*fleck.x));
+  // Stranded bubbles stop with the draining film. Break up each
+  // thread into beads, with the last few pinned in hollows.
+  let strand=abs(.49*b.y+.29*c.r+.22*(.5+runoff)-.5);
+  let rim=1.-smoothstep(.008,.058,strand+.038*(fleck.y-.5));
+  let beads=.54*c.y+.46*fleck.r+.21*(fleck.a-fleck.b);
+  let residue=film*(1.-smoothstep(.987,1.,wet))*smoothstep(.013,.22,air)*rim*(1.-.8*rock)*
+    smoothstep(.41,.63,beads+.36*air+.18*(a.r-.5));
+  let contact=textureSample(shade,filterMap,(p.xz+vec2f(11.,-4.))*44./vec2f(textureDimensions(shade))).r;
+  let lit=mix(contact*diffuse*irradiance+film*film*sheen*(1.-.85*rock)*(1.-.34*gravel)*smoothstep(-.08,.18,p.y)+rock*max(band,film)*(.012+.23*glint)*max(n.y,.04),vec3f(.82,.88,.91)*grain,residue);
   return mix(lit,vec3f(.64,.81,.99),1.-exp(-.0017*length(eye-p)));
 }`,[outcrop])
 
@@ -84,14 +106,94 @@ function dunes(x:number,z:number){
   return Math.max(bed(x,z),beach(x,z)+height*rise*rise)
 }
 
-export function createBay(scene:Scene,low=false,explore=false):Runtime{
+// Fair-weather cumulus over the bay. Measure distance in cloud-base
+// heights. The reflected cone only resolves the broad areas of cover.
+const cumulus=(mirror:boolean)=>wgslFn(`fn bayCumulus(ray:vec3f,air:vec3f,sun:vec3f,key:vec3f,t:f32,
+    volume:texture_3d<f32>,smp:sampler)->vec3f{
+  let y=max(0.,ray.y);
+  let slant=inverseSqrt(y*y+.0016);
+  let clear=air*mix(vec3f(.84,.91,1.),vec3f(.43,.73,1.1),smoothstep(.0,.26,y));
+  let wind=vec3f(.28-.0023*t,.12,.084-.0011*t);
+  ${mirror?`
+  let origin=ray*slant;
+  let mist=vec3f(.41,.55,.71);
+  let body=textureSampleLevel(volume,smp,origin*.158+wind,0.);
+  let coverage=smoothstep(.41,.77,body.r+.26*(body.a-.5));
+  return mix(clear,mist,coverage*.51*smoothstep(.01,.23,y))*(.74+.26*smoothstep(.0,.21,y));`:`
+  let disc=smoothstep(.99994,.999977,dot(ray,sun));
+  let sky=clear+52.*disc*key;
+  if(ray.y<.014){return sky;}
+  // Sample at fixed radial distances. Uniform height slices streak
+  // horizontally when the ray grazes the base of the cloud layer.
+  let offset=textureSampleLevel(volume,smp,ray*1.31+wind,0.).rgb-.5;
+  let detailUV=textureSampleLevel(volume,smp,ray*6.75+wind,0.).rgb-.5;
+  let drift=wind+.043*offset+.014*detailUV;
+  let step=log(1.56)/32.;
+  let start=ceil(log(slant)/step);
+  var light=vec3f(0.);
+  var trans=1.;
+  for(var j=0;j<32;j++){
+    let radius=exp((start+f32(j))*step);
+    let h=(radius/slant-1.)/.56;
+    let q=ray*(.127*radius)+drift;
+    let a=textureSampleLevel(volume,smp,q,0.);
+    let cover=a.r+.43*(a.a-.5)+.16*(a.g-.5);
+    let boundary=.574+.29*h*h+.17*(1.-smoothstep(0.,.12,h));
+    if(cover<boundary-.18){continue;}
+    let detail=textureSampleLevel(volume,smp,q*4.7,0.);
+    let rho=smoothstep(-.052,.081,cover-boundary+.19*(detail.g-.5)+.09*(detail.b-.67));
+    let layer=smoothstep(0.,.086,h)*(1.-smoothstep(.79,1.,h));
+    let opacity=1.-exp(-.28*slant*rho*layer);
+    let lit=textureSampleLevel(volume,smp,q+.032*sun,0.);
+    let occlusion=saturate(5.*(lit.r+.43*(lit.a-.5)-boundary+.027));
+    let skyFill=vec3f(.162,.205,.297)*(.72+.93*h);
+    let beam=key*(1.17-.75*occlusion)*(.65+.67*h+.6*(detail.r-.5));
+    let colour=skyFill+beam*exp(-2.7*occlusion);
+    light+=trans*opacity*colour;
+    trans*=1.-opacity;
+    if(trans<.014){break;}
+  }
+  let contrast=smoothstep(.014,.135,y)*exp(-.031*slant);
+  return mix(sky,light+trans*sky,contrast);`}
+}`)
+
+export function bayLighting(query:URLSearchParams){
+  if(query.get('look')!=='natural')return {sun:{direction:sun}}
+  return {
+    sun:{direction:sun,intensity:.83},
+    deepColor:new Color(.021,.062,.088),
+    scattering:new Color(.102,.243,.24),
+    absorption:new Color(.84,.5,.38),
+    roughness:.013,
+  }
+}
+
+export function createBay(scene:Scene,low=false,explore=false,medium=false):Runtime{
   const terrain=explore?dunes:bed
-  const light={sun:{direction:sun}}
-  const sky=createOceanSky(scene,{style:'day',lighting:light})
   const query=new URLSearchParams(location.search)
-  const coast=createCoast(scene,terrain,{lighting:{...light,environment:sky.haze},
-    quality:low?'low':query.has('medium')?'medium':'high',swellScale:1.04,direction:1.43,
+  const quality=low?'low':medium||query.has('medium')?'medium':query.has('ultra')?'ultra':'high'
+  const light=bayLighting(query)
+  const sky=createOceanSky(scene,{style:'day',lighting:light})
+  // Draw the atmosphere behind opaque terrain before copying the bed.
+  sky.mesh.geometry.scale(16,16,16)
+  sky.mesh.renderOrder=1000
+  const field=noiseVolume(),volume=texture3D(field),clock=uniform(0)
+  const cloud=(mirror:boolean)=>{
+    const shade=cumulus(mirror)
+    return (ray:Node<'vec3'>)=>shade({ray,air:sky.haze(ray),sun:sky.sun,key:sky.sunColor,t:clock,volume,smp:volume}) as Node<'vec3'>
+  }
+  sky.mesh.material.colorNode=cloud(false)(positionWorld.sub(cameraPosition).normalize())
+  const high=quality==='high'||quality==='ultra'
+  const stones=shingle(terrain,high)
+  const coast=createCoast(scene,stones.height,{lighting:{absorption:new Color(1.14,.39,.27),
+      deepColor:new Color(.004,.037,.072),scattering:new Color(.019,.25,.237),foam:.63,...light,
+      environment:cloud(true)},
+    barrel:high&&query.get('barrel')!=='0',
+    quality,swellScale:1.11,direction:1.92,windSpeed:9.4,
     spectrum:query.has('spectrum')?{windSpeed:9,size:128,fetch:60000}:undefined})
+  // The plunging lip stacks several curtains of spray at eye level.
+  const mist=coast.spray.material
+  if(mist.opacityNode)mist.opacityNode=(mist.opacityNode as Node<'float'>).mul(.79)
   const tile=frothTexture(),map=texture(tile)
   const size=513,geometry=new PlaneGeometry(1,1,size-1,size-1)
   const pos=geometry.attributes.position
@@ -111,24 +213,37 @@ export function createBay(scene:Scene,low=false,explore=false):Runtime{
     const x=i%size,z=Math.floor(i/size)
     for(let j=2;j<108;j+=2){
       const u=x+Math.round(j*sun.x),v=z+Math.round(j*sun.z)
-      if(u<0||v<0)break
+      if(u<0||u>=size||v<0||v>=size)break
       const block=pos.getY(v*size+u)-pos.getY(i)-j*sun.y/7
       if(block>0)mask[2*i+1]=Math.min(mask[2*i+1],Math.max(0,1-block*13))
     }
   }
   const scatter=bayScatter(terrain,sun,mask,size)
-  scene.add(scatter.mesh)
+  const {mesh:gravel,shadows,scan}=stones.draw(coast,tile)
+  const shade=texture(shadows)
+  scene.add(scatter.mesh,gravel)
   geometry.setAttribute('surfaceMask',new BufferAttribute(mask,2))
   geometry.computeVertexNormals()
   const material=new MeshBasicNodeMaterial()
-  material.colorNode=ground({p:positionWorld,n:normalWorld,eye:cameraPosition,key:coast.sun,
+  const inputs={shade,filterMap:shade,p:positionWorld,n:normalWorld,eye:cameraPosition,key:coast.sun,
+    natural:query.get('look')==='natural'?1:0,
+    depth:varying(coast.depthAt(positionWorld.xz)),
     wet:varying(coast.wetnessAt(positionWorld.xz)),air:varying(coast.residueAt(positionWorld.xz)),
-    mask:attribute('surfaceMask','vec2'),map,smp:map}) as Node<'vec3'>
+    mask:attribute('surfaceMask','vec2'),map,smp:map}
+  material.colorNode=ground(false)(inputs) as Node<'vec3'>
   const shore=new Mesh(geometry,material)
   scene.add(shore)
+  const scans=loadPebbles(maps=>{
+    scan(maps[0])
+    const beachMaterial=new MeshBasicNodeMaterial()
+    beachMaterial.colorNode=ground(true)({...inputs,...beachMaps(maps)}) as Node<'vec3'>
+    shore.material=beachMaterial
+    material.dispose()
+  })
   let warm=false
   return {
-    shore:{bed:terrain,sand:beach,rocks:scatter.rocks},
+    ready:scans.ready,
+    shore:{bed:stones.height,sand:beach,rocks:stones.rocks},
     async sampleWater(renderer,x,z){return (await coast.sample(renderer,[{x,z}]))[0]?.height},
     grid:coast.size,transmission:true,reflections:false,boat:()=>null,
     get time(){return coast.time},
@@ -140,14 +255,17 @@ export function createBay(scene:Scene,low=false,explore=false):Runtime{
     },
     step:coast.step,splash:coast.splash,
     update(renderer,_phase,spray,foam){
+      clock.value=coast.time
       sky.update(renderer,coast.time)
       coast.update(renderer,coast.time,{spray,foam})
     },
     cameraFloor:(x,z)=>Math.max(1.35,terrain(x,z)+.54),
     elevation:()=>0,
     dispose(){
-      coast.dispose();sky.dispose();tile.dispose();scatter.dispose()
-      shore.removeFromParent();geometry.dispose();material.dispose()
+      coast.dispose();sky.dispose();field.dispose();tile.dispose();scatter.dispose()
+      scans.dispose();shadows.dispose()
+      gravel.removeFromParent();gravel.dispose();gravel.material.dispose();gravel.geometry.dispose()
+      shore.removeFromParent();geometry.dispose();shore.material.dispose()
     },
   }
 }

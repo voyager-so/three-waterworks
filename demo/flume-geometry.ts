@@ -72,7 +72,7 @@ function apparatus(b:Workshop,plan:FlumePlan){
   // Metre staff and alternating decimetre blocks against the back wall.
   b.block(0,4.04,-1.84,8.61,.12,.19,navy)
   b.block(0,3.969,-1.76,8.35,.025,.052,alloy)
-  for(const x of [-3.96,-2,0,2,3.96]){
+  for(const x of [-3.96,3.96]){
     b.finish=2
     b.block(x,2,-1.795,.183,4,.092,dark)
     for(let i=1;i<=40;i++){
@@ -128,7 +128,7 @@ function hall(b:Workshop,serial:number){
     b.block(x,3.02,-8.48,.38,8.3,.55,navy)
     b.block(x,3.02,-8.11,.21,8.3,.22,alloy)
     b.finish=3
-    b.block(x+1.17,4.09,-8.92,1.84,4.75,.04,0x89a9bf)
+    b.block(x+1.17,4.09,-8.92,1.84,4.75,.04,0x263d50)
     b.finish=1
     b.block(x+1.17,4.09,-8.85,.041,4.75,.08,dark)
     for(let j=0;j<6;j++)b.block(x+1.17,1.715+.947*j,-8.81,1.86,.059,.13,dark)

@@ -4,6 +4,8 @@ Approximate the hull with a small set of non-overlapping spheres. Each call to `
 
 ## Float your own model
 
+[Copy a complete sunset boat page](FIRST-SCENES.md#sunset-with-a-floating-boat) and swap in your glTF.
+
 Supply a mesh, group or loaded GLTF scene. For a rigid hull, position the model root at the center of mass, use metres, and keep parent transforms uniformly scaled and free of shear. The default pontoons come from the object's local mesh bounds. For a long or irregular hull, specify each local center and a sphere radius in world metres. Set the mass in kg so the pontoons have enough displacement to hold it.
 
 ```ts
@@ -20,7 +22,7 @@ ocean.step(renderer, dt, { boat: boat.wake() })
 boat.step(dt, ocean.sample)
 ```
 
-The built-in body integrates gravity and pontoon loads. Set or change `boat.velocity` and `boat.angularVelocity` to drive it. Add a physics engine when you need rigid-body collisions. `mask: true` starts with a rectangular outline from local mesh bounds. Use a convex outline for a closer fit, in clockwise or counterclockwise XZ order. The material clips water within that footprint and the model's vertical bounds. Use `boat.sync()` after moving a body externally to refresh the mask transform. The mask can also be passed to Bluewater.
+The built-in body integrates gravity and pontoon loads. Set or change `boat.velocity` and `boat.angularVelocity` to drive it. Add a physics engine when you need rigid-body collisions. `mask: true` fits two cross sections of the largest mesh spanning local Y = 0 and follows the taper between them. Use it for a convex hull with the root near the waterline. If no sections are available it falls back to the local bounding box. For a segmented or irregular model, trace a convex outline just inside the hull at its expected draft, in clockwise or counterclockwise XZ order. A footprint wider than the waterline leaves visible gaps around a tapered bow or stern. The material clips water within that footprint and the model's vertical bounds. Use `boat.sync()` after moving a body externally to refresh the mask transform. The mask can also be passed to Bluewater.
 
 ### Feed an existing physics engine
 
@@ -44,8 +46,6 @@ Use `boat.wake(motion)` for the same body's visual wake and leave gravity to the
 ### Check the draft
 
 For a 1 × 0.6 × 1 m box centered at its origin, put four 0.25 m radius pontoons at X and Z offsets of ±0.25 m and Y = 0. With water density 1,000 kg/m³, half the combined sphere volume supports 130.90 kg. A box of that mass should settle with its center at sea level and 0.30 m of draft.
-
-A headless test loaded a GLB box exported by Three.js, started its center 0.25 m above calm water, and stepped each dynamic body for 30 s at 120 Hz with linear damping. Over the final second the draft stayed within 0.6 mm of 0.30 m in Rapier 0.21.0, jolt-physics 1.1.2 and cannon-es 0.20.0.
 
 ### Respond to wakes
 
@@ -105,13 +105,9 @@ If your engine accepts a net force and a torque, initialize `sum` with independe
 - Provide `dt` and `effectiveMass` together for bounded drag. The force uses the exact average over one step of an isolated point mass with frozen fluid velocity and wetted area. Its impulse cannot reverse that point's relative velocity. Omit both for the instantaneous quadratic law. This bound does not stabilize hydrostatic lift, rotational coupling or simultaneous contacts. Use fixed substeps, for example 1/120 s, and reduce the assigned masses for high-leverage contacts on bodies with small rotational inertia. A body's full mass repeated at every float overestimates its resistance to drag.
 - The water plane is locally horizontal. A sampled normal does not tilt gravity or the buoyant force. The model omits planing, slamming, trapped air and added mass. Waves shorter than the float diameter can be noisy. Use a coarser water sample for gameplay if needed.
 
-## Working example
-
-The three launch studies have [ballasted channel markers](../demo/mooring.ts). Each uses four 14 cm spheres, a constrained vertical axis and two small-angle tilt modes. The mooring holds horizontal position and yaw fixed. Gravity and displacement balance at half immersion. The anchor provides damping, with angular stops at ±0.48 radians. The marker updates at 120 Hz and resets to the local wave on seeks beyond half a second or on rewind.
-
 The coastal probe returns an upward unit normal and the graph's time derivative at a fixed point for vertical velocity. The horizontal velocity uses linear deep-water orbital motion at mean sea level. This approximation omits subsurface decay and local interaction waves. The analytic derivatives include crest sharpening and the spatial gradient of the shoreline fade.
 
-### Adding wakes and impacts
+## Adding wakes and impacts
 
 The built-in `ocean.sample` and `ocean.elevation` attenuate swell when
 `max(abs(x),abs(z))` goes from 36 to 88 metres, like the vertex shader.
@@ -155,7 +151,26 @@ including the same beach attenuation as the coastal mesh. A moving wake
 window uses 23–28 m around its presentation focus and accepts no shoreline.
 This reads perturbations only, with no land or immersion classification.
 
-### Pressure on a closed hull
+## Pressure on a closed hull
+
+[Copy the floating crate](FIRST-SCENES.md#a-floating-crate-with-displacement-and-contact) to use the same dimensions for its render mesh, displacement and contact proxy.
+
+For a built-in rigid-body step, pass the closed displacement mesh as
+`createFloat(object, { hull: proxy.geometry, mass: 480, density: 1025 })`.
+Keep the object's origin at its centre of mass. The hull takes precedence
+over pontoons in `step`. The sample callback's third argument is `-1`
+for mesh-hull queries. `pressure(sample)` returns the instantaneous
+pressure result without drag or weight. `applyImpulse(point, impulse)`
+accepts a world-space contact point and impulse in newton-seconds.
+
+Flat-water pressure is integrated over the clipped triangles. Under waves,
+height is linearly interpolated across each proxy triangle. Drag uses a
+wetted-area proxy and local relative velocity. `hullDamping` adds linear
+and angular damping in inverse seconds, scaled by immersion. The
+default inertia is a box estimate. Supply principal moments for an
+off-centre payload. The step does not model flooding, slamming, added
+mass or planing lift.
+
 
 For heel, trim and loads from sloped waves, use a watertight low-poly
 proxy of the displaced body. Author in metres, +Y up. Keep the visible
@@ -214,7 +229,7 @@ torque converge, especially near the waterline and for wavelengths close
 to the hull length. A negative volume indicates an unsuitable approximation
 or invalid mesh. There is no persistent fluid state or feedback to the waves.
 
-### A displacement wake from hull sections
+## A displacement wake from hull sections
 
 Supply between 2 and 16 transverse sections ordered from stern to bow in
 local +Z. Each section is an implicitly closed, simple perimeter with

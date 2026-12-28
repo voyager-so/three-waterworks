@@ -70,7 +70,7 @@ const room=wgslFn(`fn testHall(p:vec3f,eye:vec3f,tint:vec3f,kind:f32)->vec3f{
   }else if(kind>2.5){
     c=tint*select(1.84,5.2,p.y>6.9);
   }
-  return labAir(p,eye,c);
+  return labAir(p,eye,c)*mix(1.,.34,smoothstep(2.4,5.,-p.z));
 }`,[hall])
 
 // Sweep the exact obstacle silhouettes onto the measuring bed along

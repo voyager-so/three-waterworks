@@ -1,6 +1,5 @@
 import {Vector3, type Node} from 'three/webgpu'
 import {positionWorld,uniform,wgsl,wgslFn} from 'three/tsl'
-import {SUN} from '../src/waves'
 import type {createSloop} from './sloop'
 import type {createOcean} from '../src'
 
@@ -32,8 +31,7 @@ const shade=wgslFn(`fn castRig(p:vec3f,slope:vec2f,
 
 /** Project the three corners of each sail onto the moving water surface.
  * Use actual sheet positions so port and starboard tacks match the cloth. */
-export function sailShadow(rig:ReturnType<typeof createSloop>,ocean:ReturnType<typeof createOcean>){
-  const [x,y,z]=SUN.reef
+export function sailShadow(rig:ReturnType<typeof createSloop>,ocean:ReturnType<typeof createOcean>,{x,y,z}:Vector3){
   const sun=new Vector3(x/y,0,z/y)
   const lights=Array.from({length:8},()=>uniform(new Vector3()))
   const material=ocean.mesh.material

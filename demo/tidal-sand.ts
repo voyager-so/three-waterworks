@@ -43,7 +43,7 @@ const sky=wgslFn(`fn archSky(p:vec3f,eye:vec3f,t:f32)->vec3f{
   return mix(horizon,light,smoothstep(-.003,.001,ray.y));
 }`,[common])
 
-const sand=wgslFn(`fn wetSand(p:vec3f,eye:vec3f,up:vec3f,film:vec4f,lace:vec3f,amount:f32)->vec3f{
+const sand=wgslFn(`fn wetSand(p:vec3f,eye:vec3f,up:vec3f,moisture:f32,film:vec4f,lace:vec3f,amount:f32)->vec3f{
   let sun=normalize(vec3f(-.45,.34,-.83));
   let d=normalize(eye-p);
   let q=p.xz;
@@ -54,10 +54,14 @@ const sand=wgslFn(`fn wetSand(p:vec3f,eye:vec3f,up:vec3f,film:vec4f,lace:vec3f,a
   let rib=sin(phase)*(1.-smoothstep(.025,.103,footprint));
   let grain=mix(shoreNoise(q*94.),.5,smoothstep(.005,.032,footprint));
   let broken=shoreNoise(q*16.2);
-  let pillar=1.-smoothstep(1.32,2.05,min(length(q-vec2f(-6.3,-4.)),length(q-vec2f(5.3,-4.))));
+  let pillar=1.-smoothstep(1.68,2.34,min(length(q-vec2f(-6.63,-4.)),length(q-vec2f(5.74,-4.))));
   let stone=max(pillar,smoothstep(.21,.56,1.-up.y+.093*broken));
   let base=mix(vec3f(.28,.174,.1),vec3f(.62,.405,.235),.57*wide+.43*folds);
-  let material=mix(base,vec3f(.029,.038,.053),stone);
+  // Continue the wet basalt across exposed parts of the hydraulic bed.
+  let ledge=shoreNoise(q*5.+vec2f(1.2,7.)*p.y);
+  let vein=shoreNoise(vec2f(q.x+q.y,p.y*2.4+ledge*.16)*19.);
+  let basalt=vec3f(.154,.136,.107)*(.18+.52*ledge+.37*broken+.74*vein);
+  let material=mix(base,basalt,stone);
   let albedo=material*(.65+.19*broken+.46*grain+.065*rib);
   let n=normalize(up+vec3f(.04*(broken-.5),0.,.056*rib));
   let view=saturate(dot(n,d));
@@ -76,12 +80,13 @@ const sand=wgslFn(`fn wetSand(p:vec3f,eye:vec3f,up:vec3f,film:vec4f,lace:vec3f,a
   let light=1.-.89*stoneShadow*(1.-smoothstep(5.9,6.5,qArch.y))*smoothstep(-.1,.4,travel);
   let irradiance=vec3f(.25,.32,.46)+vec3f(2.12,1.41,.73)*light*saturate(dot(sun,n));
   let dry=albedo*irradiance*ao;
-  let wet=mix(dry*vec3f(.34,.37,.43),spec,f*(.7+.24*folds));
+  let saturated=dry*vec3f(.429,.41,.39);
+  let wet=mix(saturated,mix(dry*vec3f(.6,.59,.57),spec,f*(.7+.24*folds)),stone);
   // Sand retains a patchy film after the sheet retreats. Reflect a
   // softened silhouette of the arch through its drainage ripples.
   let pooling=.19*(wide-.5)+.13*(folds-.5)+.072*(broken-.5)+.04*rib;
-  let damp=saturate(film.x+.21*pooling*smoothstep(0.,.23,film.x));
-  let draining=(1.-smoothstep(.018,.063,film.w))*smoothstep(.35,.92,damp+pooling)*(1.-stone);
+  let damp=max(smoothstep(.01,.86,moisture),saturate(film.x+.21*pooling*smoothstep(0.,.23,film.x)));
+  let draining=(1.-smoothstep(.018,.063,film.w))*smoothstep(.35,.92,film.x+pooling)*(1.-stone);
   let filmNormal=normalize(mix(up,vec3f(0.,1.,0.),.39)+vec3f(.023*(folds-.5),0.,.019*rib+.026*(broken-.5)));
   let reflected=reflect(-d,filmNormal);
   let metres=(p.z+4.)/max(.04,-reflected.z);
@@ -93,8 +98,8 @@ const sand=wgslFn(`fn wetSand(p:vec3f,eye:vec3f,up:vec3f,film:vec4f,lace:vec3f,a
   let silhouette=max(jamb,lintel)*(1.-smoothstep(5.6,6.6,hit.y))
     *smoothstep(.08,.45,-reflected.z)*smoothstep(.1,.8,metres);
   let reflectedSky=mix(shoreSky(reflected),vec3f(.038,.055,.077),silhouette);
-  let sheen=(.14+.72*pow(1.-saturate(dot(filmNormal,d)),3.7))*(.67+.33*grain);
-  let skyFilm=mix(dry*vec3f(.21,.31,.39),reflectedSky,sheen);
+  let sheen=(.0204+.98*pow(1.-saturate(dot(filmNormal,d)),5.))*(.67+.33*grain);
+  let skyFilm=mix(saturated,reflectedSky,sheen);
   let soaked=mix(mix(dry,wet,damp),skyFilm,draining);
   let residue=lace.x*(1.-smoothstep(.016,.042,film.w))*(1.-stone);
   let foam=mix(vec3f(.37,.51,.59),vec3f(1.27,1.21,1.08),light)*lace.y;
@@ -102,7 +107,7 @@ const sand=wgslFn(`fn wetSand(p:vec3f,eye:vec3f,up:vec3f,film:vec4f,lace:vec3f,a
   return mix(color,vec3f(.58,.507,.495),smoothstep(19.,74.,length(p-eye)));
 }`,[common])
 
-export function createIntertidal(scene:Scene,film:StorageBufferAttribute,labels:StorageBufferAttribute){
+export function createIntertidal(scene:Scene,film:StorageBufferAttribute,labels:StorageBufferAttribute,pores:StorageBufferAttribute){
   const {width,height,dx}=cove
   const t=uniform(0),amount=uniform(1)
   // Surround the exact solver lattice by a coarser apron. The first
@@ -130,7 +135,8 @@ export function createIntertidal(scene:Scene,film:StorageBufferAttribute,labels:
   const history=varying(storage(film,'vec4').toReadOnly().element(cell))
   const drift=varying(storage(labels,'vec4').toReadOnly().element(cell).yz)
   const lace=backwashLace(positionWorld.xz,history,drift)
-  floor.colorNode=sand({p:positionWorld,eye:cameraPosition,up:normalWorld,film:history,lace,amount}) as Node<'vec3'>
+  const moisture=varying(storage(pores,'float').toReadOnly().element(cell).sqrt())
+  floor.colorNode=sand({moisture,p:positionWorld,eye:cameraPosition,up:normalWorld,film:history,lace,amount}) as Node<'vec3'>
   const ground=new Mesh(geometry,floor)
   ground.name='Intertidal sand'
   const dome=new MeshBasicNodeMaterial({side:BackSide,depthWrite:false})

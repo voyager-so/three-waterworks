@@ -1,5 +1,7 @@
 import type {Shore} from './explore/walk'
+import {createFlats} from './flats'
 import {createBay} from './bay'
+import {createCargo} from './cargo'
 import type {OceanSettings} from './ocean-settings'
 import {createSailTrial} from './racing-sail'
 import {createNight} from './night'
@@ -37,9 +39,12 @@ export interface StudySetup {
   bounce?:boolean|'gpu'
   shoaling?:boolean
   water?:OceanSettings
+  hullContact?:boolean
+  highQuality?:boolean
 }
 
 export interface Runtime {
+  ready?:Promise<void>
   shore?:Shore
   sampleWater?(renderer:WebGPURenderer,x:number,z:number):Promise<number|undefined>
   shoaling?:boolean
@@ -80,28 +85,30 @@ export interface Runtime {
 /** Each study owns exactly one clock and simulation. Rendering and benchmark
  * frame stepping use the same boundary conditions, regardless of UI cadence. */
 export function createRuntime(scene:Scene,id:StudyID,transmission:boolean,reflections:boolean,setup:StudySetup={}):Runtime {
-  const {spacing,flow=1,layout,anisotropy=false,bounce=false,water={}}=setup
-  if(id==='coast')return createBay(scene,spacing!==undefined,setup.explore)
-  if(id==='sail')return createSailTrial(scene,reflections,setup.explore)
-  if(id==='night')return createNight(scene,reflections,setup.explore)
+  const {spacing,flow=1,layout,anisotropy=false,bounce=false,water={},highQuality=true}=setup
+  if(id==='flats')return createFlats(scene,spacing!==undefined)
+  if(id==='cargo')return createCargo(scene,reflections,highQuality,setup.hullContact??true,transmission)
+  if(id==='coast')return createBay(scene,spacing!==undefined,setup.explore,!highQuality)
+  if(id==='sail')return createSailTrial(scene,reflections,setup.explore,setup.hullContact,highQuality,highQuality&&transmission)
+  if(id==='night')return createNight(scene,reflections,setup.explore,highQuality)
   if(id==='flume')return createFlume(scene,layout,spacing,anisotropy)
   if(id==='ford')return createFord(scene,transmission,reflections)
   if(id==='beacon')return createBeacon(scene,transmission,reflections,flow)
   if(id==='flood')return createFlood(scene,transmission,reflections)
-  if(id==='airlift')return createAirlift(scene,reflections)
+  if(id==='airlift')return createAirlift(scene,reflections,highQuality)
   if(id==='ballast')return createBallast(scene,spacing)
-  if(id==='tide')return createCove(scene,transmission,reflections)
+  if(id==='tide')return createCove(scene,transmission,reflections,highQuality)
   if(id==='passage')return createOffshore(scene,true,reflections,true,water)
   if(id==='tank')return createTank(scene,spacing,anisotropy,bounce,flow)
-  if(id==='race')return createRace(scene,reflections,setup.explore)
-  if(id==='ice')return createPack(scene,reflections)
+  if(id==='race')return createRace(scene,reflections,setup.explore,setup.hullContact,highQuality)
+  if(id==='ice')return createPack(scene,reflections,highQuality)
   if(id==='port')return createPort(scene,reflections)
   if(id==='bath')return createBath(scene,reflections)
   if(id==='dive')return createDive(scene,transmission,reflections)
-  if(id==='offshore'||id==='rescue')return createOffshore(scene,id==='rescue',reflections,false,water,setup.explore)
+  if(id==='offshore'||id==='rescue')return createOffshore(scene,id==='rescue',reflections,false,water,setup.explore,setup.hullContact)
   if(id==='river')return createReach(scene,transmission,reflections)
-  const study=createStudy(scene,id,transmission,setup.shoaling)
-  const ocean=createOcean(scene,{...study.options,...water,reflections})
+  const study=createStudy(scene,id,transmission,setup.shoaling,water.meshDensity===2)
+  const ocean=createOcean(scene,{size:highQuality?257:spacing===undefined?193:129,...study.options,...water,reflections})
   const slams=id==='storm'?createRockSpray(scene,ocean.simulation.distance,{style:'storm'}):undefined
   return {
     shoaling:!!study.options.shoaling,

@@ -9,7 +9,12 @@ export const tidalChannel=(z:number)=>2.7*sin(.32*z+.6)-.94
 export const stacks=[
   [-6.3,-4,1.45,1.73,2.8],[5.3,-4,1.43,1.36,3.4],
   [6.6,-4.25,.94,.9,2.8],[-7.6,-3.7,.88,1.3,1.7],
-  [-4.1,1.3,.74,.83,.83],[7,.4,1.08,.64,.82],[4.95,2.74,.44,.62,.56],
+  // Broken reefs meet the outside of the piers. Keep the middle of
+  // the channel clear for the incoming pulse.
+  [6.49,-2.96,.76,.83,.75],[7.39,-3.68,.66,.71,.86],
+  [5.25,-2.62,.67,.65,.68],[4.42,-3.14,.61,.65,.59],
+  [-7.28,-2.43,.77,.79,.64],[-5.3,-2.98,.51,.66,.62],
+  [-4.1,1.3,.74,.83,.57],[7,.4,1.08,.64,.55],[4.95,2.74,.44,.62,.37],
 ]
 export function tidalBed(x:number,z:number){
   const channel=tidalChannel(z)

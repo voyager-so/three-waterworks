@@ -38,8 +38,8 @@ For spectral water use `createBluewater(scene, { sky: false, lighting })`
 and call `sea.update(renderer, seconds)` with **absolute** time. Both ocean
 factories keep a detached sky and dispose it with the water. Neither changes
 the scene's background, environment, fog or lights. Textures and lights you
-supply remain yours. Without these options, the existing coastal lighting names
-and offshore sky styles still select their original presets.
+supply remain yours. Without these options, the coastal lighting names
+and offshore sky styles still select the lighting presets.
 
 Run `npm run dev` in the checkout and open
 [`/examples/lighting/`](../examples/lighting/index.html). The
@@ -121,3 +121,97 @@ Both caustic projectors produce a relative irradiance multiplier for your
 receiver material. Apply the light's color and intensity there. With a shared
 sun in `createParticleCaustics`, `update(renderer)` follows it and an explicit
 direction passed to `update` overrides it for that call.
+
+## Add local lights to a scene
+
+```ts
+import { Color, Vector3 } from 'three/webgpu'
+import { createOcean } from 'three-waterworks'
+
+const deck = new Vector3(2, 3, -1)
+const amber = new Color(13, 5.7, 1.4)
+const ocean = createOcean(scene, {
+  style: 'sunset', swellScale: 0.23,
+  lighting: 'twilight',
+  lamps: [{ position: deck, intensity: amber }],
+  reflections: true
+})
+// Each frame, before rendering
+lantern.getWorldPosition(deck)
+ocean.step(renderer, dt)
+```
+
+Supply world positions in meters and linear RGB intensities. Move the existing vectors or change color components in place. The shader captures these objects when built. Changing the number of lamps requires a new surface. The twilight sky uses the analytic sky path. Leave volumetricSky disabled.
+
+## Rain and sheet lightning
+
+```ts
+import { createOcean, createRain } from 'three-waterworks'
+
+const rain = createRain({ wind: [4.8, 1.6], intensity: .84 })
+scene.add(rain.mesh)
+const ocean = createOcean(scene, {style: 'storm', rain, volumetricSky: true})
+
+function frame(dt: number) {
+  ocean.step(renderer, dt)
+  rain.update(renderer, ocean.time)
+  renderer.render(scene, camera)
+}
+
+function dispose() {
+  ocean.dispose()
+  rain.dispose()
+}
+```
+
+The ocean borrows the field. One caller updates its clock. Attach the mesh directly to an untransformed scene. The horizontal wind vector is in metres per second. With custom receiving materials, use the scalar uniforms `rain.wetness` and `rain.flash` in your TSL graph. Call `rain.setIntensity(0)` to stop precipitation, or `rain.setLightning(true)` to opt in to flashes. Wetness tracks the square root of intensity instantaneously. No drying time is modeled.
+
+## Bioluminescent wakes
+
+`createPlankton` turns local interaction energy into a flash and an afterglow. A quiet interaction field stays completely dark even when the underlying analytic swell moves. Boat wakes, reflected flows around rocks, spray and paddle impacts can all excite the light.
+
+```ts
+import { createInteractionField, createPlankton } from 'three-waterworks'
+import { storage } from 'three/tsl'
+
+const field = createInteractionField({ size: 257, foamHistory: true })
+const plankton = createPlankton(field)
+const light = storage(plankton.light, 'vec4').toReadOnly()
+
+function tick(dt: number) {
+  field.step(renderer, dt, { boat })
+  plankton.step(renderer, dt)
+}
+
+// In a TSL material, sample at the same grid indices as the wake.
+// light.element(i).x is the combined brightness for grid site i.
+
+// Dispose materials first, then plankton.dispose(), then field.dispose().
+```
+
+Use an initialized WebGPU renderer and the same delta in seconds for both calls. A zero delta skips work. Both layers cap long intervals at 50 ms. Run once per simulation tick before drawing any camera. The 64 m grid must be stationary. The storage attribute remains stable and contains one vec4 per site, indexed by `ix + iz * field.size`. Map X and Z to floating grid coordinates with `(metres + 32) * (field.size - 1) / 64`. Sample four neighbours and interpolate for smooth light. Mask outside the patch. The outermost sites and negative rock distances emit zero.
+
+| Channel | Range | Suggested use |
+| --- | --- | --- |
+| R | 0–1 | Combined intensity, G + 0.57 B (1 − G) |
+| G | 0–1 | Rapid flash, white-blue highlights |
+| B | 0–1 | Slower afterglow, diffuse teal trails |
+| A | 0–1 | Current excitation, high-frequency spark mask |
+
+### Built-in ocean material
+
+```ts
+import { createOcean } from 'three-waterworks'
+
+const ocean = createOcean(scene, {
+  lighting: 'moonlight',
+  swellScale: .26,
+  foamHistory: true,
+  plankton: true,
+})
+ocean.splash(0, 0, .8)
+ocean.step(renderer, 1 / 60)
+ocean.glow.value = 1.2
+```
+
+The ocean owns the tracer and advances it after water motion. Do not advance it again by hand. Set glow to zero to compare the same surface without emission. Omit the plankton option to avoid its buffers and compute work entirely. The analytic moonlit sky can be used separately. Bright colonies respond only to the interaction field within its 64 m patch. They have no effect on the height or velocity of the water.

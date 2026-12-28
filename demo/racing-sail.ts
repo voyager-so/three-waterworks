@@ -1,27 +1,44 @@
+import {sailBed} from './sail-bed'
+import {saltPaint} from './vessel-paint'
+import {vesselWake} from './vessel-wake'
 import {createCoastalSpray} from './coastal-spray'
 import {createSloopCrew} from './sloop-crew'
 import {sloopLines} from './sloop-hull'
 import {sailShadow} from './sail-shadow'
-import {Color,type Scene} from 'three/webgpu'
+import {hullProfile} from './hull-profile'
+import {Color,Vector3,type Node,type Scene} from 'three/webgpu'
 import {clearanceMap} from './assets-camera'
-import {createOcean,sampleWaves} from '../src'
+import {createHullContact,createOcean,sampleWaves} from '../src'
 import {createSloop} from './sloop'
 import {createSailing} from './sailing'
 import {createRiviera} from './riviera'
 import type {Runtime} from './runtime'
 
-export function createSailTrial(scene:Scene,reflections:boolean,explore=false):Runtime{
+export function createSailTrial(scene:Scene,reflections:boolean,explore=false,contactEnabled=true,high=true,transmission=high):Runtime{
   const venue=createRiviera(scene,explore)
   const land=explore?clearanceMap(venue.geometry,1.3,112):undefined
   const rig=createSloop(scene)
+  saltPaint(rig.paint,.26)
   const crew=createSloopCrew(rig.root)
   // The moving mesh keeps all buoyancy stations in the untapered swell.
-  const swellScale=.87
+  const swellScale=1.21
   const hull=createSailing((x,z,t)=>sampleWaves(x,z,t,'reef')*swellScale,
     explore?{x:-3,z:-5}:undefined,explore?venue.rocks:undefined)
-  const ocean=createOcean(scene,{moving:explore,lighting:explore?{deepColor:new Color(.005,.115,.153)}:'reef',swellScale,foamHistory:true,
-    size:385,pressureHull:sloopLines,reflections,windRipples:true,hullSpray:false})
-  const updateShadow=sailShadow(rig,ocean)
+  const direction=new Vector3(-.6,.42,-.48)
+  const ocean=createOcean(scene,{moving:explore,reflectionScale:.3125,
+    lighting:{sun:{direction,intensity:1.55},deepColor:new Color(.005,.042,.055),shallowColor:new Color(.015,.078,.067),
+      scattering:new Color(.032,.21,.23),absorption:new Color(.36,.19,.224)},swellScale,
+    size:high?385:257,meshDensity:high?4:reflections?3:2,pressureHull:sloopLines,reflections,windRipples:true,hullSpray:false,hullDrainage:contactEnabled})
+  const bed=transmission&&typeof document!=='undefined'?sailBed(ocean.mesh.material,swellScale):null
+  const contact=contactEnabled?createHullContact({capacity:1}):undefined
+  const waterline=contact?.add(rig.root,hullProfile(sloopLines.map(r=>r[0].z),
+    sloopLines.map(r=>r.slice(0,6).map(p=>[p.x,p.y]))))
+  if(contact&&waterline){
+    contact.apply(ocean.mesh.material)
+    rig.paint.colorNode=contact.paint(rig.paint.colorNode as Node<'vec3'>,waterline.id)
+  }
+  const wash=vesselWake(ocean.mesh.material,ocean.simulation,1,ocean.foam)
+  const updateShadow=sailShadow(rig,ocean,direction)
   const coast=createCoastalSpray(scene,venue.geometry,ocean)
   let carry=0,previous=-1
   function align(){
@@ -50,16 +67,20 @@ export function createSailTrial(scene:Scene,reflections:boolean,explore=false):R
         hull.tick(undefined,wind*8*gust)
         if(explore)ocean.simulation.follow(renderer,hull.motion.x,hull.motion.z)
         ocean.simulation.setPressureHull(wake?hull.matrix:null,{elevation:hull.elevation})
+        wash.update(hull.time,hull.motion,wake?hull.motion.speed:0)
         ocean.step(renderer,1/60,{boat:wake?hull.motion:null})
       }
     },
     update(renderer,_offset,spray,foam){
       align()
+      bed?.update(hull.time,hull.matrix)
+      waterline?.motion({x:hull.motion.vx,z:hull.motion.vz})
+      contact?.update(hull.time,ocean.elevation,spray?ocean.drip:undefined)
       ocean.update(renderer,ocean.time,{spray,foam})
       coast.update(hull.time,hull.sail.wind,spray)
     },
     cameraFloor:(x,z)=>Math.max(.55,land?.(x,z)??0),elevation:ocean.elevation,splash:ocean.splash,
-    grid:ocean.simulation.size,transmission:false,reflections,
-    dispose(){coast.dispose();crew.dispose();rig.dispose();venue.dispose();ocean.dispose()},
+    grid:ocean.simulation.size,transmission,reflections,
+    dispose(){bed?.dispose();wash.dispose();contact?.dispose();coast.dispose();crew.dispose();rig.dispose();venue.dispose();ocean.dispose()},
   }
 }

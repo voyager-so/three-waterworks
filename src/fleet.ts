@@ -11,7 +11,7 @@ export function boatAt(input:BoatInput,i:number):BoatState|null{
 }
 
 export function checkCapacity(n:number){
-  if(!Number.isInteger(n)||n<1||n>8)throw RangeError('Expected hullCapacity in [1,8]')
+  if(!Number.isInteger(n)||n<1||n>8)throw RangeError(`hullCapacity=${n} must be an integer in [1,8]`)
   return n
 }
 

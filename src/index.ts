@@ -23,11 +23,12 @@ import { assertWaterRenderer, assertWaterScene } from './webgpu.js'
 export { assertWaterRenderer, initWaterRenderer } from './webgpu.js'
 export { oceanPreset, bluewaterPreset, type WaterLook, type WaterQuality } from './presets.js'
 export { createFloat, type FloatOptions, type FloatPontoon, type FloatMotion } from './float.js'
+export { createHullContact, type HullContactOptions, type HullContactShape } from './hull-contact.js'
 import { cameraFar, cameraPosition, positionGeometry, uniform } from 'three/tsl'
 import { createInteractionField, type InteractionStepInputs, type Rock } from './interaction.js'
 import { createSurface } from './surface.js'
 import { createSpray } from './spray.js'
-import { sampleWaves, sampleWavesAt, type WaterStyle } from './waves.js'
+import { gain, sampleWaves, sampleWavesAt, type WaterStyle } from './waves.js'
 export { createInteractionField, sampleWaves, sampleWavesAt }
 export type { InteractionField, InteractionFieldOptions, InteractionStepInputs, BoatState, Rock } from './interaction.js'
 export type { WaterStyle }
@@ -49,8 +50,10 @@ export interface OceanOptions extends OceanGridOptions {
   internalReflections?:boolean
   /** March a moving cloud volume and match the water horizon to it. */
   volumetricSky?:boolean
-  /** Add directionally filtered sub-metre waves to surface shading. */
+  /** Filtered short waves. Defaults on with swell, size ≥193 and mesh density ≥3. */
   windRipples?:boolean
+  /** Two gravity-capillary FFT tiles instead of analytic ripple detail. */
+  ripples?:boolean
   /** Borrow the optical rings and sheet lighting of a caller-owned rain field. */
   rain?:Rain
   shoreline?: Shoreline
@@ -80,6 +83,8 @@ export interface OceanOptions extends OceanGridOptions {
   plankton?:boolean
   /** Disable motorboat droplets while keeping splashes. */
   hullSpray?:boolean
+  /** Accept downward droplets from hull drainage callbacks. */
+  hullDrainage?:boolean
   /** Adds one mirrored scene pass for reflected scenery. */
   reflections?: boolean
   /** Refract opaque geometry below sea level, using the current viewport. */
@@ -90,8 +95,12 @@ export interface OceanOptions extends OceanGridOptions {
 export function createOcean(scene: Scene, options: OceanOptions = {}) {
   assertWaterScene(scene)
   const {moving=false,hullCapacity=1,style='reef',swellScale=1,size=257,rocks=[],sprayCapacity=8192}=options
+  if(!Object.hasOwn(gain,style))throw RangeError(`Unknown water style=${style}. Expected reef, storm or sunset`)
   if(moving&&(rocks.length||options.waterline||options.shoaling||options.shoreline||options.plankton))
-    throw RangeError('Moving oceans do not support rocks, waterlines, shoaling, shorelines or plankton')
+    throw RangeError(`Moving oceans require moving=false when using ${[
+      rocks.length&&'rocks',options.waterline&&'waterline',options.shoaling&&'shoaling',
+      options.shoreline&&'shoreline',options.plankton&&'plankton',
+    ].filter(Boolean).join(', ')} (received moving=true)`)
   const shoaling=swellScale===0?undefined:options.shoaling
   const hullSpray=options.hullSpray??!options.pressureHull
   const shoreline=options.shoreline && {...options.shoreline}
@@ -105,7 +114,7 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
     window:simulation.focus?{origin:simulation.origin,focus:simulation.focus}:undefined,
     meshDensity:options.meshDensity,reflectionScale:options.reflectionScale,reflections:options.reflections,
     transmission:options.transmission,underwater:options.underwater,internalReflections:options.internalReflections,
-    volumetricSky:options.volumetricSky,windRipples:options.windRipples,rain:options.rain,
+    volumetricSky:options.volumetricSky,windRipples:options.windRipples,ripples:options.ripples,rain:options.rain,
     lighting:options.lighting,environmentScene:options.sky===false?scene:undefined,lamps:options.lamps,mask:options.mask,
     foamHistory:simulation.foamHistory,plankton:plankton?.light,
   })
@@ -116,7 +125,7 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
   const background=(x:number,z:number,t:number)=>
     (shoaling?shoalHeight(shoaling,x,z,t,style):sampleWaves(x,z,t,style))*fadeAt(x,z).scale*swellScale
   const elevation=(x:number,z:number)=>background(x,z,time.value)
-  const spray=createSpray(time,{style,capacity:sprayCapacity,shore:moving?undefined:simulation.distance,elevation,swellScale,contactHeight:background,lighting:options.lighting})
+  const spray=createSpray(time,{style,capacity:sprayCapacity,shore:moving?undefined:simulation.distance,elevation,swellScale,contactHeight:background,lighting:options.lighting,drainage:options.hullDrainage})
   if(options.sky!==false){
     // The mirror clips everything below sea level. A 60 m dome intersects
     // that plane before the distant water fades into atmospheric haze.
@@ -132,6 +141,7 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
   let disposed=false,elapsed=0
   function present(renderer:WebGPURenderer,t:number){
     surface.clouds?.update(renderer,t)
+    surface.ripples?.update(renderer,t)
     time.value=t
   }
   return {
@@ -140,6 +150,7 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
     get time(){return elapsed},
     /** Base swell only. Does not read the GPU interaction buffer. */
     elevation,
+    drip:options.hullDrainage?spray.drip:undefined,
     /** Same swell and beach fade as elevation. Excludes GPU disturbances. */
     sample(x:number,z:number){
       const fade=fadeAt(x,z)
@@ -179,6 +190,7 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
       if(foam!==undefined&&(!Number.isFinite(foam)||foam<0))throw RangeError('Invalid foam amount')
       present(renderer,t)
       if(enabled!==undefined&&options.spray!==false)spray.mesh.visible=enabled
+      if(options.hullDrainage)spray.flush()
       if(foam!==undefined)surface.foam.value=foam
     },
     dispose(){
@@ -229,6 +241,7 @@ export { createParticleCaustics, type ParticleCausticsOptions } from './particle
 export { downwashFootprint, sampleDownwash, type RotorState, type DownwashFootprint } from './ocean/downwash.js'
 export { createRotorSpray, type RotorSprayOptions } from './ocean/rotor-spray.js'
 export { createRiverDebris, type RiverProp, type DebrisOptions } from './river-debris.js'
+export { impactSpray } from './impact-spray.js'
 export { createFloodSpray, type FloodSprayOptions } from './flood-spray.js'
 export { createImpactPlumes } from './impact-plumes.js'
 export { createRiverQueries, type RiverQueryOptions, type RiverQueryPoint, type RiverSample } from './river-query.js'

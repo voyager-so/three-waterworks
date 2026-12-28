@@ -42,15 +42,7 @@ For each visible fragment, the shader computes the first exit of the refracted r
 
 The optional `ripples(xz)` node supplies height and two derivatives. The cistern uses identical short waves for geometry, optical normals and light projection. The [projector](../demo/pool-light.ts) is specific to the demonstration's size, grid and sun. It traces refracted rays onto an unfolded atlas with half-resolution walls. The [gallery](../demo/cistern.ts) supplies a shared sunlight mask for an elliptical oculus and the material used at each refracted hit. The optical light path is independent of camera position. A change of viewpoint alone does not dispatch the light solver.
 
-## Tests
-
-The CPU checks include standing modes, frame partitioning, pressure release, volume conservation at walls and corners, and lifecycle. The GPU probe compares every packed component against the reference while applying a sequence of impacts and held pressure. The maximum observed difference was 3.8 × 10⁻⁷. The 160 × 240 light probe measured integrated power 0.99994 for a fully open roof and 0.31604 with the aperture, compared with π × 4.1 × 5.3 / 216 ≈ 0.31605. It also checks motion, foam extinction and repeatability. Those are software-adapter correctness tests. The lab uses a 320 × 480 floor atlas.
-
 ## Spouts and taps
-
-Open `?scene=bath&jets=1`, or adjust Fountains in Controls. Select **Lion spouts** for a close view. The slider controls both streams. At zero the nozzles and gallery stay in the scene, but the water sheets, their foam and the spray are hidden. Disabling Spray leaves the streams and foam in place. The central water solver still runs with all visual effects turned off.
-
-Each nozzle feeds a ballistic jet from 1.39 m above the pool. The jet contracts as the flow accelerates. Both hit the water near x = −3.126 m and z = ±3.3 m. Fountain pressure stays constant as the nozzle aperture changes. The [load model](../demo/jet-loads.ts) estimates downward momentum per unit area and drives the field with a fraction of its equivalent pressure head. It updates at 12 Hz, splitting render intervals at sample boundaries. The radial footprint and small fluctuations are artistic approximations. With recirculation assumed, the jets displace the free surface without changing mean water level.
 
 For custom sources, `basin.setPressures([{x, z, head, radius}, ...])` replaces all sustained loads. `setPressures([])` releases every load. A positive head in metres applies pressure downwards. An invalid value leaves the previous loads intact.
 

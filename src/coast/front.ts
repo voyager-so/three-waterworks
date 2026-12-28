@@ -31,6 +31,7 @@ export const lean=wgslFn(`fn coastLean(p:vec2f,s:vec4f,c:vec4f,a:vec4f,fade:f32,
   let lip=coastLip(p,t);
   let jump=weight*smoothstep(.06,.46,a.w)*smoothstep(.15,.62,length(s.yz))*fade;
   let advect=u*(.06*weight*fade+jump*(.09+.097*lip.x));
-  let lift=weight*.11*s.x+jump*(.19+.18*lip.y);
+  let sheet=a.x*smoothstep(.012,.056,s.w)*(1.-smoothstep(.21,.46,s.w));
+  let lift=weight*.11*s.x+jump*(.19+.18*lip.y)+.009*sheet;
   return vec3f(p.x+advect.x,s.x+lift,p.y+advect.y);
 }`,[lip])

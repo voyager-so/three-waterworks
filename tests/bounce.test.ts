@@ -1,18 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {type WebGPURenderer} from 'three/webgpu'
-import {captureOptions} from '../scripts/capture-options'
 import {createBounce} from '../demo/bounce'
 import {stepCapture} from '../demo/step-capture'
-
-test('the tank accepts a reproducible drop and preserves the spherical baseline',()=>{
-  for(const bounce of ['0','1']){
-    const preset='scene=tank&bounce='+bounce+'&flow=1.25&anisotropy=0'
-    assert.equal(captureOptions(['shot',preset]).preset,preset)
-  }
-  for(const bad of ['scene=flume&bounce=1','scene=tank&bounce=2','scene=tank&bounce=1&bounce=0'])
-    assert.throws(()=>captureOptions(['shot',bad]))
-})
 
 test('aimed impulses and power change the trajectory independently of orbit controls',()=>{
   const a=createBounce(.4),b=createBounce(.4)

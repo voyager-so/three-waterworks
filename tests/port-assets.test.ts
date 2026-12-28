@@ -8,6 +8,12 @@ test('port keeps the sailing lane clear and the colliders outside both render pa
   const scene=new Scene(),port=createPortAssets(scene)
   assert.equal(scene.children.length,2)
   assert.equal(port.lights.length,4)
+  assert.equal(port.decks.length,port.lights.length)
+  for(const [i,[x,z,w,d,y]] of port.decks.entries()){
+    const lamp=port.lights[i]
+    assert.ok(Math.abs(lamp.x-x)<w&&Math.abs(lamp.z-z)<d)
+    assert.ok(lamp.y>y)
+  }
   assert.equal(port.beacons.length,2)
   assert.ok(port.cameraFloor(7,11)<3.5)
   assert.ok(port.cameraFloor(-9.41,-1.55)>4)

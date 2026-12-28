@@ -1,34 +1,60 @@
+import {saltPaint} from './vessel-paint'
+import {vesselWake} from './vessel-wake'
 import { createSpray } from '../src/spray'
 import type {OceanSettings} from './ocean-settings'
-import { type Scene } from 'three/webgpu'
+import { FrontSide, type Node, type Scene } from 'three/webgpu'
 import { uniform } from 'three/tsl'
-import { createBluewater, createSpectralProbe, createInteractionField, type SkyStyle } from '../src'
-import { createCutter } from './cutter'
+import { bluewaterPreset, createBluewater, createHullContact, createSpectralProbe, createInteractionField, type SkyStyle } from '../src'
+import { createCutter, cutterContact } from './cutter'
 import { createPassageHelm, passageRoute } from './passage'
 import { createBeacons } from './beacons'
 import { createLiveVessel, createVesselMotion } from './vessel'
 import { createBowSpray } from './bow'
 import type { Runtime } from './runtime'
 
-export function createOffshore(scene:Scene,rescue=false,reflections=false,passage=false,water:OceanSettings={},explore=false):Runtime{
-  const waterSettings={meshDensity:water.meshDensity??8,waveShadows:water.waveShadows??true,
+export function createOffshore(scene:Scene,rescue=false,reflections=false,passage=false,water:OceanSettings={},explore=false,contactEnabled=true):Runtime{
+  const windSpeed=water.windSpeed??(passage?11:14)
+  const young=!rescue&&!passage&&windSpeed>=14?bluewaterPreset('storm'):undefined
+  const size=water.spectrumSize??256
+  const waterSettings={windSpeed,meshDensity:water.meshDensity??8,waveShadows:water.waveShadows??true,
     reflectionScale:rescue&&reflections?water.reflectionScale??.5:undefined}
-  const pool=createInteractionField({moving:passage||explore,size:257,style:'storm',swellScale:0})
-  const sea=createBluewater(scene,{interaction:pool,...waterSettings,sky:passage?'sunset':'storm',windSpeed:passage?11:14,
-    reflections:rescue&&reflections,fetch:140000,direction:1.04,choppiness:1.35})
+  const pool=createInteractionField({moving:rescue||passage||explore,size:257,style:'storm',swellScale:0})
+  const gale=young?Math.min(1,Math.max(0,(windSpeed-15)/6)):0
+  // A short local squall crosses the older, longer-period Atlantic sea.
+  // Keep the explicit crossing-swell control independent of wind speed.
+  const remote=young?.swell
+  const swell=water.crossSwell?{direction:-.45,windSpeed:11,fetch:200000}:remote&&{
+    direction:remote.direction+.92*gale,windSpeed:remote.windSpeed+4*gale,fetch:remote.fetch+35000*gale,
+  }
+  const sea=createBluewater(scene,{interaction:pool,size,...waterSettings,sky:passage?'sunset':'storm',
+    seaAge:young?.seaAge,lowOvercast:young?.lowOvercast,
+    swell,reflections:rescue&&reflections,fetch:(young?.fetch??140000)*(1-.67*gale),
+    direction:1.04+1.31*gale,choppiness:1.35+.53*gale})
+  // The offshore camera stays above the water. Folded crests can
+  // overlap, but the first visible intersection is front-facing.
+  if(young)sea.mesh.material.side=FrontSide
   const spectra=sea.waves.bands.map(b=>b.spectrum)
   const probe=createSpectralProbe(spectra,{maxModes:rescue?4096:1024})
   const clock=uniform(rescue?0:5)
   const cutter=rescue?createCutter(scene):null
+  const contact=cutter&&!passage&&contactEnabled?createHullContact({capacity:1}):undefined
+  const waterline=cutter&&contact?.add(cutter.root,cutterContact)
+  if(cutter&&!passage)saltPaint(cutter.material,.32)
+  if(cutter&&contact&&waterline){
+    contact.apply(sea.mesh.material,{sun:sea.sky.sun})
+    cutter.material.colorNode=contact.paint(cutter.material.colorNode as Node<'vec3'>,waterline.id)
+  }
   const live=cutter&&(passage||explore)?createLiveVessel(cutter.root,probe,passageRoute(0)):null
   const course=live?createPassageHelm(live.tick):null
   const marks=passage?createBeacons(scene,probe,sea.sky):null
-  const motion=cutter&&!live?createVesselMotion(cutter.root,probe):null
+  const radius=62
+  const motion=cutter&&!live?createVesselMotion(cutter.root,probe,radius):null
+  const wash=motion?vesselWake(sea.mesh.material,pool,2,sea.foam,radius):null
   const bow=cutter?createBowSpray(scene,cutter.root,sea.waves,sea.sky,pool):null
   if(cutter)pool.setHullScale(2.7)
   let pose=live?.display(passageRoute(0),0)??motion?.update(0)??null
   const elevation=(x:number,z:number)=>probe.sample(x,z,clock.value,{modeLimit:1024}).height
-  const spray=createSpray(clock,{style:'storm',capacity:4096,elevation,swellScale:0})
+  const spray=createSpray(clock,{style:'storm',capacity:4096,elevation,swellScale:0,drainage:!!contact})
   scene.add(spray.mesh)
   let initialized=false
   return {
@@ -43,7 +69,12 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
         pose=live.display(course.display(),course.fraction)
         pool.follow(renderer,pose.x,pose.z)
       }else clock.value+=dt
-      if(motion)pose=motion.update(clock.value)
+      if(motion){
+        pose=motion.update(clock.value)
+        // Keep the extra ten metres of simulation astern of the jets.
+        pool.follow(renderer,pose.x-10*Math.sin(pose.heading),pose.z-10*Math.cos(pose.heading))
+        wash?.update(clock.value,pose,wake?Math.hypot(pose.vx,pose.vz):0)
+      }
       pool.step(renderer,dt,{boat:wake?pose:null})
       spray.step(renderer,dt,{boat:null})
     },
@@ -54,6 +85,9 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
         sea.setVessel(pose.x,pose.z,pose.heading,pose.heave,13.1,4)
         cutter.update(clock.value,sea.sky.sun.value,sea.sky.sunColor.value)
         bow!.update(clock.value,pose,enabled)
+        waterline?.motion({x:pose.vx,z:pose.vz})
+        contact?.update(clock.value,elevation,enabled?spray.drip:undefined)
+        spray.flush()
       }
       initialized=true
     },
@@ -73,8 +107,8 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
       pool.splash(x,z,strength)
       spray.splash(x,z,strength)
     },
-    grid:[256,256],
+    grid:[size,size],
     transmission:false,reflections:rescue&&reflections,
-    dispose(){marks?.dispose();bow?.dispose();cutter?.dispose();spray.dispose();sea.dispose();pool.dispose()},
+    dispose(){wash?.dispose();contact?.dispose();marks?.dispose();bow?.dispose();cutter?.dispose();spray.dispose();sea.dispose();pool.dispose()},
   }
 }

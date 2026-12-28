@@ -16,14 +16,14 @@ const oceanLooks={
 const bluewaterLooks={
   tropical:{sky:'day',windSpeed:7,fetch:50_000},
   atlantic:{sky:'day',windSpeed:12,fetch:160_000},
-  storm:{sky:'storm',windSpeed:19,fetch:260_000},
+  storm:{sky:'storm',seaAge:'young',lowOvercast:true,windSpeed:21,fetch:20_000,direction:1.04,choppiness:1.5},
   sunset:{sky:'sunset',windSpeed:9,fetch:100_000},
   lake:{sky:'day',windSpeed:3,fetch:2_000},
 } satisfies Record<WaterLook,BluewaterOptions>
 
 const oceanQuality={
   low:{meshDensity:1,size:65,reflectionScale:.25,reflections:false,transmission:false,spray:false,sprayCapacity:1,foamHistory:false,windRipples:false,volumetricSky:false},
-  medium:{meshDensity:3,size:193,reflectionScale:.25,reflections:false,transmission:false,spray:true,sprayCapacity:4096,foamHistory:false,windRipples:false,volumetricSky:false},
+  medium:{meshDensity:3,size:193,reflectionScale:.25,reflections:false,transmission:false,spray:true,sprayCapacity:4096,foamHistory:false,windRipples:true,volumetricSky:false},
   high:{meshDensity:4,size:257,reflectionScale:.5,reflections:true,transmission:true,spray:true,sprayCapacity:8192,foamHistory:true,windRipples:true,volumetricSky:false},
   ultra:{meshDensity:6,size:385,reflectionScale:.75,reflections:true,transmission:true,spray:true,sprayCapacity:16384,foamHistory:true,windRipples:true,volumetricSky:true},
 } satisfies Record<WaterQuality,OceanOptions>
@@ -41,13 +41,19 @@ function lakeLighting(deepColor:Color){
 
 /** Get fresh options. Spread explicit settings afterwards to override a look or tier. */
 export function oceanPreset(look:WaterLook='tropical',quality:WaterQuality='high'):OceanOptions{
-  if(!Object.hasOwn(oceanLooks,look)||!Object.hasOwn(oceanQuality,quality))
-    throw RangeError('Unknown water look or quality tier')
+  if(!Object.hasOwn(oceanLooks,look))throw RangeError(`Unknown water look=${look}. Expected tropical, atlantic, storm, sunset or lake`)
+  if(!Object.hasOwn(oceanQuality,quality))throw RangeError(`Unknown water quality=${quality}. Expected low, medium, high or ultra`)
   return {...oceanLooks[look],...oceanQuality[quality],...(look==='lake'?{lighting:lakeLighting(new Color(.034,.051,.008))}:{})}
 }
 
 export function bluewaterPreset(look:WaterLook='atlantic',quality:WaterQuality='high'):BluewaterOptions{
-  if(!Object.hasOwn(bluewaterLooks,look)||!Object.hasOwn(bluewaterQuality,quality))
-    throw RangeError('Unknown water look or quality tier')
-  return {...bluewaterLooks[look],...bluewaterQuality[quality],...(look==='lake'?{lighting:lakeLighting(new Color(.015,.051,.027))}:{})}
+  if(!Object.hasOwn(bluewaterLooks,look))throw RangeError(`Unknown water look=${look}. Expected tropical, atlantic, storm, sunset or lake`)
+  if(!Object.hasOwn(bluewaterQuality,quality))throw RangeError(`Unknown water quality=${quality}. Expected low, medium, high or ultra`)
+  const options={...bluewaterLooks[look],...bluewaterQuality[quality]}
+  if(look==='storm')return {...options,swell:{direction:-.45,windSpeed:8,fetch:95_000}}
+  if(look==='tropical')return {...options,lighting:{
+    deepColor:new Color(.004,.037,.06),scattering:new Color(.03,.51,.37),absorption:new Color(1.28,.39,.31),
+  }}
+  if(look==='lake')return {...options,lighting:lakeLighting(new Color(.015,.051,.027))}
+  return options
 }

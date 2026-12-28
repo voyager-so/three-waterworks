@@ -17,6 +17,7 @@ const plaster=[0xccbea1,0xa45943,0xc08b54,0x8a9a93,0xe2ccab,0xa7a196]
  * per pile or masonry footing. Keep spans open for waves underneath. */
 export function createPortAssets(scene:Scene){
   const b=new Batch(74000)
+  const decks:number[][]=[]
   const posts:Matrix4[]=[],walls:Matrix4[]=[]
   const lights:V[]=[],beacons:V[]=[]
   let state=42481
@@ -176,6 +177,7 @@ export function createPortAssets(scene:Scene){
 
   function pier(side:number,end:number,z:number,w:number,y:number,house:number,paint:number){
     const run=15-end
+    decks.push([side*(end+run*.5),z,run*.5,w*.5,y])
     const at=(t:number)=>side*(end+run*t)
     const count=Math.ceil(run/.236),step=run/count
     // Sample contact falloff along each plank. The board edges stay
@@ -332,15 +334,15 @@ export function createPortAssets(scene:Scene){
         if(rnd()<.82)cottage(side,xx,y,z,3.54+1.6*rnd(),3.11+2.45*rnd())
         for(let j=0;j<4;j++){
           const x=xx+side*(2+rnd()),h=4+5*rnd(),v=z-3.1+rnd()*6.15
-          post(x,v,y-.35,y+h,.24,tar,.021,4)
+          post(x,v,y-.35,y+.84*h,.16,tar,.018,5)
           // Irregular whorls read against the sky even several streets back.
           const lean=.46*Math.sin(x+z)
           for(let k=0;k<32;k++){
             const f=k/32,a=k*2.4+z
-            const q=pt(x+lean*f,y+(.16+.78*f)*h,v)
-            const u=h*(.101+.084*Math.sin(a*33)**2)*(1.-f)
+            const q=pt(x+lean*f,y+(.16+.7*f)*h,v)
+            const u=h*(.107+.144*Math.sin(a*33)**2)*(1.-f)**.65
             const tip=pt(q.x+u*cos(a),q.y-.066*h,q.z+u*sin(a))
-            const crown=pt(q.x+.15*lean,Math.min(y+h,q.y+.186*h),q.z)
+            const crown=pt(q.x+.15*lean,Math.min(y+h,q.y+.098*h*(1.-.56*f)),q.z)
             b.tri(q,tip,crown,k%3===0?0x3f493d:0x273c36)
             b.tri(tip,crown,pt(tip.x+.62*u*sin(a),tip.y+.04*h,tip.z-.62*u*cos(a)),0x23342f)
           }
@@ -377,7 +379,7 @@ export function createPortAssets(scene:Scene){
   scene.add(port,haze)
   let disposed=false
   return {
-    colliders,lights,beacons,
+    colliders,lights,beacons,decks,
     cameraFloor:(x:number,z:number)=>Math.max(.95,floor(x,z)),
     dispose(){
       if(disposed)return

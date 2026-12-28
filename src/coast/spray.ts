@@ -1,6 +1,7 @@
+import {barrelJet,type Barrel} from './barrel.js'
 import {InstancedBufferGeometry,Mesh,MeshBasicNodeMaterial,PlaneGeometry,StorageBufferAttribute,
   type Node,type Scene,type UniformNode,type WebGPURenderer} from 'three/webgpu'
-import {Fn,If,atomicAdd,atomicStore,cameraPosition,cameraWorldMatrix,instanceIndex,positionGeometry,storage,texture,uint,uv,varying,wgsl,wgslFn} from 'three/tsl'
+import {Fn,If,vec4,mix,atomicAdd,atomicStore,cameraPosition,cameraWorldMatrix,instanceIndex,positionGeometry,storage,texture,uint,uv,varying,wgsl,wgslFn} from 'three/tsl'
 import {lip} from './front.js'
 import type {CoastField} from './field.js'
 import {frothTexture} from '../spectral/froth.js'
@@ -16,10 +17,13 @@ const travel=wgslFn(`fn saltArc(p:vec3f,id:u32,birth:vec4f,jet:vec4f,t:f32,eye:v
   if(dt>.53||jet.w==0.){return vec4f(0.);}
   let plume=(id%4u)==0u;
   let seed=saltSeed(id%4u+u32((birth.x+100.)*371.)+u32(birth.w*60.)*2371u);
-  let speed=jet.xyz*(.69+.54*seed.y)+vec3f(seed.x-.5,0.,seed.z-.5)*1.86;
+  var speed=jet.xyz*(.69+.54*seed.y)+vec3f(seed.x-.5,0.,seed.z-.5)*1.86;
+  // Let some impact mist settle into the broken water. The narrow
+  // droplets keep their full ballistic launch velocity.
+  if(plume && jet.w<0.){speed.y*=.37;}
   let centre=birth.xyz+speed*dt-vec3f(0.,4.905*dt*dt,0.);
   let fade=1.-smoothstep(.02,.44, birth.y-centre.y);
-  let weight=smoothstep(0.,.047,dt)*(1.-smoothstep(.28,.53,dt))*fade*jet.w
+  let weight=smoothstep(0.,.047,dt)*(1.-smoothstep(.28,.53,dt))*fade*abs(jet.w)
     *smoothstep(.32,2.25,length(centre-eye));
   var q=p.xy;
   if(!plume){
@@ -27,15 +31,15 @@ const travel=wgslFn(`fn saltArc(p:vec3f,id:u32,birth:vec4f,jet:vec4f,t:f32,eye:v
     let motion=vec2f(dot(cam[0].xyz,v),dot(cam[1].xyz,v));
     q+=motion*dot(q,motion)*.115;
   }
-  let drop=min(.006+.017*seed.w*seed.w,.003*length(centre-eye));
-  let scale=select(drop,.12+.22*seed.w+.36*dt,plume);
+  let drop=min(.004+.016*seed.w*seed.w,.0024*length(centre-eye));
+  let scale=select(drop,.083+.17*seed.w+.28*dt,plume);
   let vertex=centre+(cam[0].xyz*q.x+cam[1].xyz*q.y)*scale;
-  return vec4f(vertex,weight*select(1.,.059,plume));
+  return vec4f(vertex,weight*select(1.45,.038,plume));
 }`,[random])
 
 // A bounded ring of launches. Store the launch, not the current cell:
 // droplets keep their original momentum after the bore has passed.
-export function coastSpray(scene:Scene,{size,dx,half,state,air,tick}:CoastField,time:UniformNode<'float',number>,batch:number){
+export function coastSpray(scene:Scene,{size,dx,half,state,air,tick}:CoastField,time:UniformNode<'float',number>,batch:number,barrel?:Barrel){
   const count=batch*32
   const head=new StorageBufferAttribute(new Uint32Array(1),1)
   const starts=new StorageBufferAttribute(count,4),jets=new StorageBufferAttribute(count,4)
@@ -46,13 +50,13 @@ export function coastSpray(scene:Scene,{size,dx,half,state,air,tick}:CoastField,
     let v=c.yz/max(c.x,.01);
     let p=vec2f(f32(i%${size}u),f32(i/${size}u))*${dx}-${half.toFixed(1)};
     let split=coastLip(p,t).x;
-    let crown=smoothstep(.09,.42,c.w+c.x);
-    let f=smoothstep(.12,.94,foam.w)*smoothstep(.11,.33,c.x)*crown*
+    let crown=smoothstep(.025,.31,c.w+c.x);
+    let f=smoothstep(.09,.76,foam.w)*smoothstep(.079,.24,c.x)*crown*
       max(.22+.78*split,smoothstep(-.41,.04,c.w));
     let seed=saltSeed(i+u32(t*60.)*105943u);
-    if(seed.w>f*.41){return vec4f(0.);}
+    if(seed.w>f*.72){return vec4f(0.);}
     let slam=saturate(c.w+1.)*smoothstep(.35,1.24,c.x+c.w);
-    let lift=(.62+1.47*f+1.38*slam)*(.65+.65*seed.z);
+    let lift=(.77+1.49*f+1.09*slam)*(.65+.65*seed.z);
     let side=(seed.xy-.5)*1.48+v*(1.06+.61*seed.z);
     return vec4f(side.x,lift,side.y,f);
   }`,[random,lip])
@@ -68,11 +72,20 @@ export function coastSpray(scene:Scene,{size,dx,half,state,air,tick}:CoastField,
   const emit=Fn(()=>{
     const i=instanceIndex,c=field.element(i)
     const jet=(launch(i,c,bubbles.element(i),tick) as Node<'vec4'>).toVar()
+    const lip=barrel?.at(i)
+    if(lip)jet.assign(barrelJet(lip.vertex,lip.section,jet,i,tick))
     If(jet.w.greaterThan(.01),()=>{
       const j=atomicAdd(cursor,uint(1)).toVar()
       If(j.lessThan(uint(batch)),()=>{
         const slot=uint(tick.mul(60).round()).mod(uint(32)).mul(uint(batch)).add(j)
-        write.element(slot).assign(birth(i,c,tick))
+        const start=birth(i,c,tick) as Node<'vec4'>
+        write.element(slot).assign(lip?mix(start,vec4(lip.vertex.xyz,tick),lip.vertex.w):start)
+        // Keep the original intensity in the magnitude. A negative
+        // sign marks a low mist plume on every third impact cell.
+        if(lip){
+          const impact=lip.vertex.w.greaterThan(.1).and(jet.y.greaterThan(3)).and(i.mod(uint(3)).equal(0))
+          jet.w.assign(impact.select(jet.w.negate(),jet.w))
+        }
         velocity.element(slot).assign(jet)
       })
     })

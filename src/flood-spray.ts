@@ -8,6 +8,7 @@ import {
 } from 'three/tsl'
 import {bindLighting,type WaterLightingOptions} from './lighting.js'
 import { riverLayout, type RiverLayout, type RiverSource } from './river-layout.js'
+import { impactKernel } from './impact-spray.js'
 import { noiseVolume } from './noise-volume.js'
 
 const wallNormal=wgslFn(`fn floodWall(c:vec4f,w:vec4f,e:vec4f,s:vec4f,n:vec4f)->vec2f{
@@ -73,27 +74,35 @@ const parcel=wgslFn(`fn floodParcel(
   let v=j.xz;
   let side=vec2f(-v.y,v.x)/max(.2,length(v));
   let drift=v*(.86+.27*r.x)+side*(r.y-.5)*(.58+.65*j.y);
-  let lift=j.y*select(select(.58+.5*r.w,.48+.74*r.w,drop),.84,cloud);
+  let lift=j.y*select(.58+.5*r.w,.84,cloud);
   let drag=select(.49,1.42,cloud);
   let travel=(1.-exp(-drag*age))/drag;
   let offset=(vec2f(f32(i%u32(grid.x)),f32(i/u32(grid.x)))+r.xy-.5*grid.xy)*grid.z;
+  if(drop){
+    // These are the coarse fragments at the toe of a bore. Bias the
+    // distribution toward large drops to keep them visible in the cloud.
+    let seed=vec3f(r.w,r.y,.54+.46*r.z);
+    let point=impactDrop(vec3f(offset.x,h.x,offset.y),j.xyz,abs(j.w),age,
+      vec3f(.73,0.,.3),seed,1.5*q,cam);
+    return vec4f(point.xyz,1.38*point.w*(1.-smoothstep(h.z*.66,h.z,age)));
+  }
   let xz=offset+drift*travel;
   let g=select(9.81,6.45,cloud);
   let center=vec3f(xz.x,h.x+age*(lift-.5*g*age),xz.y);
   let speed=vec3f(drift.x*exp(-drag*age),lift-g*age,drift.y*exp(-drag*age));
   let d=vec2f(dot(cam[0].xyz,speed),dot(cam[1].xyz,speed));
   let axis=d/max(.001,length(d));
-  let radius=select(select(.043+.068*r.z,.005+.014*r.z*r.z,drop),
+  let radius=select(.043+.068*r.z,
     (.12+.24*r.z+.28*age)*select(1.,1.48,wall),cloud);
-  let scale=select(select(2.6,1.85,drop),.6,cloud);
+  let scale=select(2.6,.6,cloud);
   let xy=radius*(q+axis*(dot(q,axis)*scale*smoothstep(.5,4.,length(d))));
   let point=center+cam[0].xyz*xy.x+cam[1].xyz*xy.y;
   let life=min(h.z,2.*lift/g);
   let envelope=smoothstep(-.014,.038,age)*(1.-smoothstep(.55*life,life,age));
-  let alpha=select(select(.87,1.34,drop),.27,cloud);
+  let alpha=select(.87,.27,cloud);
   let near=smoothstep(.18,.83,distance(point,cam[3].xyz));
   return vec4f(point,alpha*envelope*near*abs(j.w));
-}`)
+}`,[impactKernel])
 
 const light=wgslFn(`fn floodLight(
   p:vec3f,eye:vec3f,q:vec2f,seed:f32,kind:f32,age:f32,key:f32,sun:vec3f,tint:vec3f,

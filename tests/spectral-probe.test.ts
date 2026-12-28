@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { bluewaterPreset } from '../src/presets'
+import { waveBands } from '../src/spectral/bands'
 import { createSpectralProbe } from '../src/spectral/probe'
 import { makeSpectrum, type Spectrum } from '../src/spectral/spectrum'
 
@@ -147,4 +149,15 @@ test('a mode cutoff through an energy tie selects the first travelling wave',()=
   const wave=makeSpectrum({size:4,length:2*Math.PI,minWavelength:99})
   wave.coefficients.set([.1,0,0,0,.25,0,0,0,-.25,0,0,0],0)
   assert.equal(createSpectralProbe([wave],{maxModes:1}).sample(0,0,0).height,.5)
+})
+
+test('the cutter probe follows the short-fetch storm and its crossing swell',()=>{
+  const storm=bluewaterPreset('storm')
+  const sea=waveBands(storm,true)
+  try{
+    const spectra=sea.bands.map(b=>b.spectrum)
+    const points=locations(spectra,64)
+    const result=measure(spectra,points,4096)
+    assert.ok(result.variance>.98&&result.heightRMS<.09)
+  }finally{sea.dispose()}
 })

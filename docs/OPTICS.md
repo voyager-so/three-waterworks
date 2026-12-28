@@ -26,26 +26,18 @@ Use an above-water perspective camera with a far plane of at least 850 m, world 
 
 Color filtering may draw from four neighboring texels, even though each depth read uses one. A single depth check can miss a hull or an exposed ledge in the same footprint. The transmission shader reconstructs the four neighbors along their own perspective rays. It checks their clearance beneath the local surface tangent and limits slope extrapolation to 11 cm. A sharp depth jump, an exposed corner, or a sample far beyond the estimated bed reduces confidence. The shader blends back to the original pixel color instead of moving the lookup through untested pixels. Thin submerged details near cliffs can therefore show less distortion.
 
-This uses five depth reads including the unshifted pixel and two color reads. They share the original two framebuffer copies. The CPU-only [transmission tests](../tests/transmission.test.ts) compare the geometric calculation to independent unprojection with camera roll and lens shift. They also check that the assembled r188 nodes request and release exactly one copy of each attachment.
-
-## Validation and limits
-
-Compare `?manual&scene=reef` with `&transmission=off` or `&reflections=off` appended. Keep the camera, viewport and simulation time fixed. Look at the hull outline, the submerged rock ledges and shallow sandbars from low and high angles. Compare the benchmark's full-frame timings on the same GPU. Planar reflections add a scene pass. Transmission adds framebuffer copies and shading work.
+## Limits
 
 Screen-space refraction cannot reveal hidden surfaces, offscreen geometry or transparent objects drawn later. Watch for stretching at vertical cliffs and depth discontinuities. Mean-plane reflections can miss objects below crests or produce dark patches at the distant horizon. Both passes are designed for views from above the surface. Dynamic caustics use a separate short-wave approximation and do not project into the rest of the scene.
-
-The [GPU probes](../tests/surface-gpu.ts) check height and slope agreement at 128 samples per preset and verify texture and render-target counts after surface disposal. They do not measure optical fidelity or hardware frame rate. Call `ocean.dispose()` before replacing an ocean.
 
 ## Coastal atmosphere and contact
 
 Enable `volumetricSky: true` to use the offshore cloud volume on the analytic sea. The style selects the weather and the analytic sun vector controls the disc, cloud lighting and glints. When the planar pass is active it captures the clouds, with the atmospheric haze model at the edge of its field of view. Without that pass the water evaluates a shorter cloud march along the reflected swell ray. The compact default path uses no cloud volume.
 
-The coastal launch follows the prescribed swell at the bow, stern, beam and center. A soft hull footprint darkens the contact region. In the reef, refracted sunlight is attenuated where it passes through the approximate waterline footprint on its way to the bed. This approximates a 4.7 m launch and assumes the velocity gives its heading. Full mesh shadowing and self-shadowing by local crests are still open.
-
 ### Filtered short waves
 
-Enable `createOcean(scene, { windRipples: true })` for the short wave shading used by the three coastal launch studies. Sixteen components span 1.037 to 0.108 m below the shortest geometric swell. A moving gust field changes their strength and bends the pattern. Each component advances with deep-water dispersion and a small correction for surface tension. These waves change the surface normal only. Geometry, buoyancy queries and the interaction grid keep their existing wave scales.
+With swell enabled, `createOcean` adds two FFT tiles at grid sizes ≥193 and mesh densities ≥3, including medium, high and ultra. Set `windRipples: false` to disable them or `ripples: true` to force them on. The analytic swell still supplies all background displacement, shoaling and probe heights. Below its shortest 1.1 m wave, two rotated tiles cover 10 cm–1.1 m and 5 mm–10 cm. They integrate the [Elfouhaily spectrum](OCEAN.md#short-waves) at a fixed 100 km fetch and add their independent slope variances. The tile grids are 256², or 512² at interaction size ≥385. Wind is fixed by style at 6, 8 or 15 m/s for reef, sunset or storm. A gust field, surface slope and foam modulate the strength, including the disturbance around a hull. Reflection, scattering and glints share the resolved slope. Transmission samples the broader FFT tile over a 4.5 cm patch. This limits the motion of the refracted hit without blurring the bed colour. Caustics use the same filtered ray to estimate the receiver footprint. Filtered variance widens the glints.
+
+For the analytic fallback set `windRipples: true, ripples: false`. Twenty components span 1.037 to 0.041 m below the shortest geometric swell. A moving gust field changes their strength and bends the pattern. Each component advances with deep-water dispersion and a small correction for surface tension. These waves change the surface normal only. Geometry, buoyancy queries and the interaction grid keep their existing wave scales.
 
 The shader projects each wavevector onto both screen-space footprint axes. A Gaussian attenuates unresolved modes. Their missing slope variance broadens the sunlight highlight. Scene and sky reflections, transmission and Fresnel use the same filtered slope. This avoids filtering a wave parallel to a long, thin footprint as heavily as one crossing it. The component mixture is deterministic and directional. It is an artistic model without a measured wind spectrum or a calibrated roughness distribution.
-
-This path shares existing rendering passes and requires no extra textures. Four packs of vector cosine and exponential operations replace several short noise bands. The library leaves it off by default. Run `node --import tsx --test tests/wind-ripples.test.ts` to check dispersion, footprint sensitivity, variance conservation and material assembly.

@@ -31,7 +31,7 @@ test('the sailboat rights itself after a crosswind gust',()=>{
 
 test('two circuits stay inside the wake patch, with stable free motion after helm handoff',()=>{
   const boat=createSailing()
-  const h=(x:number,z:number)=>sampleWaves(x,z,boat.time,'reef')*.87
+  const h=(x:number,z:number)=>sampleWaves(x,z,boat.time,'reef')*1.21
   let high=0,peak=0,contacts=0
   for(let i=0;i<60*76;i++){
     boat.tick(h,8*(1+.13*Math.sin(boat.time*.7)))
@@ -53,7 +53,7 @@ test('two circuits stay inside the wake patch, with stable free motion after hel
   assert.ok(Math.abs(boat.rotation.x)<.4&&Math.abs(boat.rotation.z)<1.2)
 })
 
-const swell=(x:number,z:number,t:number)=>sampleWaves(x,z,t,'reef')*.87
+const swell=(x:number,z:number,t:number)=>sampleWaves(x,z,t,'reef')*1.21
 const gust=(t:number)=>12*(1+.094*Math.sin(1.1*t)+.052*Math.sin(t*2.53+.7))
 
 test('displacement and pressure sampler match the visible phase with one solve per tick',()=>{
@@ -123,8 +123,13 @@ test('course, HUD and wake pressure use the same clock across uneven render inte
   const scene=new Scene(),trial=createSailTrial(scene,false)
   const controller=createSailing(swell)
   const ocean=trial.ocean!
-  let calls=0
-  const renderer=makeTestRenderer(()=>{calls++})
+  let calls=0,ripples=0
+  const renderer=makeTestRenderer(passes=>{
+    if(Array.isArray(passes)&&passes[0].name==='Ripple evolution'){
+      // Count the two evolutions in the shared compute pass.
+      ripples+=passes.filter(p=>p.name==='Ripple evolution').length
+    }else calls++
+  })
   const original=ocean.simulation.setPressureHull.bind(ocean.simulation)
   ocean.simulation.setPressureHull=(pose,options)=>{
     const h=options?.elevation
@@ -142,6 +147,7 @@ test('course, HUD and wake pressure use the same clock across uneven render inte
       assert.ok(trial.readings!().includes((controller.stats.displacement*1.025).toFixed(2)+' t'))
     }
     assert.equal(calls,180)
+    assert.equal(ripples,2*180)
   }finally{trial.dispose()}
   assert.equal(scene.children.length,0)
 })

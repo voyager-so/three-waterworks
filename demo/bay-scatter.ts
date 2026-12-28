@@ -1,4 +1,4 @@
-import {BufferAttribute,Color,DataTexture,DoubleSide,LinearFilter,LinearMipmapLinearFilter,IcosahedronGeometry,Mesh,MeshBasicMaterial,Vector3 as V} from 'three/webgpu'
+import {BufferAttribute,Color,DataTexture,DoubleSide,LinearFilter,LinearMipmapLinearFilter,Mesh,MeshBasicMaterial,Vector3 as V} from 'three/webgpu'
 import {Batch} from './assets-geometry'
 
 const {sin,cos,min,max,abs}=Math
@@ -67,8 +67,8 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
   let seed=10919
   const random=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
   const batch=new Batch(60000)
-  headland(batch,sun,-365,-173,303,19,.7)
-  headland(batch,sun,-231,-96,166,10,2.4)
+  headland(batch,sun,-365,-173,303,13,.7)
+  headland(batch,sun,-231,-96,166,8,2.4)
 
   // Feather contact and a short shadow into the baked sun visibility.
   function shade(x:number,z:number,r:number){
@@ -148,54 +148,13 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
   const foliage=new MeshBasicMaterial({map,side:DoubleSide,vertexColors:true,alphaTest:.33})
   const scrub=new Mesh(leaves,foliage)
 
-  // Keep the original beach scatter independent of shrub density.
   seed=3003255221
-  const ico=new IcosahedronGeometry(1,1),unit=ico.attributes.position
-  const small=new IcosahedronGeometry(1),chip=small.attributes.position
-  const normal=new V(),edge=new V(),face=[new V(),new V(),new V()]
-  const rocks:{x:number,z:number,radius:number}[]=[]
-  function lump(x:number,y:number,z:number,r:number,shell=false){
-    if(r>.22)rocks.push({x,z,radius:r})
-    const angle=random()*3.14
-    const s=sin(angle),c=cos(angle)
-    const tone=random(),width=.48+random()*.45
-    const height=shell?.29:.34+random()*.41
-    const pos=r<.13?chip:unit
-    const color=shell?new Color(0xffe0bb):new Color(0x584d45).lerp(new Color(0xc5ab8a),tone)
-    for(let i=0;i<pos.count;i+=3){
-      for(let j=0;j<3;j++){
-        const u=pos.getX(i+j),v=pos.getY(i+j),w=pos.getZ(i+j)
-        const erode=1+.17*sin(7*u+5*w+12*tone)*cos(6*v+5*w)
-        const a=u*width*erode,b=w*erode
-        const h=min(.72,v+.21*u)*height*erode
-        face[j].set(x+r*(a*c-b*s),y+r*h,z+r*(b*c+a*s))
-      }
-      const [a,b,d]=face
-      normal.subVectors(b,a).cross(edge.subVectors(d,a)).normalize()
-      const direct=max(0,sun.dot(normal))
-      for(const p of face){
-        const ao=max(.09,.48+.84*(p.y-y)/r)
-        batch.vertex(p,tint.copy(color).multiplyScalar(ao*(.49+direct)))
-      }
-    }
-    shade(x,z,max(.065,r))
-  }
-  for(const [cx,cz,r] of [[-8,10,.31],[-10,11,.47],[7,10,.19],[9,9,.36],[2,13,.051],[-6,9,.105]]){
-    for(let i=0;i<46;i++){
-      const x=cx+(random()-.5)*4,z=cz+(random()-.5)*2.7
-      const y=bed(x,z)
-      if(y<.75&&abs(y-bed(x+.22,z))<.14&&abs(y-bed(x-.22,z))<.14)
-        lump(x,y-.008,z,.017+r*random()**4)
-    }
-  }
-
-  // Follow the last high tide with discontinuous runs of shell and wrack.
-  for(let i=0;i<1700;i++){
+  // Follow the last high tide with discontinuous runs of wrack.
+  for(let i=0;i<140;i++){
     const x=random()*20-10,z=12.6-.009*x*x-.72*sin(.38*x)+(random()-.5)*random()*4
     const y=bed(x,z)
     if(abs(x)>8.2||y>.94||y<.18||random()>.56+.29*sin(2*x)+.21*cos(4*z))continue
-    if(random()<.93)lump(x,y,z,.013+.046*random()**3,random()<.37)
-    else for(let j=0;j<5;j++){
+    for(let j=0;j<5;j++){
       const a=j*2.4+random(),l=.08+.15*random(),dx=cos(a)*l,dz=sin(a)*l
       root.set(x,y+.002,z)
       side.copy(root)
@@ -213,12 +172,11 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
       shade(x,z,l*.7)
     }
   }
-  ico.dispose();small.dispose()
   const material=new MeshBasicMaterial({vertexColors:true,side:DoubleSide})
   const geometry=batch.geometry(false)
   const mesh=new Mesh(geometry,material)
   mesh.add(scrub)
-  return {mesh,rocks,dispose(){
+  return {mesh,dispose(){
     mesh.removeFromParent();geometry.dispose();material.dispose()
     leaves.dispose();foliage.dispose();map.dispose()
   }}

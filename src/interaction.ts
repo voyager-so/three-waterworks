@@ -216,9 +216,9 @@ class InteractionField {
   constructor({size=256,style='reef',swellScale=1,hullCapacity=1,foamHistory=false,moving=false,downwash=false,pressureHull,shoaling}:InteractionFieldOptions) {
     if(shoaling&&moving)throw RangeError("Shoaling requires a stationary interaction field")
     this.slots=new WakeSlots(hullCapacity)
-    if (!Number.isFinite(swellScale)||swellScale<0||swellScale>2) throw new RangeError('Expected swell scale in [0,2]')
+    if (!Number.isFinite(swellScale)||swellScale<0||swellScale>2) throw new RangeError(`swellScale=${swellScale} must be in [0,2]`)
     if (!Number.isInteger(size) || size < 32 || size > 1024) {
-      throw new RangeError('Interaction field size must be an integer between 32 and 1024')
+      throw new RangeError(`Interaction field size=${size} must be an integer in [32,1024]`)
     }
     this.size = size
     const dx = WIDTH / (size - 1)
@@ -300,13 +300,16 @@ class InteractionField {
   setRocks(rocks:readonly Rock[],{waterline}:{waterline?:Float32Array}={}):void{
     this.ensureLive()
     if(this.window)throw Error('Moving wake windows do not support rocks or waterlines')
-    for (const {x,z,radius} of rocks) {
-      if (![x,z,radius].every(Number.isFinite) || radius <= 0) throw new RangeError('Invalid rock')
+    for (const [i,{x,z,radius}] of rocks.entries()) {
+      if (![x,z,radius].every(Number.isFinite) || radius <= 0)
+        throw new RangeError(`rocks[${i}] has x=${x}, z=${z}, radius=${radius}. Expected finite coordinates and finite radius > 0`)
     }
     const data = this.distance.array
     if(waterline){
-      if(waterline.length!==data.length||!waterline.every(Number.isFinite))
-        throw RangeError('Expected one finite waterline distance per cell')
+      if(waterline.length!==data.length)
+        throw RangeError(`waterline.length=${waterline.length} must equal ${data.length} with one finite distance per cell`)
+      const invalid=waterline.findIndex(value=>!Number.isFinite(value))
+      if(invalid>=0)throw RangeError(`waterline[${invalid}]=${waterline[invalid]} must be a finite distance`)
       data.set(waterline)
     }else data.fill(SHORE_BAND)
     const dx = WIDTH / (this.size - 1)

@@ -10,21 +10,31 @@ import {
 // Three related, increasingly sparse clusters around each entrained parcel.
 // Their centres and stretch axes are fixed to particle IDs in world space.
 // There is no screen-space or time-driven noise input.
-const place=wgslFn(`fn microPlace(
+const place=(beads:boolean)=>wgslFn(`fn microPlace(
   centre:vec4f,air:f32,id:u32,q:vec2f,view:mat4x4f,spacing:f32,clip:vec4f
 )->vec4f{
   let layer=f32(id%3u);
-  if(air<=.025+.075*layer){return vec4f(0.,0.,1.,0.);}
+  if(air<=${beads?'.16+.14*layer':'.025+.075*layer'}){return vec4f(0.,0.,1.,0.);}
   var h=vec4u(id/3u)*vec4u(747796405u,2246822519u,1274126177u,3266489917u)+2891336453u;
   h=(h^(h>>vec4u(16u)))*2246822519u;
   let r=vec4f(h^(h>>vec4u(13u)))*(1./4294967296.);
   let axis=normalize(vec3f(2.*r.x-1.,2.*r.y-.52,2.*r.z-1.)+vec3f(.001));
+  ${beads?`// Resolve detached parcels as a primary bead and two smaller
+  // satellites. A cloud-sized splat would blur the whole silhouette.
+  if(centre.w<.54){
+    let p=view*vec4f(centre.xyz+axis*layer*.61*spacing,1.);
+    if(-p.z<=clip.x || -p.z>=clip.y){return vec4f(0.,0.,1.,0.);}
+    let radius=spacing*(.057+.121*r.z)/(1.+layer);
+    let dir=(view*vec4f(axis,0.)).xy;
+    let extent=(q+.49*dir*dot(dir,q))*radius;
+    return vec4f(p.xy+extent,p.z,-air*(1.-smoothstep(.38,.54,centre.w)));
+  }`:''}
   let loft=1.-smoothstep(.47,.98,centre.w);
   let lift=(.16+layer*(.27+.55*r.w+.22*loft))*spacing;
   let pos=view*vec4f(centre.xyz+axis*lift,1.);
   if(-pos.z<=clip.x || -pos.z>=clip.y){return vec4f(0.,0.,1.,0.);}
   let direction=(view*vec4f(axis,0.)).xy;
-  let radius=spacing*(.51+.65*r.z)*select(.82,select(.43,.21,layer>1.5),layer>.5)*
+  let radius=spacing*${beads?'.52*':''}(.51+.65*r.z)*select(.82,select(.43,.21,layer>1.5),layer>.5)*
     mix(.42,1.,smoothstep(.42,.77,centre.w));
   let delta=(q+direction*dot(direction,q)*(.76+.51*layer))*radius;
   let amount=smoothstep(.025+.075*layer,.87,air)*(.56+.82*r.y);
@@ -56,6 +66,12 @@ const grains=wgslFn(`fn microGrains(
   let inside=select(0.,max(0.,depth-z)/spacing,z>0.);
   if(inside>3.5){discard;}
   let column=exp(-.98*inside);
+  if(info.w<0.){
+    let rim=smoothstep(.27,1.,dist);
+    let spec=exp(-26.*dot(q+vec2f(.27,.43),q+vec2f(.27,.43)));
+    let shine=(-info.w)*column*(.23+rim+4.*spec);
+    return vec4f(shine,shine,0.,1.);
+  }
   // Each parcel has a distinct irregular plume. Rotate and warp the
   // finer breakup layer to avoid grids of identical thin-film rings.
   let offset=fract(vec2f(.7353,.3197)*seed)*48.;
@@ -77,7 +93,7 @@ const grains=wgslFn(`fn microGrains(
 }`,[grainNoise])
 
 export function createMicrobubbles(positions:StorageBufferAttribute,air:StorageBufferAttribute,
-    spacing:number,front:Texture,solid:ReturnType<typeof texture>,clip:Node<'vec4'>){
+    spacing:number,front:Texture,solid:ReturnType<typeof texture>,clip:Node<'vec4'>,beads=false){
   const plane=new PlaneGeometry(2,2)
   const geometry=new InstancedBufferGeometry()
   geometry.setIndex(plane.index)
@@ -91,7 +107,7 @@ export function createMicrobubbles(positions:StorageBufferAttribute,air:StorageB
   const q=positionGeometry.xy
   const centre=storage(positions,'vec4').toReadOnly().element(i)
   const fraction=storage(air,'float').toReadOnly().element(i)
-  const src=place({centre,air:fraction,id:instanceIndex,q,view:cameraViewMatrix,spacing,clip}) as Node<'vec4'>
+  const src=place(beads)({centre,air:fraction,id:instanceIndex,q,view:cameraViewMatrix,spacing,clip}) as Node<'vec4'>
   material.vertexNode=cameraProjectionMatrix.mul(vec4(src.xyz,1))
   const seed=varying(instanceIndex.mod(uint(997)).toFloat())
   const info=varying(vec4(q,src.zw))

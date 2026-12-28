@@ -42,6 +42,29 @@ const tau = 2 * Math.PI
  * enters the dispersion and its derivative. The short-wave tail remains an
  * extrapolation of JONSWAP, not a separate wind-ripple source model. */
 export function makeSpectrum(options: SpectrumOptions): Spectrum {
+  return seedSpectrum(options,false)
+}
+
+// Elfouhaily et al. (1997), omnidirectional curvature spectrum. B(k)
+// is mean square slope per d ln k. Use U10 with a linear drag law.
+function curvature(wind:number,fetch:number){
+  const age=.84/Math.tanh((gravity*fetch/(wind*wind*22000))**.4)**.75
+  const cp=wind/age,kp=gravity/(cp*cp)
+  const gamma=1.7+6*Math.log10(Math.max(1,age))
+  const sigma=.08*(1+4/age**3)
+  const ratio=wind*Math.sqrt(.001*(.8+.065*wind))/.23
+  const alpha=.005*Math.max(0,1+(ratio<1?1:3)*Math.log(ratio))
+  return (k:number)=>{
+    const c=Math.sqrt(gravity*(1+(k/370)**2)/k)
+    const r=Math.sqrt(k/kp)-1
+    const peak=Math.exp(-1.25*(kp/k)**2)*gamma**Math.exp(-.5*(r/sigma)**2)
+    const gravityTail=.003*Math.sqrt(age)*cp*Math.exp(-age*r/Math.sqrt(10))
+    const shortTail=alpha*.23*Math.exp(-.25*(k/370-1)**2)
+    return peak*(gravityTail+shortTail)/c
+  }
+}
+
+export function seedSpectrum(options:SpectrumOptions,unified:boolean):Spectrum {
   const {
     size: n, length, windSpeed = 10, direction = .7, fetch = 100000, depth = 100,
     seed = 1, minWavelength = 0, maxWavelength = Infinity, choppiness = 1.1,
@@ -59,6 +82,12 @@ export function makeSpectrum(options: SpectrumOptions): Spectrum {
   const alpha = .076 * (windSpeed * windSpeed / (g * fetch)) ** .22
   const peak = 22 * Math.cbrt(g * g / (windSpeed * fetch))
   const dx = Math.cos(direction), dz = Math.sin(direction)
+  const friction = windSpeed * Math.sqrt(.001 * (.8 + .065 * windSpeed))
+  const tail = unified ? curvature(windSpeed,fetch) : null
+  // In a short fetch the gravity peak can approach the 16 m crossover.
+  // Retain the peak and its shoulders until the shorter gravity waves,
+  // then hand off to the same capillary tail. U10 / cp is inverse age.
+  const young = unified ? Math.min(1, Math.max(0, (windSpeed * peak / g - 2.25) / .6)) : 0
   const dk = tau / length
   let variance = 0
   // Fixed sequence per grid point, including discarded bands. Splitting one
@@ -93,19 +122,52 @@ export function makeSpectrum(options: SpectrumOptions): Spectrum {
       dispersion[i + 2] = omega
       dispersion[i + 3] = choppiness / (k * th)
 
-      // Integral of 2 cos²(theta)/pi over the forward hemisphere is one.
+      // Elfouhaily et al. (1997) second harmonic. Keep the forward
+      // hemisphere for travelling modes and normalize over pi radians.
+      // Short gravity waves spread across wind, tightening again at
+      // the minimum phase speed of the gravity-capillary branch.
       const cosine = (ix * dx + iz * dz) / radius
       if (cosine <= 0) continue
-      const spread = 2 / Math.PI * cosine * cosine
+      const speed = omega / k
+      const delta = Math.tanh(.173 + 4 * (speed * peak / g) ** 2.5
+        + .13 * (friction / .23) * (.23 / speed) ** 2.5)
+      // Above the peak, young seas carry two oblique systems. The
+      // fourth harmonic shifts energy to either side of the wind while
+      // preserving the angular integral (both harmonics have zero mean).
+      const second = 2 * cosine * cosine - 1
+      const oblique = Math.min(1, Math.max(0, (omega / peak - 1) * 2))
+      const split = young * .63 * oblique * Math.min(1, Math.max(0, (wavelength-1)/2))
+      const spread = (1 + (1-split) * delta * second - split * .84 * (2*second*second-1)) / Math.PI
       const sigma = omega < peak ? .07 : .09
       const r = Math.exp(-.5 * ((omega - peak) / (sigma * peak)) ** 2)
       const density = alpha * g * g * omega ** -5 * Math.exp(-1.25 * (peak / omega) ** 4) * 3.3 ** r
       const tma = th * th / (1 + (kd < 20 ? 2 * kd / Math.sinh(2 * kd) : 0))
       // dω dθ = (dω/dk) dkx dkz / k. Each travelling mode contributes
       // 2|h0|² to variance after adding the Hermitian mirror.
-      const energy = density * tma * spread * group * dk * dk / k
+      // Preserve fetch-limited swell. Blend in power before the first
+      // handoff. A Cartesian cell covers dk²/k² in (ln k, angle).
+      let energy = density * tma * spread * group * dk * dk / k
+      if (tail && (wavelength < 16 || windSpeed < 7)) {
+        const transition = Math.max(0, Math.min(1, (16-wavelength)/6))
+        const short = Math.max(0, Math.min(1, (6-wavelength)/5))
+        const blend = Math.min(1, Math.max((7-windSpeed)/3, transition + young*(short-transition)))
+        const response = Math.exp(-((k * length / n) ** 2) / 6)
+        // Bilinear reconstruction attenuates power by sinc^4.
+        // Leave the high ripple tail to the mip second moments.
+        const correction = 1 / Math.max(length >= 8 ? .65 : .86, response)
+        const breeze = Math.min(1, Math.max(0, (windSpeed - 4) / 6))
+        // Allow for cofactor steepening in the middle patch and
+        // the lower integrated Cox–Munk limit in light winds.
+        const scale = length === 64 ? .9 : .89 + .11 * breeze
+        const unifiedEnergy = scale * tail(k) * correction * tma * spread * dk * dk / k ** 4
+        energy += blend * (unifiedEnergy - energy)
+      }
       variance += energy
-      const amplitude = Math.sqrt(-.5 * energy * Math.log1p(-a))
+      // Keep random phases, but stratify power in the short-wave
+      // grids. A sparse inner annulus otherwise gets dominated by
+      // just a few exponential draws, repeating every tile.
+      const draw = tail && wavelength < 16 ? 1 : -Math.log1p(-a)
+      const amplitude = Math.sqrt(.5 * energy * draw)
       coefficients[i] = amplitude * Math.cos(tau * b)
       coefficients[i + 1] = amplitude * Math.sin(tau * b)
       const mirror = 4 * (((n - z) % n) * n + (n - x) % n)

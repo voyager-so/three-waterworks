@@ -1,10 +1,11 @@
+import {barrelRoll,type Barrel} from './barrel.js'
 import {foamLightWGSL} from '../spectral/froth.js'
 import {
   BufferAttribute,IcosahedronGeometry,InstancedBufferGeometry,Mesh,
   MeshBasicNodeMaterial,StorageBufferAttribute,type Node,type Scene,type WebGPURenderer,
 } from 'three/webgpu'
 import {
-  Fn,If,atomicAdd,atomicStore,cameraPosition,instanceIndex,positionGeometry,positionWorld,
+  Fn,If,mix,atomicAdd,atomicStore,cameraPosition,instanceIndex,positionGeometry,positionWorld,
   storage,texture3D,uint,varying,vec2,vec3,vec4,wgsl,wgslFn,
 } from 'three/tsl'
 import {noiseVolume} from '../noise-volume.js'
@@ -66,7 +67,7 @@ const lather=wgslFn(`fn boreLight(p:vec3f,q:vec3f,age:f32,eye:vec3f,offset:vec3f
 }`,[wgsl(foamLightWGSL)])
 
 export function coastRoller(scene:Scene,{state,air,size,dx,half,tick}:CoastField,
-    sun:Node<'vec3'>,key:Node<'vec3'>,foam:Node<'float'>){
+    sun:Node<'vec3'>,key:Node<'vec3'>,foam:Node<'float'>,barrel?:Barrel){
   // Each fixed tick owns one row. A slot stays with its launch until its
   // opacity reaches zero, even if the next front crosses the same cell.
   const rows=20,batch=64,capacity=rows*batch
@@ -105,19 +106,21 @@ export function coastRoller(scene:Scene,{state,air,size,dx,half,tick}:CoastField
   const emit=Fn(()=>{
     const i=instanceIndex,row=uint(size),a=foamField.element(i)
     // Stagger neighbours so a translating front feeds the roller gradually.
+    const lip=barrel?.at(i)
     const phase=i.mul(uint(747796405)).add(i.div(row).mul(uint(83))).mod(uint(6))
-    If(frame.mod(uint(6)).equal(phase).and(a.w.greaterThan(.22)).and(i.greaterThan(row)).and(i.lessThan(uint(size*size-size-1)))
+    If(frame.mod(uint(6)).equal(phase).and((lip?a.w.max(lip.vertex.w):a.w).greaterThan(.22)).and(i.greaterThan(row)).and(i.lessThan(uint(size*size-size-1)))
       .and(i.mod(row).greaterThan(uint(0))).and(i.mod(row).lessThan(uint(size-1))),()=>{
       const f=(detect(i,water.element(i.sub(uint(1))),water.element(i.add(uint(1))),
         water.element(i.sub(row)),water.element(i.add(row))) as Node<'vec4'>).toVar()
       const lobe=(place(f.xy,tick,water.element(i),a,f.zw) as Node<'vec4'>).toVar()
+      if(lip)lobe.assign(barrelRoll(lip.vertex,lip.section,lobe))
       If(lobe.w.greaterThan(.056),()=>{
         const j=atomicAdd(cursor,uint(1)).toVar()
         If(j.lessThan(uint(batch)),()=>{
           const slot=start.add(j),cell=water.element(i)
           const speed=cell.yz.length().div(cell.x.max(.01)).add(.94).min(4.6)
           centres.element(slot).assign(lobe)
-          axes.element(slot).assign(vec4(f.zw.normalize(),speed,tick))
+          axes.element(slot).assign(vec4(lip?mix(f.zw,lip.section.xy,lip.vertex.w).normalize():f.zw.normalize(),speed,tick))
         })
       })
     })

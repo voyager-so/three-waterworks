@@ -1,8 +1,10 @@
 # Waves on a beach
 
-Start the [demo](LAB.md#run-the-lab) and open `?scene=coast` for Breakwater Bay. Try `camera=aerial` to see waves bend around the outcrop, `camera=follow` for a view from the sand and `camera=low` to watch the wave arrive at eye level. Add `&medium` to disable local reflections, screen-space refraction and rollers, or `&spectrum` for a three-band spectral sea. On the Vite development server, `&coarse` selects the lower-resolution grid.
+Start the [demo](README.md#run-the-demos) and open `?scene=coast` for Breakwater Bay. Try `camera=aerial` to see waves bend around the outcrop, `camera=follow` for a view from the sand and `camera=low` to watch the wave arrive at eye level. Add `&medium` to disable local reflections, screen-space refraction and rollers, or `&spectrum` for a three-band spectral sea. On the Vite development server, `&coarse` selects the lower-resolution grid.
 
 ## Add a coast
+
+[Copy a complete height-function beach](FIRST-SCENES.md#your-own-beach-with-tides-and-hollow-waves) with a tide and hollow waves.
 
 Use metres, +Y up and still water at world Y = 0. The coast adds its own water, rollers and spray to the scene. Leave these meshes at identity. Keep the terrain in the scene for visibility through the shallows.
 
@@ -30,11 +32,40 @@ function frame(secondsSinceLastFrame: number) {
 Pass a static Object3D subtree or a function `(x, z) => heightInMetres`. For example, `(x, z) => .15 * (z - 8) + .12 * Math.sin(x)` defines a sandy slope. Use the same heights for the visible ground. Mesh input uses [meshBed](../src/mesh-bed.ts) to sample the highest visible triangle, including world transforms and instances. Holes default to open sea. Bake deformation first. The solver represents one water column per point, so exclude bridges, overhangs and boats. Recreate it if the terrain changes.
 
 * The active square is centred at the world origin. Set `span` to a whole number from 64 to 192 metres. The default is 64, from −32 through +32 in X and Z. Keep important contacts at least 6 m inside the edges. Doubling the width quadruples the cell count. Leave an incoming strip deeper than 3.2 m. The outer mesh continues the incident waves to about 700 m. Shorelines crossing the grid boundary have no run-up simulation beyond it.
-* Direction points **along travel**, in radians from +X toward +Z. Default +Z. `swellScale` scales incident amplitude from 0 to 1.5, default 1. Both are construction options. The offshore mesh is part of this coast. Do not overlay a second ocean.
+* Direction points **along travel**, in radians from +X toward +Z. Default +Z. `swellScale` scales incident amplitude from 0 to 1.5, default 1. Both are construction options. Set `windSpeed` in m/s to drive the local ripples independently of swell. It defaults to 7.5 with analytic forcing or borrowed bands. With a sea state it inherits the spectrum wind (10 if omitted). Zero flattens the ripple maps. The offshore mesh is part of this coast. Do not overlay a second ocean.
 * At the default span, `high` (default, also `full`) samples 321 × 321 points at 20 cm. A viewport copy of the opaque scene supplies refracted bed colour and local reflections. Keep rocks and sand opaque. A ray march against the baked bed falls back to the environment off screen. `medium` keeps 20 cm cells, blends the visible bed directly and skips the viewport copy and roller geometry. `low` uses 193 × 193 at 33⅓ cm. Launch limits are 512, 224 and 128 groups per tick respectively. Resolve thin obstacles with at least two cells.
+* High uses two rotated short-wave tiles (256² each) with gravity and capillary dispersion, filtered slopes and roughness from unresolved slope variance. `ultra` keeps the high grid but uses 512² tiles and higher resolution light maps. Medium uses one 128² ripple tile. Low uses scrolling normals without FFT detail or local wind control. The maps update in the coast mesh's `onBeforeRender` callback. Preserve it if adding your own hook.
 * Call `step` before the draw with the same initialized WebGPU renderer. Time accumulates in 1/60 s ticks, with two fluid substeps each. Each call accepts at most 50 ms of elapsed time. The grid starts at rest. Allow several seconds for the first wave to travel inland or advance before showing the scene.
 * `coast.splash(x, z, strength)` adds a radial momentum impulse on the next tick. Last tap wins, strength clamps to 0–2. Set visual controls with `coast.update(renderer, coast.time, { spray, foam })`. See [lighting](LIGHTING.md) for live sun, environment, roughness, absorption, scattering, deep color and foam controls.
 * Call `coast.dispose()` and `sky.dispose()` on teardown. The terrain and lighting resources remain yours.
+
+## Plunging breakers
+
+Try `?scene=coast&camera=low` in the demo. Breakwater Bay enables barrels
+on high and ultra. Add `&ultra` for the larger ripple tiles or `&barrel=0`
+to compare the unfolded surface. In the library the effect defaults to
+off. Set `barrel: true` in `createCoast` on `high`, `full` or `ultra`.
+The other quality levels keep the standard surface.
+
+A fast, steep wave running up a moderately sloping bed can throw a lip.
+The renderer follows the moving drop in water level, bends the existing
+surface over the trough and feeds spray and rollers from that fold. For a
+starting point, try a 15% slope and the default swell. Small waves, flat
+shelves and abrupt banks favour a leaning crest. Refinement fades near
+dry land, cliffs, grid borders and fronts with conflicting directions.
+A crossing sea can still break where one direction dominates.
+
+The lip peels along the crest. After impact, the surface spreads the peak
+into the trough and carries a lower, foamy front towards the beach. The
+bubbles left behind disperse more slowly. Local wind ripples and the
+shore foam textures also shade the fold. Use `foam` and `spray` in
+`coast.update` to adjust the bubbles and droplets.
+
+The effect adds GPU work even between sets. Active tiles use 4 cm spacing
+before deformation, with the same material and mesh as their 20 cm
+neighbours. The fluid grid, probes and collisions stay single-valued.
+The cavity and lip are visual approximations. The lip cannot detach,
+and a narrow obstacle between solver samples can intersect it.
 
 ## Hook up the beach material
 
@@ -44,13 +75,14 @@ The simulation remembers the wet footprint. Use the TSL nodes on a terrain mater
 import { float, mix, positionWorld, vec3 } from 'three/tsl'
 
 const wet = coast.wetnessAt(positionWorld.xz)
-const air = coast.residueAt(positionWorld.xz)
+const exposed = coast.depthAt(positionWorld.xz).smoothstep(.002, .025).oneMinus()
+const air = coast.residueAt(positionWorld.xz).mul(exposed)
 const sand = mix(vec3(.82, .58, .34), vec3(.25, .14, .08), wet)
 beachMaterial.colorNode = mix(sand, vec3(.84, .89, .92), air.mul(wet).saturate())
-beachMaterial.roughnessNode = mix(float(.95), float(.14), wet)
+beachMaterial.roughnessNode = mix(float(.95), float(.14), wet.mul(exposed))
 ```
 
-Wetness goes from 0 to 1 and dries over 13 seconds after full inundation. Residue fades faster. Both use horizontal projection. On cliffs, restrict them to faces near the contact height. [The bay](../demo/bay.ts) uses a noise mask and an explicit sky highlight.
+Wetness goes from 0 to 1 and dries over 13 seconds after full inundation. Residue fades faster. `depthAt` bilinearly interpolates water thickness in metres. Fade exposed highlights below the surface to avoid reflecting the sky twice. These nodes use horizontal projection. On cliffs, restrict them to faces near the contact height. [The bay](../demo/bay.ts) uses a noise mask and an explicit sky highlight.
 
 ## Boat and swimmer probes
 
@@ -84,8 +116,28 @@ One mesh blends the solver into the spectral displacement and slopes across the 
 
 Offshore probes report stage at the original grid coordinates before horizontal spectral displacement. For precise deep-water queries use `createSpectralProbe` with `coast.waves.bands.map(b => b.spectrum)` when bands are present. The incident velocity uses the mean travel direction and a 3.2 m reference depth. Large open-ocean swells can exceed the solver caps.
 
-## Why a wet/dry solver
+## Natural colour
 
-A refracted phase bake is attractive for scrubbable scenes and direct CPU queries. It cannot retain returning momentum across a previously dry cell. By default the same ten incident components drive the outer vertices and a relaxation layer over the bed. Long components use a narrower directional spread and longer wavelengths than the analytic reef. A finite-volume shallow-water solve with hydrostatic reconstruction carries the flow through shallows and around obstacles. Depth-dependent wave speed bends and steepens fronts. Convergence, local Froude number and impact against rising bed seed bubbles and ballistic launches. Upwind transport stretches foam coordinates. The [river](../src/river-solver.ts) wet-edge reconstruction, query layout, drying history and spectral froth texture are shared.
+Compare `?scene=coast&camera=low` with `?scene=coast&camera=low&look=natural`. The second link uses a cooler, less saturated sea, a softer key light and more neutral sand. To reproduce the water and sky lighting, use these linear RGB values for the `lighting` object in [Add a coast](#add-a-coast).
 
-This is a forced visual model. Depth is truncated offshore, and extreme depths and speeds are limited for stability. Deep pockets are forced even behind islands. There is numerical diffusion, no frequency dispersion inside the shallow band, no closed mass budget and no hollow barrel. Spray does not feed momentum back. On high, advancing fronts drive overlapping displaced foam lobes that fade between 17 and 32 metres from the camera. Sunward noise samples approximate self-shadowing on those lobes. On steep wave faces, three samples toward the sun estimate how far light travels through water before the cosmetic lean is applied. Shallow caustics are procedural. Screen-space reflections can miss occluded surfaces or pick up foreground colour.
+```ts
+import { Color, Vector3 } from 'three/webgpu'
+
+const lighting = {
+  sun: { direction: new Vector3(-.82, .65, -.38), intensity: .83 },
+  deepColor: new Color(.021, .062, .088),
+  scattering: new Color(.102, .243, .24),
+  absorption: new Color(.84, .5, .38),
+  roughness: .013,
+}
+```
+
+The sand belongs to the terrain material. The demo uses linear RGB `(.56, .472, .375)` dry and `(.215, .175, .139)` wet with ACES filmic tone mapping.
+
+## Limits
+
+This is a forced visual model. Depth is truncated offshore, and extreme depths and speeds are limited for stability. Deep pockets are forced even behind islands. There is numerical diffusion, no frequency dispersion inside the shallow band, no closed mass budget and no overturned fluid columns. The optional barrel deforms only the rendered surface. Spray does not feed momentum back. On high, advancing fronts drive overlapping displaced foam lobes that fade between 17 and 32 metres from the camera. Sunward noise samples approximate self-shadowing on those lobes. On steep wave faces, three samples toward the sun estimate how far light travels through water before the cosmetic lean is applied.
+
+On high and ultra the shoreline uses a cubic reconstruction of the sampled bed near the wet edge. Two overlapping flow maps carry bubble clusters of several sizes. As the foam decays, holes merge and break up the sheet. Steep faces switch to a separate projection to reduce stretching.
+
+In the shallows the refracted view ray locates the sand. Each ripple tile refracts bundles of sun rays onto receivers 12, 27, 51 and 88 cm below the surface. The solver slope shifts the lookup at the bed. The shader blends these independent light maps by depth, so folds within a tile can overlap but interactions between tiles are approximate. Focus fades out at 7.5 cm of water. Deeper receivers favour the longer ripple tile. Filtering the incident slopes and the receiver footprint reduces shimmer. Foam and terrain shadow reduce the contrast. A short terrain trace estimates sun visibility. The foam shadow uses a filtered estimate of coverage near the light entry point. These are approximations and can miss narrow obstacles and distant shadows. Screen-space reflections can miss occluded surfaces or pick up foreground colour.

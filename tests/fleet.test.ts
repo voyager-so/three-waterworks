@@ -19,8 +19,11 @@ test('sweep normal motion without connecting gaps and teleports',()=>{
 })
 
 test('invalid wakes fail before advancing time, touching spray or submitting commands',()=>{
-  let calls=0
-  const renderer=makeTestRenderer(()=>{calls++})
+  let calls=0,ripples=0
+  const renderer=makeTestRenderer(passes=>{
+    calls++
+    if(Array.isArray(passes))ripples+=passes.filter(p=>p.name==='Ripple evolution').length
+  })
   for(const hullCapacity of [0,1.2,9,NaN]){
     assert.throws(()=>createInteractionField({hullCapacity,size:129,style:'reef',swellScale:1}),RangeError)
   }
@@ -32,7 +35,9 @@ test('invalid wakes fail before advancing time, touching spray or submitting com
     assert.equal(ocean.time,0)
     assert.equal(calls,0)
     ocean.step(renderer,1/60,{boat:[hull(2),null,hull(-2)]})
-    assert.equal(calls,1)
+    // One interaction dispatch and one batch for both default FFT tiles.
+    assert.equal(calls,2)
+    assert.equal(ripples,2)
     assert.ok(ocean.spray.geometry.instanceCount>0)
     assert.equal(ocean.hulls.length,3)
     assert.deepEqual(ocean.hulls.map(h=>h.value.x),[2,0,-2])

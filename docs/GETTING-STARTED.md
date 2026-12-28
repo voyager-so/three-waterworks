@@ -2,6 +2,8 @@
 
 Use Node 24 or later to run the examples, Three.js r188, and a WebGPU browser on localhost or HTTPS. Water geometry uses metres, +Y up, and a mean ocean level of Y = 0.
 
+[Start with a complete page](FIRST-SCENES.md) for a boat, beach, crate, React ocean or WebGL 2 fallback. Those examples work with an installed package and a fresh Vite app.
+
 ## Run an example
 
 From the checkout, pack the library into the example you want to try.
@@ -27,7 +29,7 @@ Open the localhost URL printed by Vite. Substitute `coast`, `react`, `boat`, `st
 
 ## Add water to an existing Three.js scene
 
-Run this from your app's directory. To try unreleased changes, [pack an archive from the checkout](PACKAGE.md) and install that instead.
+Run this from your app's directory. To test local changes, [pack an archive](#run-an-example).
 
 ```sh
 npm install three@0.188 three-waterworks
@@ -51,7 +53,9 @@ Use a camera above Y = 0 with a far plane around 1,000 m to see the horizon. If 
 
 ## Add water to React Three Fiber 9
 
-With the packed archive and Three installed, add the React dependencies in your app's directory. React is optional for the plain Three.js entry point.
+For a fresh app, copy the [React entry point and HTML](FIRST-SCENES.md#a-react-three-fiber-ocean). If Canvas stays blank, check that its parent has a nonzero height and that it uses `gl={createWaterRenderer}`.
+
+With the library and Three installed, add the React dependencies in your app's directory. React is optional for the plain Three.js entry point.
 
 ```sh
 npm install react@19 react-dom@19 @react-three/fiber@^9.8.2
@@ -78,8 +82,8 @@ export function WaterScene() {
 - `Ocean`, `Bluewater`, `Coast` and `River` create and dispose their water on mount and unmount. Each accepts a typed `options` prop. Keep structural options in a module constant or `useMemo` so React can preserve the simulation across renders.
 - `WaterLightingProvider` passes one live lighting object to all four kinds. Mutate its sun, colors or scalar values when animating the lighting. Set `sky: false` in the ocean component's `options` to use the existing scene sky.
 - `useWater()` returns the closest water's `kind`, `water` and `lighting`, or `null` while it starts. `useWater('ocean')` gives you the typed ocean API. Place consumers inside the water component. `Float` samples the nearest `Ocean` or `Bluewater` and accepts a loaded `Object3D` through its `object` prop.
-- Bluewater floats share a 512-mode spectral probe. This approximates the displaced surface and omits local wake offsets. At 60 Hz, four pontoons and two 120 Hz steps per frame took 0.100 and 0.101 ms median per frame on an M5 Max in two Node runs (one-minute load 23.06). The same float with a flat sample took 0.003 and 0.002 ms. The runs alternated batches of ten frames and reversed order on the second run.
-- Use `<Coast terrain={bed} quality="high" />` for breaking waves. Pass a stable height function or static mesh, and supply the matching visible terrain and sky. Coast has its own low, medium and high settings. [Coast guide](COAST.md)
+- Bluewater floats share a 512-mode spectral probe. This approximates the displaced surface and omits local wake offsets.
+- Use `<Coast terrain={bed} quality="high" />` for breaking waves. Pass a stable height function or static mesh, and supply the matching visible terrain and sky. Coast has its own low, medium, high and ultra settings. [Coast guide](COAST.md)
 - Water steps at frame priority −0.5, and `Float` follows at −0.25. Set camera controls and wake inputs at −1 or earlier if they must be seen by water that frame. Fiber owns rendering. If your Canvas uses demand mode, invalidate it as needed to animate.
 - `Ocean` and `Bluewater` accept a live `boat` object, wake slots, or a callback. `Bluewater` steps an optional borrowed `options.interaction` field before updating the spectrum. Callers own that field. `River` uses `initial` for the starting state, `simulation` for solver settings and `options` for surface optics. It owns its field and surface.
 
@@ -101,13 +105,13 @@ export function WaterScene() {
 | High | 8 | 256 | 50% | Wave shadows |
 | Ultra | 10 | 512 | 75% | All three features above are enabled |
 
-Reflection scale applies to each dimension. Bluewater vessel reflections also need a call to `setVessel` with the hull pose and footprint. The preset helpers default to high. Both untiered factories use high resolution with fewer rendering passes. See [quality measurements](QUALITY.md) for the 1080p test scene and timings.
+Reflection scale applies to each dimension. Bluewater vessel reflections also need a call to `setVessel` with the hull pose and footprint. The preset helpers default to high. Both untiered factories use high resolution with fewer rendering passes. See [quality and profiling](PROFILE.md) for tuning advice and 1080p results.
 
 ## Diagnose startup
 
 | Error | What to check |
 | --- | --- |
-| WebGPU unavailable or initialization failed | Serve from localhost or HTTPS in a browser with WebGPU enabled. Check graphics acceleration and adapter availability. |
+| WebGPU unavailable or initialization failed | Serve from localhost or HTTPS. Check graphics acceleration and adapter availability, or [select a WebGL 2 fallback](FIRST-SCENES.md#an-ocean-with-a-webgl-2-fallback). |
 | WebGL backend or wrong renderer | Import `WebGPURenderer` from `three/webgpu`, or use `<Canvas gl={createWaterRenderer}>`. Remove `forceWebGL`. |
 | Different Three.js copies | Run `npm ls three` and deduplicate. In linked Vite projects, include `three` in `resolve.dedupe` and prebundle `three`, `three/webgpu` and `three/tsl` together. |
 | Unsupported Three.js revision | Install `three@0.188` in the host app and align other packages to that peer. |

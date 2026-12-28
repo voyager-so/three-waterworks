@@ -1,8 +1,9 @@
-import { Mesh, type Scene } from 'three/webgpu'
-import type { BoatState, HelmPose } from '../src'
+import { Mesh, type Node, type Scene } from 'three/webgpu'
+import { reference } from 'three/tsl'
+import type { BoatState, HelmPose, createHullContact } from '../src'
 import { clearanceMap } from './assets-camera'
 import { buildHeadlands, gateMarks, sprintMarks, raceBuoy } from './regatta-course'
-import { raceBoat, racePaint } from './regatta-hulls'
+import { raceBoat, raceContact, racePaint } from './regatta-hulls'
 
 const rate=.57
 export const lap=2*Math.PI/rate
@@ -21,18 +22,26 @@ export function raceFleet(t:number):BoatState[]{
   })
 }
 
-export function createRegatta(scene:Scene,solo=false){
+export function createRegatta(scene:Scene,solo=false,contact?:ReturnType<typeof createHullContact>){
   const paint=racePaint()
   const racers=(solo?[2]:[0,1,2]).map(i=>{
     const hull=new Mesh(raceBoat(i),paint)
     hull.name='Sprint '+[7,23,51][i]
     return hull
   })
+  const lines=racers.map(racer=>{
+    const line=contact?.add(racer,raceContact)
+    racer.userData.hullContact=line?.id??-1
+    return line
+  })
+  if(contact)paint.colorNode=contact.paint(paint.colorNode as Node<'vec3'>,
+    reference('userData.hullContact','float',null) as Node<'float'>)
   const gates=solo?sprintMarks:gateMarks
   const marks=gates.map(({x,z,flag})=>{
     const mark=new Mesh(raceBuoy(flag),paint)
     mark.position.set(x,0,z)
     mark.name='Race gate'
+    mark.userData.hullContact=-1
     return mark
   })
   const coast=buildHeadlands(solo)
@@ -45,6 +54,7 @@ export function createRegatta(scene:Scene,solo=false){
     const boats=driver?[driver]:raceFleet(t)
     for(let i=0;i<racers.length;i++){
       const {x,z,vx,vz}=boats[i]
+      lines[i]?.motion({x:vx,z:vz})
       const speed=Math.hypot(vx,vz)
       const heading=driver?.heading??Math.atan2(vx,vz)
       const u=driver?Math.sin(heading):vx/speed,v=driver?Math.cos(heading):vz/speed

@@ -93,7 +93,7 @@ async function assertIdle(page){
 }
 async function exercise(name,page){
   if(name==='home'){
-    assert.equal(await page.locator('.grid a').count(),25)
+    assert.equal(await page.locator('.grid a').count(),27)
     assert.equal(await page.locator('a[href*="mode=explore"]').count(),5)
     await page.click('#install')
     assert.equal(await page.evaluate(()=>window.copied),'npm install three@0.188 three-waterworks')
@@ -213,7 +213,7 @@ try{
       const page=await open(name,sizes[0])
       const select=name==='learn'?'#example':'#type'
       await page.addStyleTag({content:'.transport{opacity:0}'})
-      await page.selectOption('#quality','medium')
+      await page.selectOption('#quality','high')
       for(const key of await page.locator(select+' option').evaluateAll(opts=>opts.map(o=>o.value))){
         if(process.argv.length>3&&!process.argv.slice(3).includes(key))continue
         await page.selectOption(select,key)
@@ -223,7 +223,7 @@ try{
         }
         await page.waitForTimeout(1200)
         const input=await page.locator('.stage.ready').screenshot()
-        execFileSync('cwebp',['-quiet','-q','78','-resize','800','0','-o','site/public/thumbs/'+name+'-'+key+'.webp','--','-'],{input})
+        execFileSync('cwebp',['-quiet','-q','87','-resize','800','0','-o','site/public/thumbs/'+name+'-'+key+'.webp','--','-'],{input})
         console.log('Captured',name,key)
       }
       await page.close()

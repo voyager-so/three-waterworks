@@ -1,3 +1,4 @@
+import {createRipplePair} from './detail/ripple-pair.js'
 import { frothTexture } from './spectral/froth.js'
 import { planarFilter } from './planar-filter.js'
 import type {Shoaling} from './shoaling.js'
@@ -20,7 +21,7 @@ import {
   uint, uniform, varying, vec2, vec3, vec4, wgsl, wgslFn,
 } from 'three/tsl'
 import { createTransmission } from './transmission.js'
-import {bindLighting,environment,presetHaze,type WaterLightingOptions} from './lighting.js'
+import {rippleLights,bindLighting,environment,presetHaze,type WaterLightingOptions} from './lighting.js'
 import { grades, presetSun, opticsWGSL, type WaterLighting } from './optics.js'
 import { SUN, swellWGSL, type WaterStyle } from './waves.js'
 
@@ -43,11 +44,11 @@ function oceanGrid(density:number,moving:boolean) {
 export function createSurface(
   field: StorageBufferAttribute, time: UniformNode<'float',number>,
   {style='reef',size=Math.sqrt(field.count),shoreDistance,reflections=false,transmission=false,shoreline:shoreProfile,swellScale=1,underwater=false,
-    window,shoaling,meshDensity=4,reflectionScale=.5,internalReflections=false,volumetricSky=false,windRipples=false,rain,lighting:input=style,environmentScene,lamps=[],hullCapacity=1,foamHistory,plankton,mask}:OceanGridOptions & {
+    window,shoaling,meshDensity=4,reflectionScale=.5,internalReflections=false,volumetricSky=false,windRipples,ripples:useRipples=(windRipples??swellScale>0)&&meshDensity>=3&&size>=193,rain,lighting:input=style,environmentScene,lamps=[],hullCapacity=1,foamHistory,plankton,mask}:OceanGridOptions & {
     window?:{origin:UniformNode<'vec2',Vector2>;focus:UniformNode<'vec2',Vector2>}
     style?:WaterStyle; size?:number; shoreDistance?:StorageBufferAttribute; reflections?:boolean; transmission?:boolean;
     shoreline?:Shoreline; swellScale?:number; underwater?:boolean;
-    shoaling?:Shoaling; plankton?:StorageBufferAttribute; internalReflections?:boolean; hullCapacity?:number; foamHistory?:StorageBufferAttribute; volumetricSky?:boolean; windRipples?:boolean; rain?:Rain; lighting?:WaterLighting|WaterLightingOptions; environmentScene?:Scene; lamps?:readonly WaterLamp[]
+    shoaling?:Shoaling; plankton?:StorageBufferAttribute; internalReflections?:boolean; hullCapacity?:number; foamHistory?:StorageBufferAttribute; volumetricSky?:boolean; windRipples?:boolean; ripples?:boolean; rain?:Rain; lighting?:WaterLighting|WaterLightingOptions; environmentScene?:Scene; lamps?:readonly WaterLamp[]
     mask?:(position:Node<'vec3'>)=>Node<'bool'>
   }={},
 ) {
@@ -77,9 +78,10 @@ export function createSurface(
   const amount=live?foam.mul(live.foam):foam
   const hulls=Array.from({length:checkCapacity(hullCapacity)},()=>uniform(new Vector4(0,0,0,0)))
   const hull=hulls[0]
-  if(volumetricSky&&(lighting==='twilight'||lighting==='polar'||lighting==='moonlight'))throw RangeError('This lighting requires the analytic sky')
-  if(lamps.length>8)throw RangeError('Expected at most eight water lamps')
-  const optics = wgsl(opticsWGSL(style,lighting,!!foamHistory,windRipples,!!window))
+  if(volumetricSky&&(lighting==='twilight'||lighting==='polar'||lighting==='moonlight'))throw RangeError(`lighting=${lighting} requires the analytic sky. Set volumetricSky=false instead of true`)
+  if(lamps.length>8)throw RangeError(`lamps.length=${lamps.length}. Expected at most eight water lamps`)
+  const ripples=useRipples?createRipplePair({reef:6,storm:15,sunset:8}[style],.95,size>=385?512:256):null
+  const optics = wgsl(opticsWGSL(style,lighting,!!foamHistory,windRipples||useRipples,!!window,useRipples))
   const skyStyle=lighting==='twilight'||lighting==='polar'||lighting==='moonlight'?style:lighting
   const clouds=volumetricSky?makeOceanSky({style:skyStyle==='reef'?'day':skyStyle,lighting:options,direction:new Vector3(...SUN[skyStyle])}):null
   function simpleSky(){
@@ -165,7 +167,16 @@ export function createSurface(
   const mirror = reflections ? reflector({ resolutionScale: reflectionScale, generateMipmaps: true, bounces: false }) : null
   const swellState = varying(state)
   const resolved = rain?.surface(swellState)??swellState
-  const detail=windRipples?makeWindRipples(style,optics)(positionWorld.xz,time,resolved) as Node<'vec3'>:null
+  const shelter=wgslFn(`fn coastalRipples(p:vec2f,t:f32,state:vec4f,detail:vec3f)->vec3f{
+    let wind=vec2f(.58,.81);
+    let gust=waterNoiseGrad(p*.31-wind*t*.42).x;
+    let lee=smoothstep(-.15,.22,-dot(wind,state.yz));
+    let gain=(.97+.38*gust)*(1.-.18*lee)*(1.-.67*saturate(state.w));
+    // Coastal state stores height derivatives, opposite to normal slopes.
+    return vec3f(-gain*detail.xy,detail.z*gain*gain);
+  }`,[optics])
+  const detail=ripples?shelter(positionWorld.xz,time,resolved,ripples.sample(positionWorld.xz)) as Node<'vec3'>
+    :windRipples?makeWindRipples(style,optics)(positionWorld.xz,time,resolved) as Node<'vec3'>:null
   const surfaceState=detail?vec4(resolved.x,resolved.yz.add(detail.xy),resolved.w):resolved
   // Even without the wind spectrum, let short waves bend the bed lookup.
   // Otherwise a damped shoreline reflects ripples over perfectly still sand.
@@ -193,11 +204,14 @@ export function createSurface(
     mirror.uvNode = projected.xy
     mirror.levelNode = projected.w
   }
-  const refraction = transmission ? createTransmission(bent) : null
+  const through=ripples&&transmission
+    ?vec4(resolved.x,resolved.yz.sub(ripples.transmitted(positionWorld.xz).mul(resolved.w.clamp(0,1).mul(-.67).add(1))),resolved.w)
+    :bent
+  const refraction = transmission ? createTransmission(through) : null
   const map=frothTexture(),froth=texture(map)
-  const shadeWater = wgslFn(`fn shadeWater(p: vec3f, eye: vec3f, t: f32, s: vec4f, flow: ${foamHistory?'vec4f':'vec2f'}, boat: vec4f, amount: f32, sdf: f32, reflectedScene: vec3f, blend: f32, bed: vec4f, skyLight: vec3f, horizon: vec3f,
+  const shadeWater = wgslFn(`fn shadeWater(p: vec3f, eye: vec3f, t: f32, s: vec4f, flow: ${foamHistory?'vec4f':'vec2f'}, boat: vec4f, amount: f32, sdf: f32, reflectedScene: vec3f, blend: f32, bed: vec4f, bedSlope:vec2f, skyLight: vec3f, horizon: vec3f,
     sunDir:vec3f,sunTint:vec3f,direct:vec3f,deep:vec3f,shallow:vec3f,scatter:vec3f,extinction:vec3f,widthExtra:f32,hazeAmount:f32,froth:texture_2d<f32>,smp:sampler${detail?", variance:f32":""}) -> vec3f {
-    return oceanColor(p,eye,t,s,flow,boat,amount,sdf,reflectedScene,blend,bed,skyLight,horizon,sunDir,sunTint,direct,deep,shallow,scatter,extinction,widthExtra,hazeAmount,froth,smp${detail?",variance":""});
+    return oceanColor(p,eye,t,s,flow,boat,amount,sdf,reflectedScene,blend,bed,bedSlope,skyLight,horizon,sunDir,sunTint,direct,deep,shallow,scatter,extinction,widthExtra,hazeAmount,froth,smp${detail?",variance":""});
   }`, [optics])
   const material = new MeshBasicNodeMaterial({ transparent: transmission, blending: NoBlending })
   material.positionNode = vec3(planar.x,state.x,planar.y)
@@ -219,7 +233,7 @@ export function createSurface(
     extinction:live?.absorption??vec3(.43,.165,.115),widthExtra:live?.roughness??float(0),hazeAmount:presetHaze(),
     skyLight:sample?sample(reflected):clouds?(mirror?clouds.haze(air):clouds.reflection(air)):vec3(-1),
     horizon:sample?sample(ray.normalize()):clouds?clouds.haze(ray):vec3(-1),
-    p: positionWorld, eye: cameraPosition, t: time, s: surfaceState, flow,
+    p: positionWorld, eye: cameraPosition, t: time, s: surfaceState, flow, bedSlope:through.yz,
     boat: hull, amount, sdf: varying(shore),
     bed: refraction?.sample ?? vec4(0,0,0,-1),
     reflectedScene: mirror ? mirror.rgb : vec3(0), blend: mirror ? projected.z : float(0),
@@ -260,7 +274,7 @@ export function createSurface(
     material.colorNode=(material.colorNode as Node<'vec3'>).add(flash.mul(glow))
   }
   if(lamps.length){
-    const local=lampReflections(lamps,surfaceState,time)
+    const local=rippleLights(lamps,resolved,lighting==='moonlight'?sunDir:undefined)??lampReflections(lamps,surfaceState,time)
     material.colorNode=(material.colorNode as Node<'vec3'>).add(local)
   }
   if(rain){
@@ -282,7 +296,7 @@ export function createSurface(
   water.frustumCulled = false
   let disposed=false
   return {
-    water, sky, foam, glow, hull, hulls, clouds,
+    water, sky, foam, glow, hull, hulls, clouds, ripples,
     dispose() {
       if(disposed)return
       disposed=true
@@ -291,6 +305,7 @@ export function createSurface(
       inside?.mirror?.dispose()
       refraction?.dispose()
       clouds?.dispose()
+      ripples?.dispose()
       for (const obj of clouds?[water]:[water,sky]) {
         obj.removeFromParent()
         obj.geometry.dispose()

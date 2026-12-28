@@ -18,7 +18,7 @@ export type { ParticleOptions, Impactor, Triple, TankBox, FillBox, ParticleSolid
 /** GPU position-based fluid. Owns all buffers, including the stable public
  * vec4(x,y,z,density/restDensity) positions. Bind those read-only for drawing.
  * Default tank is 6 x 4 x 4 metres, centred on (0,2,0). One world unit = one metre. */
-export function createParticleField({spacing=.11,iterations=3,domain,fill,solids=[],gravity=[0,-9.81,0],
+export function createParticleField({spacing=.11,iterations=3,domain,fill,solids=[],acceleration,gravity=[0,-9.81,0],
   gpuBody,impactor=gpuBody!==undefined||(domain===undefined&&fill===undefined&&solids?.length===0),aeration:trackAir=false,
   anisotropy=false,reaction:trackReaction=false,fluidDensity=1000}:ParticleOptions={}){
   const params=gpuBody===undefined?null:bodyParameters(gpuBody)
@@ -58,7 +58,7 @@ export function createParticleField({spacing=.11,iterations=3,domain,fill,solids
   const heads=new StorageBufferAttribute(new Uint32Array(cells),1)
   const links=new StorageBufferAttribute(new Uint32Array(count),1)
   const grid=uniform(new Vector3(spacing,width,height))
-  const hostBall=uniform(new Vector4()),hostMove=uniform(new Vector3())
+  const hostBall=uniform(new Vector4(0,0,0,0)),hostMove=uniform(new Vector3())
   const body=params?gpuSphere(params,meter!,constraints,ballAt(0,spacing,box?.half),spacing,dv,box):null
   const ball=body?.ball??hostBall,move=body?.move??hostMove
   const old=storage(previous,'vec4').toReadOnly()
@@ -67,9 +67,13 @@ export function createParticleField({spacing=.11,iterations=3,domain,fill,solids
   const head=storage(heads,'uint').toReadOnly()
   const next=storage(links,'uint').toReadOnly()
   const i=instanceIndex, s=grid.x
+  const clock=acceleration?uniform(0):null
   const start=Fn(()=>{
-    meter?.record(predictionKick(old.element(i).xyz,velocity.element(i).xyz,s,ball,dv) as Node<'vec3'>)
-    storage(trial[0],'vec4').element(i).assign(predict(old.element(i),velocity.element(i),s,ball,dv))
+    const position=old.element(i).xyz
+    const world=box?position.add(vec3(...box.center)):position
+    const kick=acceleration?dv.add(acceleration(world,velocity.element(i).xyz,clock!).mul(stepSeconds)):dv
+    meter?.record(predictionKick(old.element(i).xyz,velocity.element(i).xyz,s,ball,kick) as Node<'vec3'>)
+    storage(trial[0],'vec4').element(i).assign(predict(old.element(i),velocity.element(i),s,ball,kick))
   })().compute(count).setName('Tank predict')
   const clear=Fn(()=>{
     atomicStore(top.element(i),uint(0))
@@ -278,6 +282,7 @@ export function createParticleField({spacing=.11,iterations=3,domain,fill,solids
       owner=renderer
       pending+=dt
       while(pending+1e-12>=stepSeconds){
+        if(clock)clock.value=ticks*stepSeconds
         if(body){
           renderer.compute(passes)
           body.clear()

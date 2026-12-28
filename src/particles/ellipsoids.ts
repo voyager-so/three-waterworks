@@ -32,7 +32,10 @@ export function ellipsoidFit(bounds:ReturnType<typeof wgsl>){
   )->mat4x4f{
     let p=particle.xyz;
     let weight=first.w;
-    let confidence=smoothstep(2.45,4.15,weight)*smoothstep(4.,8.,second.w);
+    // Three collinear parcels one spacing apart have weight 2.125
+    // including self. Retain a partial fit along a tearing ligament,
+    // increasing to full confidence in a single layer with four neighbours.
+    let confidence=smoothstep(1.32,2.7,weight)*smoothstep(2.,5.,second.w);
     let mean=first.xyz/max(1.,weight);
     let variance=max(vec3f(0.),second.xyz/max(1.,weight)-mean*mean);
     if(confidence<=0. || dot(variance,vec3f(1.))<1e-5){

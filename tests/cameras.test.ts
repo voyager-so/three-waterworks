@@ -61,3 +61,21 @@ test('switching out of a dive restores orbit limits and near clipping',()=>{
   assert.equal(rig.controls.maxDistance,45)
   assert.ok(rig.controls.maxPolarAngle<Math.PI/2)
 })
+
+test('vessel orbits keep their angle to the hull through a turn',()=>{
+  const rig=fixture()
+  for(const id of ['sail','rescue'] as const){
+    rig.reset(id)
+    const orbit=rig.orbit.position.clone()
+    const x=17,z=-23
+    const place=(h:number)=>{
+      rig.place(id,'orbit',{time:0,cameraFloor:()=>0,heading:()=>h,
+        boat:()=>({x,z,vx:Math.sin(h),vz:Math.cos(h)})})
+      return rig.camera.position.clone().sub(new Vector3(x,0,z))
+    }
+    const a=place(0),b=place(Math.PI/2)
+    assert.ok(a.z<0)
+    assert.ok(b.distanceTo(new Vector3(a.z,a.y,-a.x))<1e-9)
+    assert.deepEqual(rig.orbit.position,orbit)
+  }
+})

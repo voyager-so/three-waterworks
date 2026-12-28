@@ -36,9 +36,8 @@ export function flumePlan(layout:FlumeLayout='sill',spacing=.11){
     box([-.11,0,.84],[.23,2.54,1.7]),
     box([1.65,0,-.92],[2.08,.71,.92]),
   ]
-  const target:Triple=[0,1.17,0]
   const cameras={
-    orbit:view(layout==='sluice'?[-4.77,3.81,6.72]:[4.51,3.56,6.98],target),
+    orbit:layout==='sluice'?view([-4.77,3.81,6.72],[0,1.17,0]):view([2.1,3.25,7.25],[0,1.68,0]),
     low:view(layout==='piles'?[3.66,1.35,3.47]:[-2.31,1.39,4.21],[.12,.97,0]),
     follow:view([5.68,2.64,1.33],[.45,1.02,0]),
     aerial:view([.01,9.65,.63],[0,.12,0]),

@@ -35,3 +35,21 @@ test('reef settings actually install the depth-driven swell',()=>{
     assert.ok(Number.isFinite(runtime.elevation(12,-6)))
   }finally{runtime.dispose()}
 })
+
+test('wind speed and crossing swell links tune offshore and rescue only',()=>{
+  const params=new URLSearchParams('windSpeed=20&crossSwell=on')
+  for(const id of ['offshore','rescue']){
+    assert.deepEqual(oceanSettings(id,params),{windSpeed:20,crossSwell:true})
+    for(const speed of ['','0','-1','26','Infinity','bad'])
+      assert.deepEqual(oceanSettings(id,new URLSearchParams('windSpeed='+speed)),{})
+  }
+  for(const id of ['passage','reef','river'])assert.deepEqual(oceanSettings(id,params),{})
+})
+
+test('a smaller spectral grid still supplies finite offshore probes',()=>{
+  const study=createRuntime(new Scene(),'offshore',true,false,{water:{spectrumSize:128,meshDensity:3}})
+  try{
+    assert.deepEqual(study.grid,[128,128])
+    assert.ok(Number.isFinite(study.elevation(1,2)))
+  }finally{study.dispose()}
+})

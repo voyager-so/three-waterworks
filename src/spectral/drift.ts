@@ -37,7 +37,7 @@ const strength = wgslFn(`fn driftStrength(q:vec4f,a:vec4f,b:vec4f,grid:vec4f,win
 }`)
 
 const drift = wgslFn(`fn windLift(p:vec3f,q:vec4f,a:vec4f,b:vec4f,c:vec4f,
-  activation:f32,t:f32,grid:vec4f,wind:vec3f,eye:vec3f,cam:mat4x4f)->vec4f{
+  activation:f32,t:f32,grid:vec4f,wind:vec3f,eye:vec3f,cam:mat4x4f,young:f32)->vec4f{
   let mist=grid.z>.5;
   if(activation<.005){return vec4f(0.);}
   let seed=fract(q.z*13.17+q.w*37.9);
@@ -60,18 +60,23 @@ const drift = wgslFn(`fn windLift(p:vec3f,q:vec4f,a:vec4f,b:vec4f,c:vec4f,
     offset=vec3f(downwind.x,height,downwind.y);
     motion=vec3f(base.x,.91+gust,base.y);
     scale=(.69+seed*1.06)*(.45+age*.86);
-    alpha*=.18;
+    alpha*=mix(.073,.017,young);
   }else{
-    let kick=base*(.15+.19*q.w)+lateral*(seed-.5)*2.37;
+    let gale=young*smoothstep(10.,19.,wind.z);
+    let kick=base*(.15+.19*q.w+.14*air*gale)+lateral*(seed-.5)*2.37;
     let lift=life*4.905;
     offset=vec3f(kick.x*age,age*(lift-4.905*age),kick.y*age);
     motion=vec3f(kick.x,lift-9.81*age,kick.y);
     scale=min(.014+.042*seed*seed,.0045*length(launch+offset-eye));
-    alpha*=1.38;
+    // Coherent gusts release clusters of drops. Most of the water
+    // carried downwind by a gale is below the pixel scale.
+    let burst=smoothstep(-.25,.75,gust);
+    alpha*=mix(1.38,.32*burst,gale);
+    scale*=1.-.46*gale;
   }
   let velocity=vec2f(dot(cam[0].xyz,motion),dot(cam[1].xyz,motion));
   let dir=velocity/max(length(velocity),.001);
-  let stretch=min(2.3,length(velocity)*select(.22,.21,mist));
+  let stretch=min(2.3,length(velocity)*select(.22,.073,mist));
   let xy=p.xy+dir*dot(p.xy,dir)*stretch;
   let billboard=(cam[0].xyz*xy.x+cam[1].xyz*xy.y)*scale;
   let centre=launch+offset;
@@ -88,7 +93,7 @@ const veil = wgslFn(`fn driftOpacity(q:vec2f,seed:f32,t:f32)->f32{
 
 /** Two instanced draws driven by live wave maps. This layer borrows the
  * bands and sky. Call after updating those sources for the same time. */
-export function createSpindrift(scene: Scene, bands: Waves, direction: number, windSpeed: number, sky?: Light) {
+export function createSpindrift(scene: Scene, bands: Waves, direction: number, windSpeed: number, sky?: Light, young=false) {
   if (!Number.isFinite(direction) || !Number.isFinite(windSpeed) || windSpeed < 0) {
     throw RangeError('Invalid spray wind')
   }
@@ -125,7 +130,7 @@ export function createSpindrift(scene: Scene, bands: Waves, direction: number, w
     const a=sample(q,0), b=sample(q,1), c=sample(q,2)
     const activation = strength({ q,a,b,grid,wind,eye:cameraPosition }) as Node<'float'>
     const particle = drift({ p: positionGeometry, q, a, b, c, activation, t: time, grid, wind,
-      eye: cameraPosition, cam: cameraWorldMatrix }) as Node<'vec4'>
+      eye: cameraPosition, cam: cameraWorldMatrix, young:float(Number(young)) }) as Node<'vec4'>
     const material = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false })
     material.positionNode = particle.xyz
     const opacity = mist

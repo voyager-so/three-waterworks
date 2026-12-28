@@ -101,9 +101,8 @@ export function createHydrostatics(geometry:BufferGeometry){
   const result:HydrostaticResult={force,torque,wetCentroid,volume:0,wetArea:0}
   let orientation=1
 
-  function integrate(i:number){
-    const a=poly[0],b=poly[i],c=poly[i+1]
-    const ha=d[0],hb=d[i],hc=d[i+1],h=ha+hb+hc
+  function integrate(a:Vector3,b:Vector3,c:Vector3,ha:number,hb:number,hc:number){
+    const h=ha+hb+hc
     area.subVectors(b,a).cross(edge.subVectors(c,a)).multiplyScalar(-.5*orientation)
     const size=area.length()
     result.wetArea+=size
@@ -152,19 +151,28 @@ export function createHydrostatics(geometry:BufferGeometry){
     const level=reference-m[13],full=level+minimum>0
     for(let i=0;i<vertices.length;i++)depth[i]+=full?-minimum:level
     for(let i=0;i<ids.length;i+=3){
+      // Only waterline triangles need edge clipping. Keep the original
+      // winding and integration order for every fully submerged face.
+      const a=ids[i],b=ids[i+1],c=ids[i+2]
+      const ha=depth[a],hb=depth[b],hc=depth[c]
+      if(full||ha>0&&hb>0&&hc>0){
+        integrate(world[a],world[b],world[c],ha,hb,hc)
+        continue
+      }
+      if(ha<=0&&hb<=0&&hc<=0)continue
       let n=0
       for(let j=i;j<i+3;j++){
         const a=ids[j],b=ids[next(j)],ha=depth[a],hb=depth[b]
-        if(full||ha>0){
+        if(ha>0){
           poly[n].copy(world[a])
           d[n++]=ha
         }
-        if(!full&&(ha>0)!==(hb>0)){
+        if((ha>0)!==(hb>0)){
           poly[n].lerpVectors(world[a],world[b],ha/(ha-hb))
           d[n++]=0
         }
       }
-      for(let j=1;j<n-1;j++)integrate(j)
+      for(let j=1;j<n-1;j++)integrate(poly[0],poly[j],poly[j+1],d[0],d[j],d[j+1])
     }
     if(result.wetArea>0)wetCentroid.multiplyScalar(1/result.wetArea)
     wetCentroid.x+=cx
