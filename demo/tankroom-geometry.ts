@@ -170,13 +170,7 @@ function room(b:Room){
     b.block(9.05,1.42,a,.048,1.18,.084,ivory)
     b.finish=0
   }
-  // The seaward slit looks out over distant basalt islands.
-  b.finish=4
-  for(let i=-90;i<90;i++){
-    const at=(x:number,y:number)=>v(x,y,-41)
-    const h=(x:number)=>1.1+1.6*sin(.19*x)+.65*cos(.51*x)+.22*sin(3.3*x)
-    b.quad(at(i,-1),at(i,h(i)),at(i+1,h(i+1)),at(i+1,-1),0x866f6f)
-  }
+  // Back the seaward slit and the high side windows.
   b.finish=3
   b.block(0,9,-47,200,45,1,ivory)
   b.block(-38,10,0,1,42,200,ivory)

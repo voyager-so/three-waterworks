@@ -1,21 +1,30 @@
 import {Color,DoubleSide,Mesh,MeshBasicNodeMaterial,Vector3,type Node,type Scene} from 'three/webgpu'
-import {attribute,cameraPosition,normalWorld,positionWorld,wgslFn} from 'three/tsl'
+import {attribute,cameraPosition,normalWorld,positionWorld,texture,wgslFn} from 'three/tsl'
+import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
+import {frothTexture} from '../src/spectral/froth'
+import {outcrop} from './outcrop'
 import {Batch} from './assets-geometry'
 import {fordBed} from './ford-bed'
 
-const slate=wgslFn(`fn fordSlate(p:vec3f,n:vec3f,c:vec3f,eye:vec3f,visible:f32)->vec3f{
+const slate=wgslFn(`fn fordSlate(p:vec3f,up:vec3f,c:vec3f,eye:vec3f,visible:f32,
+    map:texture_2d<f32>,smp:sampler)->vec3f{
   let key=normalize(vec3f(-.52,.56,-.65));
   let view=normalize(eye-p);
   let elevation=p.y+.019*p.z;
-  let vein=sin(p.y*67.+7.*p.z+2.2*sin(7.3*p.x)+p.x*9.);
-  let wet=1.-smoothstep(.076,.39,elevation+.044*vein);
-  let rim=pow(1.-saturate(dot(n,view)),4.);
-  let lit=visible*saturate(dot(key,n));
-  let tint=mix(vec3f(.82,.93,1.13),vec3f(1.06,1.,.74),smoothstep(.75,.94,n.y));
-  let spec=pow(saturate(dot(reflect(-view,n),key)),55.);
-  return tint*c*(.92+.08*vein)*(1.-.57*wet)*(vec3f(.31,.4,.49)*(.64+.36*n.y)
-   +vec3f(2.1,1.56,1.06)*lit)+wet*(rim*vec3f(.34,.45,.58)+spec*lit);
-}`)
+  let a=mineral(p*.21,up,map,smp);
+  let b=mineral(p*.94,up,map,smp);
+  let grain=mineral(p*4.13,up,map,smp);
+  let n=normalize(up+.47*vec3f(b.g-.5,grain.r-.5,b.r-.5)+.26*(grain.rgb-.5));
+  let wet=1.-smoothstep(.078,.41,elevation+.18*(b.g-.5)+.09*(grain.r-.5));
+  let moss=smoothstep(.52,.84,.57*a.g+.28*b.r+.15*grain.g+.17*n.y)*(1.-wet);
+  let pigment=c*coastalBeds(p,n,a,b,grain)*mix(vec3f(1.51,1.52,1.47),vec3f(.73,1.23,.29),moss);
+  let light=vec3f(.43,.54,.66)*(.68+.32*n.y)+vec3f(2.1,1.56,1.06)*visible*saturate(dot(key,n));
+  let ray=reflect(-view,n);
+  let rim=.041+.52*pow(1.-saturate(dot(n,view)),4.);
+  let spec=pow(saturate(dot(ray,key)),71.)*visible;
+  let sky=vec3f(.39,.52,.67)*smoothstep(-.42,.61,ray.y);
+  return pigment*light*(1.-.49*wet)+wet*(rim*sky+spec);
+}`,[outcrop])
 
 /** Angular, weathered stones. Their visible faces are also the collision proxy. */
 export function fordStones(){
@@ -55,12 +64,17 @@ export function fordStones(){
     }
   }
   const g=b.geometry(false)
-  g.computeVertexNormals()
+  // Smooth the weathered shoulders while keeping the exact positions
+  // and triangle order used to bake the collision surface.
+  const smooth=mergeVertices(g)
+  smooth.computeVertexNormals()
+  g.setAttribute('normal',smooth.toNonIndexed().attributes.normal)
+  const tile=frothTexture(),map=texture(tile)
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
   const mesh=new Mesh(g,material)
   mesh.name='Ford boulders'
   return {mesh,addTo(scene:Scene,sunAt:(p:Node<'vec3'>)=>Node<'float'>){
-    material.colorNode=slate({p:positionWorld,n:normalWorld,c:attribute('color','vec3'),eye:cameraPosition,visible:sunAt(positionWorld)}) as Node<'vec3'>
+    material.colorNode=slate({p:positionWorld,up:normalWorld,c:attribute('color','vec3'),eye:cameraPosition,visible:sunAt(positionWorld),map,smp:map}) as Node<'vec3'>
     scene.add(mesh)
-  },dispose(){mesh.removeFromParent();g.dispose();material.dispose()}}
+  },dispose(){mesh.removeFromParent();g.dispose();tile.dispose();material.dispose()}}
 }

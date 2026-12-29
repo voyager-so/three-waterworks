@@ -1,3 +1,6 @@
+import {bevel} from './boat-fittings'
+import {wheelhouseCrew} from './sloop-crew'
+import {gelcoat,grain} from './vessel-paint'
 import type { Rain } from '../src/rain'
 import { Color, DoubleSide, Float32BufferAttribute, Mesh, MeshBasicNodeMaterial, Vector3 as V,
   type Node } from 'three/webgpu'
@@ -35,10 +38,7 @@ class Model extends Batch {
     points.forEach((p,i)=>this.tri(p,points[(i+1)%points.length],c,color))
   }
   box(center:V,x:number,y:number,z:number,tint:number){
-    const face=(h:number)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j])=>add(center,i*x/2,h,j*z/2))
-    const a=face(-y/2),b=face(y/2)
-    this.skin(a,b,tint)
-    for(const ring of [a,b])this.quad(ring[0],ring[1],ring[2],ring[3],tint)
+    bevel(this,center,x,y,z,tint)
   }
   line(points:V[],r:number,tint:number){
     for(let i=1;i<points.length;i++)this.rod(points[i-1],points[i],r,tint,r,6)
@@ -120,7 +120,7 @@ function shell(b:Model){
 }
 
 // Four chamfered corners carry the windscreen around onto the side windows.
-function cabin(b:Model){
+function cabin(b:Model,panes?:Model){
   const section=(y:number,w:number,back:number,bow:number,bevel:number)=>{
     const p=(x:number,z:number)=>v(x,y,z)
     return [p(-w+bevel,bow),p(w-bevel,bow),p(w,bow-bevel),p(w,back+bevel),
@@ -134,7 +134,22 @@ function cabin(b:Model){
   const roof=section(1.21,.521,-1.154,.452,.141)
   b.skin(foot,sill,ivory)
   b.skin(sill,low,orange)
-  b.skin(low,high,rubber)
+  if(!panes)b.skin(low,high,rubber)
+  else{
+    // Dash, instrument binnacle, steering wheel and a pair of seat backs.
+    // Leave air between the windows for parallax through the cabin.
+    b.box(v(0,.614,.427),.987,.184,.386,navy)
+    b.box(v(-.22,.726,.368),.338,.109,.19,coal)
+    for(const s of [-1,1])b.box(v(s*.229,.629,-.332),.37,.466,.118,navy)
+    const rim=[]
+    for(let j=0;j<=24;j++){
+      const a=tau*j/24
+      const p=v(-.22+.15*Math.cos(a),.691+.146*Math.sin(a),.202+.035*Math.sin(a))
+      rim.push(p)
+      if(!(j%8))b.rod(p,v(-.22,.691,.228),.009,steel)
+    }
+    b.line(rim,.014,rubber)
+  }
   b.skin(high,brow,navy)
   b.skin(brow,roof,ivory)
   b.close(roof,orange,.046)
@@ -146,7 +161,17 @@ function cabin(b:Model){
     const count=i%2===0?2:1
     for(let j=0;j<count;j++){
       const a=(j+.029)/count,c=(j+.971)/count
-      b.quad(at(a,.062,.009),at(c,.062,.009),at(c,.945,.009),at(a,.945,.009),glass)
+      if(panes){
+        const gasket=(l:number,r:number,bottom:number,top:number)=>
+          b.quad(at(l,bottom,0),at(r,bottom,0),at(r,top,0),at(l,top,0),rubber)
+        gasket(j/count,a,0,1)
+        gasket(c,(j+1)/count,0,1)
+        gasket(a,c,0,.062)
+        gasket(a,c,.945,1)
+      }
+      const pane=panes??b
+      const inset=panes?0:.009
+      pane.quad(at(a,.062,inset),at(c,.062,inset),at(c,.945,inset),at(a,.945,inset),glass)
       if(i===0){
         b.rod(at(a+.23,.02,.037),at(a+.11,.56,.037),.012,coal)
         b.rod(at(a+.11,.24,.039),at(a+.11,.84,.039),.01,rubber)
@@ -181,10 +206,10 @@ function cabin(b:Model){
   for(let i=0;i<8;i++)b.box(v((i-3.5)*.069,1.26,.406),.049,.056,.013,warm)
 }
 
-export function launchGeometry(){
+export function launchGeometry(panes?:Model){
   const b=new Model(3400)
   shell(b)
-  cabin(b)
+  cabin(b,panes)
   return b.finish()
 }
 
@@ -275,16 +300,23 @@ function clearCoat(style:WaterStyle){
     let rubber=abs(kind-2.)<.1;
     let glass=abs(kind-3.)<.1;
     let coat=select(select(.047+.19*wet,.018,rubber),.57,metal);
-    let horizon=reflected.y+.057*sin(13.*reflected.x+8.*reflected.z+.49*t);
-    let env=mix(sea,sky,smoothstep(-.07,.15,horizon));
+    let uv=vec2f(q.z+.49*q.x,q.y);
+    let fleck=chalk(uv*101.);
+    let salt=chalk(uv*vec2f(29.,4.)+.33*fleck);
+    let horizon=reflected.y+.017*(fleck-.5)+.057*sin(13.*reflected.x+8.*reflected.z+.49*t);
+    let env=mix(sea,sky,smoothstep(-.07,.15,horizon))+.32*sky*exp(-abs(horizon)*9.);
     let gloss=pow(nh,select(103.,245.,metal));
     let ambient=vec3f(.17,.19,.21)+(.32+.28*n.y)*sky+.21*sea;
     let contact=1.-smoothstep(.012,.145,abs(q.y-.469));
     let ao=1.-.37*contact*(1.-smoothstep(.39,.61,abs(q.x)));
     let direct=nl*key+vec3f(.53,.70,1.)*flash*(.55+.43*n.y);
-    var paint=tint*ao*(direct+ambient)*(1.-.15*wet);
+    let chalking=(.92+.12*fleck+.08*(salt-.5))*(1.-.21*wet);
+    var paint=tint*ao*(direct+ambient)*chalking;
+    paint+=vec3f(.035,.039,.04)*smoothstep(.54,.8,salt)*exp(-abs(q.y-.128)*11.);
     paint+=coat*(env*(.49+edge*.69)+key*gloss*3.);
     paint+=line*vec3f(.47,.62,.66);
+    let sides=topsides(paint,q,world,n,view,t,d,.43,sky,sea);
+    paint=mix(paint,sides,(1.-smoothstep(.35,.53,q.y))*select(0.,1.,kind<.5));
     if(glass){
       // Droplets travel down in local window coordinates, independent of yaw.
       let lane=(q.x+.91*q.z)*41.;
@@ -295,7 +327,7 @@ function clearCoat(style:WaterStyle){
       let band=smoothstep(-.061,.09,level);
       let glint=exp(-abs(level)*16.);
       let console=exp(-abs(q.y-.703)*19.)*(.24+.13*cos(q.z*34.));
-      let window=mix(.12*sea,.19*sky,band);
+      let window=mix(.15*sea,.41*sky,band);
       paint=window*(.67+.59*edge)+sky*glint*.23+key*gloss*1.4+vec3f(.27,.14,.045)*console;
       paint+=vec3f(.58,.76,1.)*(bead*.13+flash*(.18+.14*band));
     }
@@ -305,17 +337,30 @@ function clearCoat(style:WaterStyle){
       paint=tint*(${dusk?3.25:storm?2.39:1.42}+beacon*mark*4.);
     }
     return paint;
-  }`)
+  }`,[grain,gelcoat])
 }
 
-export function createLaunch(style:WaterStyle,rain?:Rain){
+function fitCabin(boat:Mesh,panes:Model,finish:MeshBasicNodeMaterial){
+  const helm=new Model(12000)
+  wheelhouseCrew(helm)
+  const crew=helm.finish().translate(0,-.895,-.81)
+  const windows=panes.finish()
+  const glazing=new MeshBasicNodeMaterial({transparent:true,depthWrite:false,side:DoubleSide,opacity:.58})
+  glazing.colorNode=finish.colorNode
+  boat.add(new Mesh(crew,finish),new Mesh(windows,glazing))
+  return ()=>{crew.dispose();windows.dispose();glazing.dispose()}
+}
+
+export function createLaunch(style:WaterStyle,rain?:Rain,high=true){
   const time=uniform(0)
   const finish=new MeshBasicNodeMaterial({side:DoubleSide})
   finish.colorNode=clearCoat(style)({world:positionWorld,q:positionGeometry,eye:cameraPosition,
     tint:attribute('color','vec3'),kind:attribute('coating','float'),t:time,
     rainWet:rain?.wetness??uniform(0),flash:rain?.flash??uniform(0)}) as Node<'vec3'>
   if(rain)finish.colorNode=rain.haze(finish.colorNode as Node<'vec3'>)
-  const boat=new Mesh(launchGeometry(),finish)
+  const panes=high?new Model(24):undefined
+  const boat=new Mesh(launchGeometry(panes),finish)
+  const releaseCabin=panes?fitCabin(boat,panes,finish):undefined
   boat.name='Coastal launch'
   const motor=outboardGeometry()
   const units=[-1,1].map(side=>{
@@ -338,6 +383,7 @@ export function createLaunch(style:WaterStyle,rain?:Rain){
       boat.removeFromParent()
       boat.geometry.dispose()
       motor.dispose()
+      releaseCabin?.()
       finish.dispose()
     },
   }

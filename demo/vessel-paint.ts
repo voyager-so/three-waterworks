@@ -1,7 +1,7 @@
 import {type Node,type MeshBasicNodeMaterial} from 'three/webgpu'
 import {normalWorld,positionGeometry,positionWorld,wgsl,wgslFn} from 'three/tsl'
 
-const grain=wgsl(`
+export const grain=wgsl(`
 fn chalk(p:vec2f)->f32{
   let i=floor(p);
   let xy=fract(p);
@@ -12,6 +12,53 @@ fn chalk(p:vec2f)->f32{
   let h=fract(u*(u+33.33)*(u+17.21));
   return mix(mix(h.x,h.y,f.x),mix(h.z,h.w,f.x),f.y);
 }`)
+
+// The dry scuffs belong to the enamel. The bright return travels with
+// the waves. Trace a reflected ray to the water, then use a family of
+// short gravity waves to focus the return into moving, broken ribbons.
+export const gelcoat=wgsl(`
+fn topsides(c:vec3f,q:vec3f,p:vec3f,n:vec3f,v:vec3f,t:f32,
+    level:f32,h:f32,sky:vec3f,sea:vec3f)->vec3f{
+  let uv=vec2f(q.z+.53*q.x,q.y);
+  let aa=length(fwidth(uv));
+  let grain=chalk(uv*137.);
+  let runs=chalk(uv*vec2f(21.,2.7));
+  let peel=(grain-.5)*(1.-smoothstep(.003,.018,aa));
+  let filth=.04*(runs-.5)+.016*peel;
+  let line=level/h+filth;
+  let wet=1.-smoothstep(.14,.56,line);
+  let r=reflect(-v,n);
+  let facing=saturate(dot(n,v));
+  let grazing=pow(1.-facing,5.);
+  let reach=clamp(level/max(.096,-r.y),0.,3.);
+  let u=p.xz+r.xz*reach;
+  let phase=vec3f(dot(u,vec2f(7.4,3.1))-8.9*t,dot(u,vec2f(-6.1,12.8))-11.8*t,
+      dot(u,vec2f(21.,6.))-14.65*t);
+  let slopes=sin(phase);
+  let focus=dot(slopes,vec3f(.51,.34,.15));
+  let band=abs(focus+.24*sin(8.*level+phase.y));
+  let filterWidth=min(.6,fwidth(focus));
+  let caustic=.063/(.063+band+filterWidth);
+  let y=r.y+.018*peel+.105*focus;
+  let ripple=mix(sea,sky,.095+.32*caustic);
+  let reflected=mix(ripple,sky,smoothstep(-.135,.085,y));
+  let brine=smoothstep(.51,.77,grain+runs*.17)*exp(-abs(q.y/h-.32+filth)*18.);
+  let drag=chalk(uv*vec2f(3.,174.));
+  let scuff=smoothstep(.66,.93,drag)*smoothstep(.48,.82,runs)*(1.-smoothstep(.005,.016,aa));
+  let base=c*(.96-.22*wet+.095*runs+.045*peel)+sky*(.026*brine+.034*scuff);
+  let bounce=exp(-1.56*max(.0,line))*(.16+1.81*caustic)*(.74+.26*slopes.y);
+  let flare=sky*(.012+.36*caustic)*exp(-abs(y)*8.);
+  // Folds form where neighbouring reflected rays converge. Compress
+  // their vertical spacing on the flared sides and soften subpixel folds.
+  let bands=phase+vec3f(18.,-14.,31.)*level+1.4*slopes.zxy;
+  let wave=sin(bands)*vec3f(1.22,.94,.68);
+  let det=(1.+wave.x+.46*wave.z)*(1.+wave.y+.54*wave.z)-.248*wave.z*wave.z;
+  let footprint=min(1.,fwidth(det));
+  let glimmer=.096/(.096+abs(det)+.46*footprint);
+  let returnLight=(.013+.23*glimmer)*sky*exp(-2.48*max(.0,line));
+  return base+returnLight+(.057+.25*wet+.43*grazing)*reflected+flare
+    +bounce*(.22*sea+.51*sky*base);
+}`,[grain])
 
 const salt=wgslFn(`fn salt(c:vec3f,q:vec3f,p:vec3f,n:vec3f,wear:f32)->vec3f{
   // Bleached enamel, streaks running down from the rail, salt at

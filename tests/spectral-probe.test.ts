@@ -161,3 +161,12 @@ test('the cutter probe follows the short-fetch storm and its crossing swell',()=
     assert.ok(result.variance>.98&&result.heightRMS<.09)
   }finally{sea.dispose()}
 })
+
+test('the hull probe recovers displaced points on a full gale',()=>{
+  const sea=waveBands(bluewaterPreset('gale'),true)
+  try{
+    const spectra=sea.bands.map(b=>b.spectrum)
+    const result=measure(spectra,locations(spectra,64),4096)
+    assert.ok(result.variance>.98&&result.heightRMS<.09)
+  }finally{sea.dispose()}
+})

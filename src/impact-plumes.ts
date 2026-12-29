@@ -52,7 +52,7 @@ function sitesFor(state:StorageBufferAttribute,w:number,h:number,dx:number){
 }
 
 const launch=wgslFn(`fn impactEvent(old:vec4f,c:vec4f,feed:vec4f,foam:vec4f,
-    wall:vec4f,t:f32,reset:f32,skip:f32)->vec4f{
+    wall:vec4f,t:f32,reset:f32,skip:f32,storm:f32)->vec4f{
   let age=t-old.x;
   let axis=wall.zw;
   let stage=c.w+c.x;
@@ -64,7 +64,9 @@ const launch=wgslFn(`fn impactEvent(old:vec4f,c:vec4f,feed:vec4f,foam:vec4f,
   let turbulence=saturate(foam.w+.36*foam.x);
   let load=max(max(toe,incoming),sqrt(19.62*head)*turbulence);
   let wet=smoothstep(.055,.33,c.x)*smoothstep(.05,.52,max(c.x,feed.x));
-  let power=wet*smoothstep(.83,4.26,load)*(.88+.12*turbulence);
+  // Store the impulse at impact so the arc survives the receding bore.
+  let jet=storm*smoothstep(2.4,3.32,stage)*smoothstep(1.56,3.24,load);
+  let power=wet*smoothstep(.83,4.26,load)*(.88+.12*turbulence)*(1.+.26*jet);
   if(reset<.5&&old.z>0.&&age<3.42){
     // Give a rising bore several frames to load the same jet. A latched
     // launch continues even after this part of the ledge has drained.
@@ -102,6 +104,58 @@ fn impactKick(p:vec2f,h:vec4f,n:vec2f)->vec3f{
 }
 `)
 
+// A wall jet feeds from the base while its head follows a ballistic
+// arc. Each cross section has its own launch time. Wind entrains the
+// tip first, pulling the column apart as the pressure falls.
+const column=wgslFn(`fn impactColumn(q:vec2f,h:vec4f,s:vec4f,g:vec4f,t:f32)->vec4f{
+  let elapsed=t-h.x;
+  if(h.z<=0.||elapsed<0.||elapsed>=3.42){return vec4f(0.);}
+  let p=impactOrigin(s,g);
+  let jet=impactKick(p,h,s.zw);
+  let knot=impactKnot(p,h.x);
+  let tangent=vec2f(-s.w,s.z);
+  let u=q.y+.5;
+  let feed=(1.-u)*(.76+.46*h.w);
+  let age=max(0.,elapsed-feed);
+  let speed=jet.y*(.57+.36*u+.057*sin(6.*u+29.*h.w)+.048*sin(q.x*5.+23.*h.w));
+  let y=age*(speed-4.905*age);
+  let travel=(1.-exp(-.48*age))/.48;
+  let fringe=sin(13.*u+36.*h.w-3.*age);
+  let radius=(2.2*g.z+.72*age)*(.95+.21*fringe+.22*sin(25.*u+17.*h.w));
+  let drift=vec2f(6.5,4.1)*(age-travel);
+  let xz=p+jet.xz*(.53+.27*knot)*travel+drift+tangent*(q.x*radius+.28*age*fringe);
+  let fade=smoothstep(.0,.13,age)*(1.-smoothstep(.45,1.26,age));
+  return vec4f(xz.x,h.y+y,xz.y,h.z*fade*(.24+.76*knot)*smoothstep(.0,.14,u));
+}`,[path])
+
+// Integrate an irregular cross section along the viewing chord.
+// One upstream density sample darkens the core and leaves a lit rim.
+const aerated=wgslFn(`fn sprayColumn(q:vec2f,age:f32,seed:f32,p:vec3f,eye:vec3f,sun:vec3f,
+    volume:texture_3d<f32>,smp:sampler)->vec4f{
+  let drift=vec3f(1.7,5.4,1.5)*age;
+  let axis=(p-drift)*vec3f(.32,.23,.32)+vec3f(.12*q.x,.18*q.y,.13*seed);
+  let a=textureSampleLevel(volume,smp,axis,0.);
+  let b=textureSampleLevel(volume,smp,axis*vec3f(2.68,2.13,1.)+.12*a.rgb,0.);
+  let fuzz=textureSampleLevel(volume,smp,axis*vec3f(6.,5.,1.)+.16*b.gba,0.);
+  let rib=abs(q.x*2.-1.+1.04*(a.r-.5)+.73*(b.b-.5));
+  let chord=sqrt(saturate(1.-rib*rib));
+  let head=smoothstep(.38,1.,q.y);
+  let edge=(1.-smoothstep(.69,1.,abs(q.x*2.-1.)))*(1.-smoothstep(.81,1.,q.y));
+  let crumble=smoothstep(4.,13.,p.y);
+  let mass=.37*a.g+.42*b.r+.43*fuzz.b+.31*chord-.19*head-.13*age
+    +(.12+.29*crumble)*(fuzz.a-.51)-.17*crumble;
+  let shadow=textureSampleLevel(volume,smp,axis+.085*sun,0.).g;
+  // The last water to leave the wall has no coherent core.
+  // Break up isolated spans before their silhouettes reveal the grid.
+  let drain=smoothstep(.83,1.68,age);
+  let voids=.39*drain+.23*abs(rib)+.13*(1.-edge);
+  let depth=chord*edge*smoothstep(.39,.79,mass-voids+.46*(fuzz.r-.5));
+  let light=exp(-1.95*shadow*depth);
+  let rim=pow(saturate(dot(normalize(p-eye),sun)),3.);
+  let color=vec3f(.15,.24,.29)+vec3f(.89,1.,1.04)*(.52+.84*fuzz.g)*light*(1.+rim*.51);
+  return vec4f(color,1.-exp(-1.73*depth));
+}`)
+
 // Time runs down the ribbon. A short burst leaves a progressively wider,
 // serrated crest and tears away from its root as the source subsides.
 const ribbon=wgslFn(`fn impactRibbon(q:vec2f,h:vec4f,s:vec4f,g:vec4f,t:f32)->vec4f{
@@ -137,6 +191,7 @@ const film=wgslFn(`fn impactFilm(p:vec3f,eye:vec3f,q:vec2f,age:f32,seed:f32,
   let fringe=abs(2.*q.x-1.);
   let tear=.41*a.r+.18*a.b+.19*b.g+.15*fine.r+.16*b.b;
   let veil=smoothstep(.23,.52,tear-.21*fringe-.13*q.y-.11*age);
+  if(veil<=0.){return vec4f(0.);}
   let rim=pow(saturate(dot(ray,sun)),4.);
   let lace=smoothstep(.11,.39,abs(b.r-.55)+.15*fine.b);
   let foam=saturate(.23+.61*q.y+.51*lace+.18*(fine.r-.48));
@@ -149,24 +204,27 @@ const film=wgslFn(`fn impactFilm(p:vec3f,eye:vec3f,q:vec2f,age:f32,seed:f32,
 }`)
 
 const parcels=128
-const spray=wgslFn(`fn impactParcel(q:vec2f,id:u32,h:vec4f,s:vec4f,g:vec4f,t:f32,cam:mat4x4f)->vec4f{
+const spray=wgslFn(`fn impactParcel(q:vec2f,id:u32,h:vec4f,s:vec4f,g:vec4f,t:f32,cam:mat4x4f,storm:f32)->vec4f{
   let elapsed=t-h.x;
   if(h.z<=0.||elapsed<0.||elapsed>3.42){return vec4f(0.);}
   var hash=vec4u(id)*vec4u(747796405u,2246822519u,1274126177u,3266489917u)+2891336453u;
   hash=(hash^(hash>>vec4u(16u)))*2246822519u;
   let r=vec4f(hash^(hash>>vec4u(13u)))*(1./4294967296.);
   let slot=id%128u;
+  // Neighbouring launch sites share a broad mist envelope. Use two
+  // low-density parcels per site and keep the fine jets independent.
+  if(storm>.5&&slot>1u&&slot<10u){return vec4f(0.);}
   let mist=slot<10u;
-  let fleck=slot<24u;
+  let fleck=slot<select(24u,37u,storm>.5);
   let age=elapsed-r.z*.69;
   if(age<=0.){return vec4f(0.);}
   let p=impactOrigin(s,g);
   let jet=impactKick(p,h,s.zw);
   let core=impactKnot(p,h.x);
   let speed=jet.y*(.69+.46*r.y-.19*r.z);
-  let lateral=jet.xz+(r.xw-.5)*vec2f(4.9,3.81);
+  let lateral=jet.xz+(r.xw-.5)*vec2f(4.9,3.81)*mix(1.,.35+1.05*r.z,storm);
   let wind=vec2f(7.8,4.96)+vec2f(1.61,.65)*sin(3.7*p.y-2.3*p.x+.8*age);
-  let drag=select(.62,1.06+.44*r.z,mist);
+  let drag=select(.62-storm*.39*select(0.,1.,fleck),1.06+.44*r.z,mist);
   let travel=(1.-exp(-drag*age))/drag;
   let eddy=sin(4.6*age+2.95*p.x+2.17*p.y);
   let xz=p+lateral*travel+wind*(age-travel)+g.z*(r.zw-.5)
@@ -183,22 +241,35 @@ const spray=wgslFn(`fn impactParcel(q:vec2f,id:u32,h:vec4f,s:vec4f,g:vec4f,t:f32
   let axis=plane/max(.01,length(plane));
   let size=select(select(.007+.019*r.x*r.x,.027+.114*r.w*r.w,fleck),.41+.61*age+.29*r.x,mist);
   let stretch=select(.089*length(plane),.64,mist);
-  let local=q+stretch*axis*dot(axis,q);
-  let point=centre+(local.x*cam[0].xyz+local.y*cam[1].xyz)*size*sqrt(fade);
-  return vec4f(point,fade*h.z*(.075+.925*core)*select(select(.83,.58,fleck),.034,mist));
+  // Exposure stretches rain along projected travel. The coarse parcels
+  // are fingers of a sheet with a narrow cross section, even at the apex.
+  let thin=smoothstep(4.,15.,y);
+  let width=select(select(.48,mix(.53,.11,thin),fleck),.39,mist);
+  let spread=select(select(.36+1.22*r.y*r.y,.46+1.79*r.x*r.x,fleck),.85,mist);
+  let streak=select(min(2.6,select(.14,.071,fleck)*length(plane)),.76,mist);
+  let torn=axis*q.y*(width+streak)+vec2f(axis.y,-axis.x)*q.x*width;
+  let local=mix(q+stretch*axis*dot(axis,q),torn,storm);
+  let point=centre+(local.x*cam[0].xyz+local.y*cam[1].xyz)*size*sqrt(fade)*mix(1.,spread,storm);
+  return vec4f(point,fade*h.z*(.075+.925*core)*select(select(.83,.58,fleck),mix(.034,.048,storm),mist));
 }`,[path])
 
 const veil=wgslFn(`fn impactVeil(q:vec2f,seed:f32,slot:f32,age:f32,p:vec3f,eye:vec3f,
-    sun:vec3f,volume:texture_3d<f32>,smp:sampler)->vec4f{
+    sun:vec3f,volume:texture_3d<f32>,smp:sampler,storm:f32)->vec4f{
   let d=dot(q,q);
   if(d>=1.){return vec4f(0.);}
   let edge=1.-d;
   let rim=pow(saturate(dot(normalize(p-eye),sun)),5.);
   var density=1.;
-  if(slot<24.){
+  if(slot<mix(24.,37.,storm)){
     let st=vec3f(.46*q+fract(seed*vec2f(.618034,.31018)),fract(seed*.2431)+.19*age);
     let a=textureSampleLevel(volume,smp,st,0.);
     density=smoothstep(.21,.74,a.r+.42*a.g-.29*d)*(.47+.81*a.b);
+    if(storm>.5&&slot>=10.){
+      let grain=textureSampleLevel(volume,smp,st*vec3f(4.6,1.44,2.)+.082*a.gba,0.);
+      let fibres=textureSampleLevel(volume,smp,st*vec3f(2.1,.68,1.)+.061*grain.rgb,0.);
+      let pores=smoothstep(.29,.64,.53*a.r+.32*grain.g+.28*grain.a-.27*d);
+      density=pores*sqrt(1.-d)*(.22+1.36*smoothstep(.42,.72,fibres.g+.17*grain.b));
+    }
     if(slot<10.){
       // A wind-sheared turbulent density field shared across billboards
       // keeps the mist continuous as individual parcels cross.
@@ -216,12 +287,13 @@ const veil=wgslFn(`fn impactVeil(q:vec2f,seed:f32,slot:f32,age:f32,p:vec3f,eye:v
  * state and foam buffers. update() then prepare() once per simulated frame.
  * Zero relief is allowed and results in no draws or compute submissions. */
 export function createImpactPlumes(scene:Scene,source:RiverSource,
-    options:RiverLayout & {lighting?:WaterLightingOptions}={}){
+    options:RiverLayout & {lighting?:WaterLightingOptions;windTorn?:boolean}={}){
   const {state,foam}=source
   const {width,height,dx,grid:layout}=riverLayout(source,options)
   const {n,buffer}=sitesFor(state,width,height,dx)
   const time=uniform(0),reset=uniform(1),skip=uniform(0),grid=uniform(layout)
   const events=new StorageBufferAttribute(Math.max(1,n),4)
+  const storm=float(Number(!!options.windTorn))
   const wall=storage(buffer,'vec4').toReadOnly()
   const water=storage(state,'vec4').toReadOnly(),air=storage(foam,'vec4').toReadOnly()
   const write=storage(events,'vec4'),read=storage(events,'vec4').toReadOnly()
@@ -230,7 +302,7 @@ export function createImpactPlumes(scene:Scene,source:RiverSource,
     const s=wall.element(i).toVar()
     const toe=uint(s.x),head=uint(s.y)
     const current=write.element(i)
-    current.assign(launch(current,water.element(toe),water.element(head),air.element(toe),s,time,reset,skip))
+    current.assign(launch(current,water.element(toe),water.element(head),air.element(toe),s,time,reset,skip,storm))
   })().compute(Math.max(n,1)).setName('Latch cliff impact plumes')
 
   const noise=noiseVolume(),volume=texture3D(noise)
@@ -247,11 +319,11 @@ export function createImpactPlumes(scene:Scene,source:RiverSource,
     const j=sheet?id:id.div(uint(parcels))
     const h=read.element(j),s=wall.element(j)
     const args={q:positionGeometry.xy,h,s,t:time,g:grid}
-    const pos=(sheet?ribbon(args):spray({...args,id,cam:cameraWorldMatrix})) as Node<'vec4'>
+    const pos=(sheet?(options.windTorn?column:ribbon)(args):spray({...args,id,cam:cameraWorldMatrix,storm})) as Node<'vec4'>
     const sun=bindLighting(options.lighting)?.sun??vec3(-.6,.32,-.73).normalize()
     const common={sun,p:positionWorld,eye:cameraPosition,volume,smp:volume,age:time.sub(varying(h.x))}
-    const color=(sheet?film({...common,q:uv(),seed:varying(h.w)}):
-      veil({...common,q:uv().mul(2).sub(1),seed:varying(float(id)),slot:varying(float(id.mod(uint(parcels))))})) as Node<'vec4'>
+    const color=(sheet?(options.windTorn?aerated:film)({...common,q:uv(),seed:varying(h.w)}):
+      veil({...common,storm,q:uv().mul(2).sub(1),seed:varying(float(id)),slot:varying(float(id.mod(uint(parcels))))})) as Node<'vec4'>
     material.positionNode=pos.xyz
     material.colorNode=color.xyz
     lightSpray(material,options.lighting)

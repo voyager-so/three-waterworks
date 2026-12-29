@@ -46,17 +46,22 @@ function initialize(probe:Probe,t:number,track:VesselTrack){
 }
 type State=ReturnType<typeof initialize>
 
-function advance(probe:Probe,s:State,t:number,track:VesselTrack):State{
+function advance(probe:Probe,s:State,t:number,track:VesselTrack,gale:boolean):State{
   const target=water(probe,t,track)
   // Three semi-implicit damped spring modes. Relative damping follows the
   // moving waterplane. Absolute damping suppresses short-wave chatter.
   const spring=(key:'heave'|'pitch'|'roll',v:number,omega:number,damping:number)=>{
     const encounter=(target[key]-s.target[key])*rate
-    return omega*omega*(target[key]-s[key])+2*damping*omega*(.68*encounter-v)
+    return omega*omega*(target[key]-s[key])+2*damping*omega*((gale?.18:.68)*encounter-v)
   }
-  const dh=s.dh+dt*Math.max(-9.81,Math.min(22,spring('heave',s.dh,5.3,.86)))
-  const dp=s.dp+dt*limit(spring('pitch',s.dp,5.7,.78),4)
-  const dr=s.dr+dt*limit(spring('roll',s.dr,4.5,.72),4)
+  // Ram pressure only acts on entry. As the forefoot emerges there
+  // is no support to pull the bow down onto the next wave.
+  const immersion=target.bow-s.heave+keel*Math.sin(s.pitch)
+  const entry=(target.bow-s.target.bow)*rate-s.dh+s.dp*keel*Math.cos(s.pitch)
+  const pressure=gale?smooth(-.32,.41,immersion)*smooth(.36,4.8,entry):0
+  const dh=s.dh+dt*Math.max(-9.81,Math.min(22,spring('heave',s.dh,gale?3.45:5.3,gale?.68:.86)+pressure*6.2))
+  const dp=s.dp+dt*limit(spring('pitch',s.dp,gale?3.15:5.7,gale?.51:.78)-pressure*1.74,4)
+  const dr=s.dr+dt*limit(spring('roll',s.dr,gale?2.82:4.5,gale?.42:.72),4)
   const heave=s.heave+dh*dt
   const pitch=s.pitch+dp*dt
   const roll=s.roll+dr*dt
@@ -65,14 +70,14 @@ function advance(probe:Probe,s:State,t:number,track:VesselTrack):State{
   const clearance=heave-keel*Math.sin(pitch)-target.bow
   const closing=(target.bow-s.target.bow)*rate-dh+dp*keel*Math.cos(pitch)
   const slam=smooth(.32,2.9,closing)*(1-smooth(-.03,.43,clearance))
-  const impact=Math.max(slam,s.impact*Math.exp(-dt*5.8))
+  const impact=Math.max(slam,pressure,s.impact*Math.exp(-dt*(gale?3.5:5.8)))
   return {target,heave,pitch,roll,dh,dp,dr,impact,bow:target.bow}
 }
 
 /** Prescribed helm and speed for a 14 m rescue cutter. The root's local
  * +Z points toward the bow and Y=0 is the loaded waterline. Five buoyancy
  * stations drive heave, pitch and roll. Time is absolute, in seconds. */
-export function createVesselMotion(root:Object3D,probe:Probe,turn=radius){
+export function createVesselMotion(root:Object3D,probe:Probe,turn=radius,gale=false){
   if(!Number.isFinite(turn)||turn<=0)throw RangeError('Invalid turn radius')
   const course=(t:number)=>route(t,turn)
   let tick=0
@@ -85,12 +90,12 @@ export function createVesselMotion(root:Object3D,probe:Probe,turn=radius){
       if(!a||!b||next<tick||next>tick+rate){
         tick=next-rate
         a=initialize(probe,tick*dt,course(tick*dt))
-        b=advance(probe,a,(tick+1)*dt,course((tick+1)*dt))
+        b=advance(probe,a,(tick+1)*dt,course((tick+1)*dt),gale)
       }
       while(tick<next){
         tick++
         a=b
-        b=advance(probe,a,(tick+1)*dt,course((tick+1)*dt))
+        b=advance(probe,a,(tick+1)*dt,course((tick+1)*dt),gale)
       }
       const f=t*rate-next
       const {x,z,vx,vz,heading}=course(t)
@@ -107,12 +112,12 @@ export function createVesselMotion(root:Object3D,probe:Probe,turn=radius){
 
 /** For a live helm we only know the current position. Integrate at 30 Hz and
  * interpolate one tick behind so a throttle change never rewrites history. */
-export function createLiveVessel(root:Object3D,probe:Probe,initial:VesselTrack){
+export function createLiveVessel(root:Object3D,probe:Probe,initial:VesselTrack,gale=false){
   let current=initialize(probe,0,initial),previous=current
   return {
     tick(t:number,track:VesselTrack){
       previous=current
-      current=advance(probe,current,t,track)
+      current=advance(probe,current,t,track,gale)
     },
     display(track:VesselTrack,f:number){
       const {x,z,vx,vz,heading}=track

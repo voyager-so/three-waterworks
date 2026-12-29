@@ -1,3 +1,4 @@
+import { createPlants,shadePlants,type Plant } from './plants'
 import { AdditiveBlending, Color, DoubleSide, Mesh, MeshBasicMaterial, MeshBasicNodeMaterial,
   Vector3 as V, type Node, type Scene } from 'three/webgpu'
 import { attribute, cameraPosition, positionWorld, wgslFn } from 'three/tsl'
@@ -22,9 +23,11 @@ const moonlight=wgslFn(`fn inletShade(p:vec3f,eye:vec3f,c:vec3f)->vec3f{
   let haze=mix(vec3f(.008,.017,.041),vec3f(.035,.058,.105),pow(front,5.));
   let veil=1.-exp(-max(0.,distanceM-29.)*.0076*(1.27-.46*smoothstep(0.,20.,p.y)));
   let grain=.93+.11*cos(1.47*p.x-.33*p.z+sin(2.3*p.y))+.085*sin(3.61*p.z+.74*p.y);
-  let fill=vec3f(.016,.029,.062)*(.72+.28*n.y);
+  let fill=vec3f(.033,.048,.096)*(.72+.28*n.y);
   let side=vec3f(.123,.193,.338)*lunar;
-  let stone=c*grain*(fill+side);
+  let occupied=1.-smoothstep(51.,83.,distanceM);
+  let spill=exp(-abs(p.y-2.3)*.73)*occupied;
+  let stone=c*grain*(fill+side+vec3f(.071,.029,.009)*spill);
   let lit=select(stone,c,c.r>.72);
   return mix(lit,haze,veil);
 }`)
@@ -43,7 +46,7 @@ export function createNightInlet(scene:Scene){
       const a=start+(end-start)*i/cols
       const toe=saturate(Math.min(i,cols-i)*21/cols)
       const slope=.19+.42*bell(a-peak,.16)+.23*bell(a-peak-.106,.065)+.15*bell(a-peak+.22,.097)
-      const shoulder=slope+.017*ridge(a*37.4)+.009*ridge(a*77.3)+.079*ridge(a*4.23)+.045*ridge(a*9.12)+.02*ridge(a*21.73)
+      const shoulder=slope+.006*ridge(a*132.76)+.009*ridge(a*57.72)+.017*ridge(a*37.4)+.009*ridge(a*77.3)+.079*ridge(a*4.23)+.045*ridge(a*9.12)+.02*ridge(a*21.73)
       const row:V[]=[]
       for(let j=0;j<=bands;j++){
         const t=j/bands
@@ -67,29 +70,10 @@ export function createNightInlet(scene:Scene){
   rim(-2.68,-.375,88,55,48,-.829,258)
   rim(1.685,4.29,67,48,22,3.17,189)
 
-  // Leaning palms, with split feather silhouettes and independent crown angles.
-  function palm(base:V,h:number,tilt:number){
-    const stem=(u:number)=>base.clone().add(radial(tilt,h*(.66*u-.35*u*u),h*u))
-    for(let i=0;i<5;i++)b.rod(stem(.2*i),stem(.2*i+.2),.173-.016*i,basalt,.157-.016*i,5)
-    const top=stem(1)
-    for(let i=0;i<11;i++){
-      const a=i*2.4+tilt,reach=h*(.24+rand()*.144),lift=.98-.067*i+rand()*.41
-      const leaf=(t:number,w:number)=>top.clone().add(radial(a,reach*t,reach*t*(lift-t)))
-        .add(radial(a+PI/2,w*reach,0))
-      for(let j=0;j<6;j++){
-        const t=j/6
-        const u=leaf(t,0),v=leaf(t+1/6,0)
-        for(const s of [-1,1]){
-          const split=rand()
-          const w=s*(.024+.138*sin((t+.06)*PI))
-          const p=leaf(t+.071+.06*split,w),q=leaf(t+.219,j===5?0:w*(.61+.32*split))
-          p.y-=reach*(.04+.13*split)
-          q.y-=reach*(.07+.037*split)
-          b.quad(u,p,q,v,i%4?0x384634:0x536343)
-        }
-      }
-    }
-  }
+  const windows:V[]=[]
+  const grove:Plant[]=[]
+  let seedling=319
+  const leaf=()=> (seedling=Math.imul(seedling,1664525)+1013904223>>>0)/4294967296
   function lamp(p:V,a:number,w:number,h:number){
     const spot=(u:number,y:number)=>p.clone().add(radial(a+PI/2,u,y))
     const amber=new Color(1.74,.48+rand()*.46,.117).multiplyScalar(.51+.73*rand())
@@ -97,6 +81,7 @@ export function createNightInlet(scene:Scene){
     // A faint coloured spill outlives the hot core. Taper it radially
     // rather than interpolating a single bright vertex to the perimeter.
     const center=p.clone().add(radial(a,-.083,h*.5))
+    if(w>.11)windows.push(center)
     const size=.75+1.4*w
     const point=(i:number,r:number)=>center.clone().add(radial(a+PI/2,r*size*cos(i*PI/6),r*size*sin(i*PI/6)))
     const tint=amber.clone().multiply(new Color(.19,.113,.047))
@@ -113,7 +98,7 @@ export function createNightInlet(scene:Scene){
       }
     }
   }
-  function village(start:number,arc:number,shore:number,count:number){
+  function village(start:number,arc:number,shore:number,count:number,layout:number){
     const radius=(a:number)=>shore+3.6*sin(a*13)+2.51*cos(22*a)+.65*sin(a*53)
     const elevation=(a:number)=>saturate((a-start)*9)*saturate((start+arc-a)*9)
     const bank=(a:number,j:number)=>{
@@ -125,10 +110,15 @@ export function createNightInlet(scene:Scene){
       const a=start+arc*i/120,d=a+arc/120
       for(let j=0;j<6;j++)b.quad(bank(a,j),bank(d,j),bank(d,j+1),bank(a,j+1),j<2?ash:moss)
       b.quad(bank(a,6),bank(d,6),radial(d,radius(d)+22,-2),radial(a,radius(a)+22,-2),moss)
-      if(i%3===1&&i>3&&i<116){
-        palm(bank(a,2+Math.floor(rand()*4)).add(new V(0,-.27,0)),4.1+rand()*6.8,a+PI*(.5+rand()))
+      if(i>2&&i<118&&abs(sin(a))*(radius(a)+8)>18){
+        const h=3.7+2.11*sin(19*a)+1.07*cos(41*a)+leaf()*3.23
+        if(i%3===1)grove.push({kind:'island',root:bank(a,leaf()<.48?5:6).add(new V(0,-.66,0)),height:h})
+        if(leaf()<.53)grove.push({kind:'sumac',root:bank(a,4).add(new V(0,-.34,0)),height:1.6+3*leaf(),width:1.36})
       }
     }
+    // Independent layout seeds keep the lanterns and the open channel
+    // in place as the vegetation changes.
+    seed=layout
     for(let i=0;i<count;i++){
       const a=start+.094+i*(arc-.186)/(count-1)+.025*(rand()-.5)
       const terrace=rand()**2
@@ -158,19 +148,24 @@ export function createNightInlet(scene:Scene){
       }
     }
   }
-  village(.339,1.07,41,7)
-  village(-1.265,.974,64,9)
-  village(2.48,.856,52,5)
+  village(.339,1.07,41,7,679527339)
+  village(-1.265,.974,64,9,3609312567)
+  village(2.48,.856,52,5,4183735229)
   const rock=new MeshBasicNodeMaterial({side:DoubleSide})
   rock.colorNode=moonlight({p:positionWorld,eye:cameraPosition,c:attribute('color','vec3')}) as Node<'vec3'>
   const islands=new Mesh(b.geometry(false),rock)
+  const sun=new V(-.55,.36,-.74).normalize()
+  shadePlants(islands.geometry,grove,sun)
+  const plants=createPlants(scene,grove,{sun,key:new Color(.046,.086,.19),fill:new Color(.017,.031,.059),
+    haze:new Color(.013,.026,.055),density:.005,clear:29})
   const flare=new MeshBasicMaterial({vertexColors:true,side:DoubleSide,transparent:true,
     depthWrite:false,blending:AdditiveBlending,forceSinglePass:true})
   const lights=new Mesh(glow.geometry(false),flare)
   islands.name='Volcanic inlet'
   lights.name='Village lanterns'
   scene.add(islands,lights)
-  return {dispose(){
+  return {windows,ready:plants.ready,update:plants.update,dispose(){
+    plants.dispose()
     scene.remove(islands,lights)
     islands.geometry.dispose()
     lights.geometry.dispose()

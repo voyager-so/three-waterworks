@@ -34,6 +34,10 @@ Screen-space refraction cannot reveal hidden surfaces, offscreen geometry or tra
 
 Enable `volumetricSky: true` to use the offshore cloud volume on the analytic sea. The style selects the weather and the analytic sun vector controls the disc, cloud lighting and glints. When the planar pass is active it captures the clouds, with the atmospheric haze model at the edge of its field of view. Without that pass the water evaluates a shorter cloud march along the reflected swell ray. The compact default path uses no cloud volume.
 
+### Matching a local reflection to the waves
+
+Use `ocean.opticalNormal` in a fragment node on `ocean.mesh.material`. This world-space unit vector includes the interaction field and the resolved short waves. A custom hull reflection can use `reflect(normalize(positionWorld.sub(cameraPosition)), ocean.opticalNormal)` from `three/tsl` to follow the same facets as the sun glints. The node uses mesh varyings and screen derivatives. For buoyancy or CPU queries use `ocean.sample(x, z)`.
+
 ### Filtered short waves
 
 With swell enabled, `createOcean` adds two FFT tiles at grid sizes ≥193 and mesh densities ≥3, including medium, high and ultra. Set `windRipples: false` to disable them or `ripples: true` to force them on. The analytic swell still supplies all background displacement, shoaling and probe heights. Below its shortest 1.1 m wave, two rotated tiles cover 10 cm–1.1 m and 5 mm–10 cm. They integrate the [Elfouhaily spectrum](OCEAN.md#short-waves) at a fixed 100 km fetch and add their independent slope variances. The tile grids are 256², or 512² at interaction size ≥385. Wind is fixed by style at 6, 8 or 15 m/s for reef, sunset or storm. A gust field, surface slope and foam modulate the strength, including the disturbance around a hull. Reflection, scattering and glints share the resolved slope. Transmission samples the broader FFT tile over a 4.5 cm patch. This limits the motion of the refracted hit without blurring the bed colour. Caustics use the same filtered ray to estimate the receiver footprint. Filtered variance widens the glints.

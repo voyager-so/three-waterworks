@@ -156,6 +156,16 @@ test('droplet fans follow dense jets from the same clock and stay within the plu
     assert.ok(jet.vz>0&&jet.vy>0)
     if(jet.vy>3)high++
     if(jet.vz>2.5)low++
+    // The secondary fan rises above the heavy fragments but must
+    // still fit the gravitational potential of the same falling lip.
+    const first=jets.length*28+22*i
+    for(let j=first;j<first+22;j++){
+      assert.ok(Math.abs(birth.getX(j)-jet.x)<.00001)
+      assert.ok(Math.abs(birth.getW(j)-jet.offset)<.00001)
+      const speed=Math.hypot(kick.getX(j),kick.getY(j),kick.getZ(j))
+      assert.ok(speed*speed<=19.62*tip.height)
+      assert.ok(kick.getY(j)>=speed*.7)
+    }
     const origin=3*i+Math.ceil(i/3)
     for(let j=28*i;j<28*(i+1);j++){
       assert.equal(air.getX(origin),birth.getX(j))
@@ -169,4 +179,29 @@ test('droplet fans follow dense jets from the same clock and stay within the plu
   }
   assert.ok(high>40&&low>40)
   effects.dispose()
+})
+
+test('each aerated pocket spans its own optical chord without a shared surface',()=>{
+  for(const high of [false,true]){
+    const scene=new Scene(),effects=createSurfEffects(scene,undefined,high)
+    const roller=scene.getObjectByName('Breaking foam roller')
+    assert.ok(roller instanceof Mesh)
+    assert.equal(roller.material.depthWrite,false)
+    const geo=roller.geometry,p=geo.getAttribute('position'),parcel=geo.getAttribute('parcel')
+    assert.equal(geo.index.count,6*p.count/4)
+    for(let k=0;k<p.count;k+=4){
+      for(let j=0;j<6;j++)assert.equal(geo.index.getX(6*k/4+j)>>2,k/4)
+      for(let j=k;j<k+4;j++){
+        assert.equal(p.getX(j),p.getX(k))
+        assert.equal(Math.abs(p.getY(j)),1)
+        assert.equal(Math.abs(p.getZ(j)),1)
+        assert.equal(parcel.getZ(j),parcel.getZ(k))
+        assert.ok(parcel.getZ(j)>0)
+      }
+    }
+    const before=parcel.array.slice()
+    for(const t of [1.36,-7.2,41,1.36])effects.update(t,true)
+    assert.deepEqual(parcel.array,before)
+    effects.dispose()
+  }
 })

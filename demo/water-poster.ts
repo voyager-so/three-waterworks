@@ -1,5 +1,5 @@
 const posters=import.meta.glob<string>(
-  '../site/public/thumbs/{airlift,ballast,bath,beacon,cargo,cascade,coast,dive,flats,flood,flume,ford,ice,night,offshore,passage,port,race,reef,rescue,river,sail,storm,sunset,surf,tank,tide}.webp',
+  '../site/public/thumbs/{airlift,ballast,bath,beacon,cargo,cascade,coast,dive,flats,flood,flume,ford,galleon,ice,night,offshore,passage,port,race,reef,rescue,river,sail,storm,sunset,surf,tank,tide}.webp',
   {eager:true,import:'default',query:'?url'},
 )
 export function showWaterPoster(id:string,name:string){

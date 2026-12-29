@@ -152,3 +152,23 @@ test('suspended sand uses mg/L and attenuates each metre of travel',async()=>{
   assert.ok(Math.exp(-2*broken*.01)>.96)
   assert.ok(Math.exp(-2*broken)<.04)
 })
+
+test('swash keeps a coarse and a fine network together with darker pores and raised rims',async()=>{
+  const {swashTexture}=await import('../src/coast/swash')
+  const a=swashTexture(),b=swashTexture()
+  try{
+    assert.notEqual(a,b)
+    assert.equal(a.image.data,b.image.data)
+    assert.ok(a.generateMipmaps)
+    const {width,height,data}=a.image
+    assert.ok(data)
+    const dark=[0,0,0,0],bright=[0,0,0,0],variation=[0,0]
+    for(let i=0;i<data.length;i++){
+      if(data[i]<64)dark[i%4]++
+      if(data[i]>192)bright[i%4]++
+      if(i%4<2&&i>=4)variation[i%4]+=Math.abs(data[i]-data[i-4])
+    }
+    for(const count of [...dark,...bright])assert.ok(count>width*height*.08)
+    assert.ok(variation[1]>3*variation[0])
+  }finally{a.dispose();b.dispose()}
+})

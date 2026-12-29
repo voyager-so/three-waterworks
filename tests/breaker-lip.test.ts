@@ -49,7 +49,19 @@ test('strip indices cover both cycles and seeking restores every control and slo
   const half=g.attributes.position.count/2
   const index=g.index!
   assert.ok(half*2>65535)
-  assert.equal(index.getX(index.count-1),2*half-1)
+  // The inner wall, including the last vertex, now draws before the lip.
+  const at=index.array.indexOf(2*half-1)
+  assert.ok(at>=index.count/2&&at<index.count-1)
+  const seen=new Set<number>()
+  const cols=g.attributes.position.count/(2*(segments+1))
+  for(let i=0;i<index.count;i+=6){
+    const j=index.getX(i)
+    assert.ok(j%cols<cols-1)
+    assert.ok(!seen.has(j))
+    seen.add(j)
+    assert.equal(index.getX(i+5),j+cols+1)
+  }
+  assert.equal(seen.size,2*segments*(cols-1))
   for(let i=0;i<index.count;i++){
     const j=index.getX(i)
     if(i<index.count/2?j>=half:j<half||j>=2*half)assert.fail('cross-cycle triangle')
@@ -65,5 +77,52 @@ test('strip indices cover both cycles and seeking restores every control and slo
   for(const i of [center,center+1]){
     const dz=(a[i+4*stride]-a[i-4*stride])*segments/(4*26)
     assert.ok(Math.abs(a[i+2]-dz)<1e-6)
+  }
+})
+
+test('successive sets change the crown without detaching the lip from the spray',()=>{
+  const a=new Float32Array(8*stride*(segments+1)),b=a.slice()
+  writeStrips(a,.27)
+  writeStrips(b,8.27)
+  let variation=0
+  for(let j=0;j<=segments;j++){
+    const k=j*4*stride
+    variation+=Math.abs(a[k+17]-b[k+17])
+    assert.equal(a[k+40],b[k+40])
+    assert.equal(a[k+41],b[k+41])
+    assert.ok(a[k+17]-a[k+41]>=.148*a[k+1])
+  }
+  assert.ok(variation/segments>.012)
+})
+
+test('neighboring sections throw at different rates while sharing the same release clock',()=>{
+  const phases=[]
+  for(let i=-100;i<=100;i++){
+    const x=i*.12
+    let lo=.55,hi=.67
+    for(let n=0;n<16;n++){
+      const mid=(lo+hi)/2,profile=profileAtPhase(x,mid)
+      if(lipFromProfile(profile,x).y>profile.height*.5)lo=mid
+      else hi=mid
+    }
+    phases.push(lo)
+  }
+  assert.ok(Math.max(...phases)-Math.min(...phases)>.01)
+  for(let i=1;i<phases.length;i++)assert.ok(Math.abs(phases[i]-phases[i-1])<.017)
+})
+
+test('the incident ridge tapers on both shoulders without following individual torn fingers',()=>{
+  const a=new Float32Array(stride*4)
+  for(const t of [0,7,13,17,24,36,41]){
+    // Compare sections at the same local phase to remove the peel delay.
+    const ridge=Array.from({length:121},(_,i)=>{
+      const x=i*.25-15
+      profileColumn(a,0,x,profileAtPhase(x,.56),t)
+      return a[17]
+    })
+    assert.ok(ridge[60]>Math.max(ridge[0],ridge[120])+.18)
+    const length=ridge.slice(1).reduce((sum,h,i)=>sum+Math.abs(h-ridge[i]),0)
+    const rise=2*Math.max(...ridge)-ridge[0]-ridge[120]
+    assert.ok(length<rise*1.8,'excess short crests at '+t)
   }
 })

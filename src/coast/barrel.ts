@@ -37,9 +37,8 @@ export function barrelField({state,size,dx,half,tick,air,direction}:CoastField,a
     const uv=q.round().clamp(0,size-1)
     return uint(uv.x.add(uv.y.mul(size)))
   }
-  const grid=barrelGrid(size,apron,dx,ridge)
+  const grid=barrelGrid(size,apron,dx,ridge,water)
   const scan=Fn(()=>{
-    grid.reset()
     const i=instanceIndex,p=point.toVar(),c=water.element(i)
     const get=(x:number,y:number)=>water.element(at(p.add(vec2(x,y))))
     const g=(detect(c,get(-1,0),get(1,0),get(0,-1),get(0,1)) as Node<'vec2'>).toVar()
@@ -145,8 +144,8 @@ export function barrelField({state,size,dx,half,tick,air,direction}:CoastField,a
   const broken=storage(memory,'vec4'),next=storage(data,'vec4')
   const update=wgslFn(`fn barrelWake(c:vec4f,q:vec4f,old:vec4f,trail:vec4f,roller:f32)->vec4f{
     let live=smoothstep(.009,.085,c.x);
-    let hit=smoothstep(.57,.71,q.w)*(1.-smoothstep(.85,1.05,q.w));
-    let splash=hit*smoothstep(.018,.39,length(q.xy))*(1.-smoothstep(.85,1.68,abs(q.z-.31)));
+    let hit=smoothstep(.55,.69,q.w)*(1.-smoothstep(.85,1.05,q.w));
+    let splash=hit*smoothstep(.018,.39,length(q.xy))*(1.-smoothstep(.85,1.68,abs(q.z-.65)));
     let decay=mix(.963,.996,smoothstep(.08,.82,dot(c.yz,old.xy)/max(.04,c.x)));
     // Keep the bore locked to an advancing compression even as its speed
     // changes on the shoal. No spontaneous activation on a spilling front.
@@ -186,11 +185,11 @@ export function barrelField({state,size,dx,half,tick,air,direction}:CoastField,a
     info.element(i).assign(q)
     broken.element(i).assign(wake.element(i))
   })().compute(count).setName('Overturn coastal mesh')
-  const passes=[scan,filter(false),filter(true),track,carry,deform,...grid.passes]
+  const passes=[scan,filter(false),filter(true),track,carry,deform]
   const pos=storage(coords,'vec4').toReadOnly()
   return {
-    grid,coords,axis,memory,
-    at(i:Node<'uint'>){return {vertex:pos.element(i),section:current.element(i)}},
+    grid,coords,axis,memory,water,
+    at(i:Node<'uint'>){return {vertex:pos.element(i),section:current.element(i),levels:level.element(i)}},
     step(renderer:WebGPURenderer){renderer.compute(passes)},
     surface(base:Node<'vec3'>,edge:Node<'float'>,at:(x:number,z:number)=>Node<'vec4'>){
       const q=grid.sample(current)
@@ -276,7 +275,7 @@ export const barrelLight=wgslFn(`fn barrelLight(col:vec3f,n:vec3f,w:f32,q:vec4f,
   let drip=textureSampleGrad(froth,smp,curtainUV,dx*scale,dy*scale);
   let fringe=smoothstep(.35,.79,drip.r+.33*(drip.g-.5)+.39*(grain.y-.5));
   let run=fall*(.057+.235*fringe);
-  let edge=abs(m.w-.63*run);
+  let edge=abs(m.w);
   let crest=1.-smoothstep(.012,.24,edge);
   let shade=smoothstep(-.39,-.07,u-.69*run)*(1.-smoothstep(.54,1.27,u));
   let plunge=smoothstep(.47,.74,q.w)*(1.-smoothstep(.87,1.52,abs(u)));
@@ -302,15 +301,16 @@ export const barrelLight=wgslFn(`fn barrelLight(col:vec3f,n:vec3f,w:f32,q:vec4f,
   let flecks=smoothstep(.79,.94,.47*grain.y+.69*dots.a+.27*pores);
   let trace=smoothstep(.75,.9,strand+.22*(a.y-.5));
   let curtain=smoothstep(.16,.63,.41*crest+.51*plunge+.91*fleck+.46*pores+.27*(dots.r-.5));
-  let white=foam*(curtain*(1.-smoothstep(-.42,-.21,u-run))+.27*flecks+.026*trace);
+  let clear=1.-smoothstep(.03,.19,edge);
+  let white=foam*(1.-.82*clear)*(curtain*(1.-smoothstep(-.42,-.21,u-run))+.27*flecks+.026*trace);
   let light=vec3f(.29,.43,.55)*(.72+.28*n.y)+key*(.21+.78*max(0.,dot(n,sun))+.46*ribs+.69*fleck);
   let thin=(1.-smoothstep(.017,.114,edge))*(1.-smoothstep(.06,.23,abs(u+.44-.64*run)));
   let fray=smoothstep(.37,.55,q.w)*(1.-smoothstep(.62,.74,q.w))*smoothstep(.58,.91,w);
   let holes=smoothstep(.46,.72,.41*mat.r+.38*dots.g+.26*grain.x-.71*edge);
-  // Attenuate grazing holes where a screen-space tap sees the cliffs
-  // through both branches of the lip. Keep transmission at the rim.
+  // Keep the core nearly opaque. The separate falling film can open
+  // holes without revealing the cliffs through both sides of the fold.
   let hole=fray*thin*holes;
-  let alpha=1.-fray*thin*.065-hole*(.18+.73*smoothstep(.59,.96,dot(n,view)));
+  let alpha=1.-.12*hole;
   // The collapsed face is near vertical. XZ alone stretches bubbles
   // into stripes. Project up the front, letting aerated water roll over
   // the crest and disperse into the two advected shore foam phases.
@@ -326,7 +326,7 @@ export const barrelLight=wgslFn(`fn barrelLight(col:vec3f,n:vec3f,w:f32,q:vec4f,
     let lather=vec3f(.26,.38,.44)+key*(.31+.19*max(n.y,0.)+.67*rough+.19*cover);
     bore=mix(col,lather,saturate(foam*boil*(.48+.67*cover)));
   }
-  return vec4f(mix(bore,mix(mix(glass,back,hole),light,saturate(white+.19*thin*foam)),saturate(w)),saturate(alpha));
+  return vec4f(mix(bore,mix(mix(glass,back,.63*hole),light,saturate(white+.06*thin*foam)),saturate(w)),saturate(alpha));
 }`)
 
 // Keep the original ballistic ring. Its birth point follows the deformed
@@ -335,17 +335,19 @@ export const barrelJet=wgslFn(`fn barrelJet(v:vec4f,q:vec4f,jet:vec4f,id:u32,t:f
   let edge=1.-smoothstep(.06,.38,abs(q.z+.44));
   let impact=smoothstep(.49,.7,q.w);
   let noise=fract(sin(f32(id%14311u)*.143+t*22.1)*4632.2);
-  let amount=v.w*edge*(.53+.46*impact);
+  let amount=v.w*edge*(.84+.16*impact);
   let d=q.xy/max(.001,length(q.xy));
-  let motion=d*(3.8-1.18*impact);
-  let launch=vec4f(motion.x,.48+impact*4.13,motion.y,.52+.44*impact);
+  let motion=d*(4.2-1.58*impact);
+  let launch=vec4f(motion.x,mix(-.96,4.61,impact),motion.y,.52+.44*impact);
   return select(jet*(1.-v.w),launch,noise<amount);
 }`)
 
 export const barrelRoll=wgslFn(`fn barrelRoll(v:vec4f,q:vec4f,lobe:vec4f)->vec4f{
-  // Keep rounded rollers outside the plunge. The impact itself is
-  // carried by the ballistic spray and the advected surface foam.
-  return lobe*(1.-smoothstep(.01,.24,max(v.w,length(q.xy))));
+  // Keep rollers out of the hollow until the falling rim reaches the
+  // foot. Release the forward lobe first, then the whole closing face.
+  let strike=smoothstep(.54,.69,q.w)*smoothstep(-.04,.76,q.z);
+  let tube=smoothstep(.01,.24,max(v.w,length(q.xy)));
+  return lobe*(1.-tube*(1.-strike));
 }`)
 
 export type Barrel=ReturnType<typeof barrelField>

@@ -26,7 +26,7 @@ fn hillGrain(p:vec2f)->f32{
   return mix(mix(hillHash(cell),hillHash(cell+vec2f(1.,0.)),f.x),
     mix(hillHash(cell+vec2f(0.,1.)),hillHash(cell+1.),f.x),f.y)-.5;
 }`)
-const limestone=wgslFn(`fn headlandStone(p:vec3f,c:vec3f,terrain:f32,eye:vec3f)->vec3f{
+const limestone=wgslFn(`fn headlandStone(p:vec3f,c:vec3f,terrain:f32,eye:vec3f,sun:vec3f)->vec3f{
   let d=distance(eye,p);
   let pixel=length(fwidth(p));
   let slope=p.y+.31*p.x+.44*p.z;
@@ -42,12 +42,14 @@ const limestone=wgslFn(`fn headlandStone(p:vec3f,c:vec3f,terrain:f32,eye:vec3f)-
   let dark=mix(.56,1.,smoothstep(3.1,4.8,p.y+.65*ledge));
   let haze=1.-exp(-.0034*max(0.,d-42.)*(1.14-.34*smoothstep(3.,22.,p.y)));
   let air=mix(vec3f(.73,.619,.52),vec3f(.482,.546,.657),smoothstep(80.,312.,d));
-  return mix(mix(base,rock,terrain)*dark,air,haze);
+  let glow=pow(saturate(dot(normalize(p-eye),sun)),14.);
+  let spray=.69*glow*(1.-exp(-.017*max(0.,d-19.)));
+  return mix(mix(mix(base,rock,terrain)*dark,air,haze),vec3f(1.71,1.24,.79),spray);
 }`,[grain])
 
 // Densify the viewing sector framed by the gate. Smooth adjacent normals
 // on the broad folds but leave exposed limestone bedding sharply cut.
-function promontory(){
+function promontory(sun:Vector3){
   const b=new Batch(18000)
   let seed=7721
   const rand=()=> (seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
@@ -81,7 +83,7 @@ function promontory(){
       const up=row[Math.min(bands,j+1)].clone().sub(row[Math.max(0,j-1)])
       const n=tangent.cross(up).normalize()
       if(n.dot(p)>0)n.negate()
-      const key=Math.max(0,n.dot(townSun))
+      const key=Math.max(0,n.dot(sun))
       const c=new Color([0x435678,0x364257,0x4f493a][layer])
       c.lerp(olive,Math.max(0,n.y)*(.13+.25*layer)).multiplyScalar(.43+.38*n.y+.29*rand())
       c.r+=key*.297;c.g+=key*.181;c.b+=key*.082
@@ -204,7 +206,7 @@ const bay=wgslFn(`fn distantBay(p:vec3f,eye:vec3f,t:f32,sun:vec3f)->vec3f{
   return mix(swell,vec3f(.58,.59,.586),smoothstep(30.,264.,distance(p,eye)));
 }`)
 
-export function createTownHills(scene:Scene,state:StorageBufferAttribute){
+export function createTownHills(scene:Scene,state:StorageBufferAttribute,sun=townSun){
   const {width,height,dx}=FLOOD_GRID
   const edge=(height-1)*dx/2
   const surface=new PlaneGeometry((width-1)*dx,1,width-1,6).rotateX(-Math.PI/2)
@@ -220,11 +222,11 @@ export function createTownHills(scene:Scene,state:StorageBufferAttribute){
   const mat=new MeshBasicNodeMaterial()
   const level=positionGeometry.z.greaterThan(-edge-.01).select(near.x.add(near.w),positionGeometry.y)
   mat.positionNode=vec3(positionGeometry.x,level,positionGeometry.z)
-  mat.colorNode=bay({p:positionWorld,eye:cameraPosition,t:time,sun:uniform(townSun)}) as Node<'vec3'>
+  mat.colorNode=bay({p:positionWorld,eye:cameraPosition,t:time,sun:uniform(sun)}) as Node<'vec3'>
   const water=new Mesh(surface,mat)
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
-  paint.colorNode=limestone({p:positionWorld,c:attribute('color','vec3'),terrain:attribute('terrain','float'),eye:cameraPosition}) as Node<'vec3'>
-  const land=new Mesh(promontory(),paint)
+  paint.colorNode=limestone({p:positionWorld,c:attribute('color','vec3'),terrain:attribute('terrain','float'),eye:cameraPosition,sun:uniform(sun)}) as Node<'vec3'>
+  const land=new Mesh(promontory(sun),paint)
   water.name='Harbour approach'
   land.name='Terraced headlands'
   scene.add(water,land)

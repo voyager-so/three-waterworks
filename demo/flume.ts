@@ -3,7 +3,7 @@ import { Color, type Node, type Scene } from 'three/webgpu'
 import { createParticleCaustics } from '../src/particles/caustics'
 import { createParticleField } from '../src/particles/field'
 import { createParticleRenderer } from '../src/particles/renderer'
-import { createParticleView } from './particle-view'
+import { createParticleView, laboratorySky } from './particle-view'
 import { createFlumeLab, flumePlan, flumeSun, type FlumeLayout } from './flume-lab'
 import type { Runtime } from './runtime'
 
@@ -33,9 +33,12 @@ export function createFlume(scene:Scene,layout?:FlumeLayout,spacing?:number,anis
   const light=createParticleCaustics(field.positions,{spacing:field.spacing,...plan.domain})
   const lab=createFlumeLab(scene,plan,light.sample)
   const surface=createParticleView(scene,field,flumeSun,(positions,options)=>
-    createParticleRenderer(positions,{...options,microbubbles:'spray',lighting:{
-      foam:.32,absorption:new Color(1.06,.32,.21),scattering:new Color(.006,.089,.128),
-    }}))
+    createParticleRenderer(positions,{...options,
+      glass:spacing===undefined?{...plan.domain,get time(){return field.time}}:undefined,
+      microbubbles:'spray',lighting:{
+        environment:spacing===undefined?laboratorySky(true):undefined,
+        foam:.64,absorption:new Color(.31,.092,.064),scattering:new Color(.009,.039,.055),
+      }}))
   let previous=-1
   return {
     get time(){return field.time},

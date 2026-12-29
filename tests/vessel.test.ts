@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Object3D, Vector3 } from 'three/webgpu'
 import { bluewaterPreset } from '../src/presets'
 import { waveBands } from '../src/spectral/bands'
-import { createVesselMotion } from '../demo/vessel'
+import { createLiveVessel, createVesselMotion } from '../demo/vessel'
 import { createSpectralProbe } from '../src/spectral/probe'
 import { makeSpectrum } from '../src/spectral/spectrum'
 
@@ -121,4 +121,17 @@ test('a wider cutter turn follows the same speed law with less banking',()=>{
     assert.ok(Math.abs(Math.hypot(a.vx,a.vz)-Math.hypot(b.vx,b.vz))<1e-9)
     assert.ok(b.roll<0&&b.roll>a.roll)
   }
+})
+
+test('a gale drives the bow up on entry and releases pressure on exit',()=>{
+  const probe=createSpectralProbe([])
+  const sample=probe.sample
+  probe.sample=(x,z,t)=>({...sample(x,z,t),height:z>4&&t>0&&t<.2?.8:0})
+  const track={x:0,z:0,vx:0,vz:0,speed:0,heading:0,yawRate:0}
+  const boat=createLiveVessel(new Object3D(),probe,track,true)
+  boat.tick(1/30,track)
+  const entry=boat.display(track,1)
+  assert.ok(entry.impact>.9&&entry.pitch<0&&entry.heave>0)
+  for(let i=2;i<=36;i++)boat.tick(i/30,track)
+  assert.ok(boat.display(track,1).impact<.05)
 })

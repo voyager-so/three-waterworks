@@ -16,15 +16,37 @@ Measure a representative scene on each target device at its intended drawing-buf
 
 ## 1080p hardware baseline
 
-The README benchmark used headless Chrome on one Apple M5 Max at 1920 × 1080. Each scene ran twice in reverse orders with 30 warmup frames and 360 measured frames per metric. The table shows the higher p95 from the two runs. Wall time includes waiting for GPU completion. GPU timestamps measure the span of GPU passes. Neither measures display presentation.
+We measured all 28 scenes on December 29, 2026, on an Apple M5 Max with WebGPU in headless Chrome 159.0.8154.113. Each scene used its opening camera at 1920 × 1080 and High quality.
 
-| Scene | Measured frames per metric | Wall p95 (ms) | GPU p95 (ms) |
-| --- | ---: | ---: | ---: |
-| Reef | 360 | 6.8 | 7.2 |
-| Surf | 360 | 7.3 | 9.2 |
-| Coast | 360 | 8.2 | 9.8 |
-| Offshore | 360 | 6.7 | 6.8 |
-| Passage | 360 | 8.8 | 7.7 |
-| Cargo | 360 | 14.1 | 12.9 |
-| River | 360 | 4.1 | 5.1 |
-| Tank | 360 | 9.0 | 10.4 |
+Each pass started in a fresh tab and advanced the simulation by 1/60 second per frame. After 10 warm-up frames per pass, we pooled two passes of 120 measured frames per scene and calculated nearest-rank percentiles. GPU frame time spans the first to last GPU timestamp in a frame. Display presentation falls outside that interval.
+
+| Scene | GPU p50 (ms) | GPU p95 (ms) |
+|---|---:|---:|
+| reef | 4.09 | 8.58 |
+| storm | 6.52 | 9.81 |
+| sunset | 4.59 | 6.35 |
+| surf | 8.56 | 12.96 |
+| cascade | 11.39 | 13.92 |
+| river | 7.05 | 10.74 |
+| offshore | 5.42 | 7.07 |
+| rescue | 7.83 | 10.06 |
+| dive | 6.80 | 9.15 |
+| bath | 1.66 | 3.13 |
+| port | 3.09 | 5.63 |
+| ice | 4.31 | 5.30 |
+| race | 3.20 | 5.80 |
+| tank | 10.32 | 12.90 |
+| passage | 7.34 | 9.24 |
+| tide | 6.32 | 8.62 |
+| ballast | 5.11 | 6.79 |
+| airlift | 8.03 | 10.50 |
+| flood | 3.98 | 9.78 |
+| beacon | 4.53 | 7.68 |
+| ford | 3.99 | 9.35 |
+| flume | 6.63 | 8.82 |
+| night | 5.19 | 7.22 |
+| sail | 6.64 | 12.55 |
+| coast | 7.17 | 9.36 |
+| flats | 4.47 | 7.33 |
+| cargo | 8.84 | 11.28 |
+| galleon | 4.25 | 8.05 |

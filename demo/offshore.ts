@@ -1,8 +1,9 @@
+import {weatherSkies} from './panorama'
 import {saltPaint} from './vessel-paint'
 import {vesselWake} from './vessel-wake'
 import { createSpray } from '../src/spray'
 import type {OceanSettings} from './ocean-settings'
-import { FrontSide, type Node, type Scene } from 'three/webgpu'
+import { FrontSide, Vector3, type Node, type Scene } from 'three/webgpu'
 import { uniform } from 'three/tsl'
 import { bluewaterPreset, createBluewater, createHullContact, createSpectralProbe, createInteractionField, type SkyStyle } from '../src'
 import { createCutter, cutterContact } from './cutter'
@@ -12,11 +13,12 @@ import { createLiveVessel, createVesselMotion } from './vessel'
 import { createBowSpray } from './bow'
 import type { Runtime } from './runtime'
 
-export function createOffshore(scene:Scene,rescue=false,reflections=false,passage=false,water:OceanSettings={},explore=false,contactEnabled=true):Runtime{
-  const windSpeed=water.windSpeed??(passage?11:14)
+export function createOffshore(scene:Scene,rescue=false,reflections=false,passage=false,water:OceanSettings={},explore=false,contactEnabled=true,high=true):Runtime{
+  const storm=water.storm&&(water.windSpeed??28)>=18?bluewaterPreset('gale'):undefined
+  const windSpeed=water.windSpeed??storm?.windSpeed??(passage?11:14)
   const young=!rescue&&!passage&&windSpeed>=14?bluewaterPreset('storm'):undefined
   const size=water.spectrumSize??256
-  const waterSettings={windSpeed,meshDensity:water.meshDensity??8,waveShadows:water.waveShadows??true,
+  const waterSettings={windSpeed,storm:!!storm,meshDensity:water.meshDensity??8,waveShadows:water.waveShadows??true,
     reflectionScale:rescue&&reflections?water.reflectionScale??.5:undefined}
   const pool=createInteractionField({moving:rescue||passage||explore,size:257,style:'storm',swellScale:0})
   const gale=young?Math.min(1,Math.max(0,(windSpeed-15)/6)):0
@@ -26,17 +28,38 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
   const swell=water.crossSwell?{direction:-.45,windSpeed:11,fetch:200000}:remote&&{
     direction:remote.direction+.92*gale,windSpeed:remote.windSpeed+4*gale,fetch:remote.fetch+35000*gale,
   }
-  const sea=createBluewater(scene,{interaction:pool,size,...waterSettings,sky:passage?'sunset':'storm',
+  const weather=storm??{
     seaAge:young?.seaAge,lowOvercast:young?.lowOvercast,
-    swell,reflections:rescue&&reflections,fetch:(young?.fetch??140000)*(1-.67*gale),
-    direction:1.04+1.31*gale,choppiness:1.35+.53*gale})
+    swell,fetch:(young?.fetch??140000)*(1-.67*gale),
+    direction:1.04+1.31*gale,choppiness:1.35+.53*gale,
+  }
+  // Passage runs north along +Z. Meet the wind sea on the port
+  // bow instead of surfing at nearly the crest speed.
+  const headSea=passage&&storm
+  const skies=weatherSkies(high,rescue,rescue&&!passage)
+  const opening=skies&&rescue?new Vector3(-.37,.153,-.92):undefined
+  // The gale separates the colour of entrained air from the light
+  // through the crest. A single scattering override would tint both.
+  const lighting=skies&&{environment:skies.environment,deepColor:skies.deepColor,
+    scattering:storm&&!rescue?undefined:skies.scattering}
+  const sea=createBluewater(scene,{...weather,lighting,
+    interaction:pool,size,...waterSettings,sky:passage?'sunset':'storm',
+    direction:headSea?-1.79:weather.direction,
+    swell:water.crossSwell?swell:headSea?{...storm.swell!,direction:-.94}:weather.swell,reflections:rescue&&reflections})
+  skies?.install(sea.sky)
+  // Put the gale sky just inside the far plane so the opaque sea
+  // occludes the lower hemisphere before shading the moving clouds.
+  if(storm){
+    sea.sky.mesh.geometry.scale(17,17,17)
+    sea.sky.mesh.renderOrder=1000
+  }
   // The offshore camera stays above the water. Folded crests can
   // overlap, but the first visible intersection is front-facing.
-  if(young)sea.mesh.material.side=FrontSide
+  if(young||storm)sea.mesh.material.side=FrontSide
   const spectra=sea.waves.bands.map(b=>b.spectrum)
   const probe=createSpectralProbe(spectra,{maxModes:rescue?4096:1024})
   const clock=uniform(rescue?0:5)
-  const cutter=rescue?createCutter(scene):null
+  const cutter=rescue?createCutter(scene,!!storm,high):null
   const contact=cutter&&!passage&&contactEnabled?createHullContact({capacity:1}):undefined
   const waterline=cutter&&contact?.add(cutter.root,cutterContact)
   if(cutter&&!passage)saltPaint(cutter.material,.32)
@@ -44,13 +67,13 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
     contact.apply(sea.mesh.material,{sun:sea.sky.sun})
     cutter.material.colorNode=contact.paint(cutter.material.colorNode as Node<'vec3'>,waterline.id)
   }
-  const live=cutter&&(passage||explore)?createLiveVessel(cutter.root,probe,passageRoute(0)):null
+  const live=cutter&&(passage||explore)?createLiveVessel(cutter.root,probe,passageRoute(0),!!storm):null
   const course=live?createPassageHelm(live.tick):null
-  const marks=passage?createBeacons(scene,probe,sea.sky):null
+  const marks=passage?createBeacons(scene,probe,sea.sky,high):null
   const radius=62
-  const motion=cutter&&!live?createVesselMotion(cutter.root,probe,radius):null
+  const motion=cutter&&!live?createVesselMotion(cutter.root,probe,radius,!!storm):null
   const wash=motion?vesselWake(sea.mesh.material,pool,2,sea.foam,radius):null
-  const bow=cutter?createBowSpray(scene,cutter.root,sea.waves,sea.sky,pool):null
+  const bow=cutter?createBowSpray(scene,cutter.root,sea.waves,sea.sky,pool,!!storm):null
   if(cutter)pool.setHullScale(2.7)
   let pose=live?.display(passageRoute(0),0)??motion?.update(0)??null
   const elevation=(x:number,z:number)=>probe.sample(x,z,clock.value,{modeLimit:1024}).height
@@ -58,7 +81,7 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
   scene.add(spray.mesh)
   let initialized=false
   return {
-    waterSettings,pilot:course?.pilot,
+    ready:skies?.ready,waterSettings,pilot:course?.pilot,
     get time(){return clock.value},
     boat:()=>pose,
     step(renderer,dt,wake){
@@ -80,6 +103,7 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
     },
     prepare(renderer,_camera,enabled){
       sea.update(renderer,clock.value,{spray:enabled})
+      skies?.key()
       if(pose)marks?.update(clock.value,pose.x,pose.z)
       if(cutter&&pose){
         sea.setVessel(pose.x,pose.z,pose.heading,pose.heave,13.1,4)
@@ -95,12 +119,21 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
       sea.prepare(renderer,camera)
       renderer.render(scene,camera)
     },
-    weather(renderer,style:SkyStyle){sea.sky.update(renderer,clock.value,{style})},
+    weather(renderer,style:SkyStyle){
+      sea.sky.update(renderer,clock.value,{style,direction:style==='storm'?opening:undefined})
+      skies?.update(renderer,clock.value,style)
+    },
     update(_renderer,_offset,enabled,foam){
       sea.foam.value=foam
       spray.mesh.visible=enabled
     },
-    cameraFloor:(x,z)=>Math.max(.9,elevation(x,z)+.78,(pose?.heave??0)+.28),
+    cameraFloor(x,z){
+      const clearance=elevation(x,z)+.78
+      if(!storm)return Math.max(.9,clearance,(pose?.heave??0)+.28)
+      // The eye follows the slower swell while short chop passes beneath it.
+      const deck=probe.sample(x,z,clock.value,{modeLimit:96}).height
+      return Math.max(clearance,deck+1.28)
+    },
     elevation,
     splash(x,z,strength){
       if(!initialized)return
@@ -109,6 +142,6 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
     },
     grid:[size,size],
     transmission:false,reflections:rescue&&reflections,
-    dispose(){wash?.dispose();contact?.dispose();marks?.dispose();bow?.dispose();cutter?.dispose();spray.dispose();sea.dispose();pool.dispose()},
+    dispose(){skies?.dispose();wash?.dispose();contact?.dispose();marks?.dispose();bow?.dispose();cutter?.dispose();spray.dispose();sea.dispose();pool.dispose()},
   }
 }

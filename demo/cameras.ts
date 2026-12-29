@@ -28,25 +28,31 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
     controls.maxPolarAngle=falls?Math.PI*.56:Math.PI*.485
     const rescue=id==='rescue'||id==='passage'
     controls.minDistance=rescue?11:5
-    if(id==='flats'){
+    if(id==='galleon'){
+      controls.minDistance=24
+      controls.maxDistance=110
+      controls.target.set(0,9,0)
+      orbit.position.set(38,13,-32)
+    }else if(id==='flats'){
       controls.target.set(-1,.62,-14)
       orbit.position.set(7,2.52,-2)
     }else if(id==='cargo'){
-      controls.target.set(.4,.54,1)
-      orbit.position.set(1.6,3.46,14.6)
+      controls.minDistance=3.5
+      controls.target.set(-.28,.18,3.34)
+      orbit.position.set(.44,1.54,9.22)
     }else if(id==='coast'){
-      controls.target.set(3.6,.36,3.4)
-      orbit.position.set(-6.9,2.17,12.09)
+      controls.target.set(4.15,-.51,5.58)
+      orbit.position.set(-5.5,1.79,13.22)
     }else if(id==='sail'){
       controls.minDistance=6
       controls.maxDistance=32
-      controls.target.set(0,-.15,0)
-      orbit.position.set(-5.78,2.81,-4.67)
+      controls.target.set(0,.38,0)
+      orbit.position.set(-7.01,2.16,-3.61)
     }else if(id==='night'){
       controls.minDistance=3.25
       controls.maxDistance=20
       controls.target.set(0,.42,0)
-      orbit.position.set(4.2,2.48,5.64)
+      orbit.position.set(4.11,1.26,3.48)
     }else if(id==='flume'){
       views=flumePlan(layout).cameras
       controls.minDistance=4.5
@@ -69,17 +75,17 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       controls.target.set(0,1.93,-11)
       orbit.position.set(2.34,3.03,-1.8)
     }else if(id==='airlift'){
-      controls.minDistance=16
+      controls.minDistance=12
       controls.maxDistance=60
       controls.maxPolarAngle=1.78
       controls.target.set(0,4.77,0)
-      orbit.position.set(12,9,18)
+      orbit.position.set(8.9,7.4,14.8)
     }else if(id==='ballast'){
       controls.minDistance=6
       controls.maxDistance=12
       controls.maxPolarAngle=1.57
       controls.target.set(0,1.8,0)
-      orbit.position.set(5,3.6,8.2)
+      orbit.position.set(1.55,3.26,7.57)
     }else if(id==='tide'){
       controls.minDistance=4
       controls.maxDistance=16
@@ -89,8 +95,8 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       controls.minDistance=5.5
       controls.maxDistance=10
       controls.maxPolarAngle=1.51
-      controls.target.set(0,1,0)
-      orbit.position.set(5,3.8,6)
+      controls.target.set(0,1.55,0)
+      orbit.position.set(2.23,2.92,6.83)
     }else if(id==='bath'){
       controls.minDistance=1.4
       controls.maxDistance=12
@@ -100,22 +106,22 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       controls.minDistance=1
       controls.maxDistance=18
       controls.maxPolarAngle=Math.PI*.76
-      controls.target.set(0,-3.92,-1.6)
-      orbit.position.set(.78,-3.75,5.3)
+      controls.target.set(-.67,-3.24,-2.1)
+      orbit.position.set(1.56,-6.14,3.4)
     }else if(id==='race'){
       raceTime=0
-      controls.target.set(11,.52,7.6)
-      orbit.position.set(22,3.6,18)
+      controls.target.set(10.8,.57,11.3)
+      orbit.position.set(5.3,1.69,18.94)
     }else if(id==='ice'){
       controls.target.set(0,.35,-3)
       controls.maxDistance=30
-      orbit.position.set(8,4,12)
+      orbit.position.set(6.8,2.52,10.65)
     }else if(id==='port'){
       controls.target.set(-1.1,3.17,-8)
       orbit.position.set(3.6,6.48,7.2)
     }else if(id==='rescue'){
       controls.target.set(0,.8,0)
-      orbit.position.set(-16,9.4,-16)
+      orbit.position.set(-16,5.4,-16)
     }else if(rescue){
       controls.target.set(0,2,0)
       orbit.position.set(12,6,18)
@@ -123,14 +129,14 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       controls.target.set(0,2,0)
       orbit.position.set(6,4,10)
     }else if(falls){
-      controls.target.set(0,4,0)
-      orbit.position.set(10,4,15)
+      controls.target.set(0,3.68,-1.27)
+      orbit.position.set(5.4,2.95,15.21)
     }else if(id==='river'){
       controls.target.set(0,2,0)
       orbit.position.set(6,5.8,12)
     }else if(id==='surf'){
-      controls.target.set(-1,.12,.1)
-      orbit.position.set(8,1.89,7.65)
+      controls.target.set(-1.13,1.16,.25)
+      orbit.position.set(4.73,.94,3.94)
     }else orbit.position.set(9,5,14)
     orbit.position.sub(controls.target).multiplyScalar(id==='dive'||id==='bath'?1:framing).add(controls.target)
     controls.enabled=true
@@ -139,7 +145,7 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
   function resize(id:StudyID,innerWidth:number,innerHeight:number){
     camera.aspect=innerWidth/Math.max(1,innerHeight)
     // Preserve room for the launch's full circuit on portrait screens.
-    camera.fov=(id==='ice'?62:46)+20*Math.min(1,Math.max(0,(1.25-camera.aspect)/.8))
+    camera.fov=(id==='ice'?54:id==='night'?56:46)+20*Math.min(1,Math.max(0,(1.25-camera.aspect)/.8))
     const halfWidth=16.64*camera.aspect*Math.tan(camera.fov*Math.PI/360)
     const scale=Math.min(2.6,Math.max(1,10.65/halfWidth))
     if(id!=='dive'&&id!=='bath')orbit.position.sub(controls.target).multiplyScalar(scale/framing).add(controls.target)
@@ -149,11 +155,27 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
     camera.updateProjectionMatrix()
     orbit.updateProjectionMatrix()
   }
-  function place(id:StudyID,mode:string,runtime:Pick<Runtime,'cameraFloor'|'boat'|'time'|'pilot'|'focus'|'heading'>&Partial<Pick<Runtime,'elevation'|'waterSettings'>>,phaseOffset=0){
+  function place(id:StudyID,mode:string,runtime:Pick<Runtime,'cameraFloor'|'boat'|'time'|'pilot'|'focus'|'heading'>&Partial<Pick<Runtime,'elevation'|'waterSettings'|'placeCamera'>>,phaseOffset=0){
+    if(id==='dive'){
+      const fov=mode==='orbit'?Math.max(71,orbit.fov):orbit.fov
+      if(camera.fov!==fov){camera.fov=fov;camera.updateProjectionMatrix()}
+    }
     const boat=runtime.boat()
     controls.enabled=mode==='orbit'
     const hub=runtime.focus?.()
-    if(id==='flats'&&mode!=='orbit'){
+    if(runtime.placeCamera)return runtime.placeCamera(camera,mode,orbit,framing)
+    if(id==='storm'&&boat&&runtime.heading){
+      const {x,z}=boat,a=runtime.heading(),u=Math.sin(a),v=Math.cos(a)
+      const k=Math.min(1.95,framing),p=camera.position
+      if(mode==='orbit'){controls.update();p.copy(orbit.position);p.x+=x;p.z+=z}
+      else if(mode==='aerial')p.set(x+1,31*k,z+6)
+      else{
+        const side=mode==='low'?4.5:3.26,back=mode==='low'?3:5.31
+        p.set(x-k*(u*back+v*side),mode==='low'?.83:1.47,z+k*(u*side-v*back))
+      }
+      p.y=Math.max(p.y,runtime.cameraFloor(p.x,p.z))
+      camera.lookAt(x+u*1.3,.85+.35*(runtime.elevation?.(x,z)??0),z+v*1.3)
+    }else if(id==='flats'&&mode!=='orbit'){
       if(mode==='aerial'){
         camera.position.set(0,34,0)
         camera.lookAt(0,0,-9)
@@ -164,14 +186,23 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
         camera.position.set(4+4*Math.sin(.12*runtime.time),4,1)
         camera.lookAt(-2,.58,-14)
       }
-    }else if(id==='cargo'&&mode!=='orbit'){
-      if(mode==='aerial'){
+    }else if(id==='cargo'&&hub){
+      if(mode==='orbit'){
+        orbit.position.sub(controls.target)
+        controls.target.set(hub.x+.68,.18,hub.z-.86)
+        orbit.position.add(controls.target)
+        controls.update()
+        camera.position.copy(orbit.position)
+        camera.position.y=Math.max(camera.position.y,runtime.cameraFloor(camera.position.x,camera.position.z))
+        camera.lookAt(controls.target)
+      }else if(mode==='aerial'){
         camera.position.set(0,18,11)
         camera.lookAt(0,0,-9)
       }else if(mode==='follow'){
         const t=runtime.time
-        camera.position.set(.3+.41*t,Math.max(2.32,runtime.cameraFloor(.3+.41*t,10.1)),10.1)
-        camera.lookAt(.4+.32*t,-1.14,-2.7)
+        const x=hub.x+2.66*Math.sin(.29*t)
+        camera.position.set(x,Math.max(1.02,runtime.cameraFloor(x,hub.z+4.36)),hub.z+4.36)
+        camera.lookAt(hub.x+.49,.22,hub.z-.75)
       }else{
         camera.position.set(.02,Math.max(1.31,runtime.cameraFloor(.02,8.12)),8.12)
         camera.lookAt(0,-.93,-2.9)
@@ -219,13 +250,13 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
         p.z+=z
         p.y=Math.max(.49,p.y)
       }
-      camera.lookAt(x,mode==='low'?.91:mode==='follow'?.7:.42,z)
+      camera.lookAt(x,mode==='low'?.91:mode==='follow'?.7:1.06,z)
     }else if(id==='flume'&&mode!=='orbit'){
       const view=mode==='aerial'?views.aerial:mode==='low'?views.low:views.follow
       camera.position.set(...view.eye)
       camera.lookAt(...view.target)
-    }else if(id==='surf'&&mode==='barrel'){
-      const shot=barrelCamera(runtime.time+phaseOffset)
+    }else if(id==='surf'&&mode!=='aerial'&&mode!=='orbit'){
+      const shot=barrelCamera(runtime.time+phaseOffset,mode)
       camera.position.set(shot.x,shot.y,shot.z)
       camera.lookAt(shot.aimX,shot.aimY,shot.aimZ)
     }else if(id==='ford'&&mode!=='orbit'&&hub){
@@ -268,7 +299,7 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
     }else if(id==='airlift'&&hub){
       const {x,y,z}=hub
       const p=camera.position,k=Math.max(1,framing*.78)
-      const height=y*.45
+      const height=y*.474
       if(mode==='orbit'){
         orbit.position.sub(controls.target)
         controls.target.set(x,height,z)
@@ -278,8 +309,8 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       }else if(mode==='aerial')p.set(x+3,35*k,z+7)
       else if(mode==='follow'){
         const a=.18+runtime.time*.25
-        p.set(x+21*k*Math.sin(a),9+Math.sin(a)*4,z+21*k*Math.cos(a))
-      }else p.set(x-7*k,1.35,z+19*k)
+        p.set(x+16*k*Math.sin(a),7.3+Math.sin(a)*3,z+16*k*Math.cos(a))
+      }else p.set(x-4*k,1.35,z+15*k)
       p.y=Math.max(p.y,runtime.cameraFloor(p.x,p.z))
       camera.lookAt(x,mode==='aerial'?0:height,z)
     }else if(id==='ballast'&&mode!=='orbit'){
@@ -312,8 +343,8 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       else if(mode==='follow'){
         const angle=.7*Math.cos(runtime.time*.49)
         p.set(7.7*Math.sin(angle),3.4,7.7*Math.cos(angle))
-      }else p.set(4.3,1.43,6.7)
-      camera.lookAt(0,1,0)
+      }else p.set(1.75,2.29,5.89)
+      camera.lookAt(mode==='low'?.51:0,mode==='low'?1.76:1.55,0)
     }else if(id==='bath'){
       const p=camera.position
       if(mode==='orbit'){
@@ -339,7 +370,7 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
         camera.lookAt(.2,.78,-3)
       }
     }else if(id==='dive'&&mode==='manta'){
-      const shot=mantaCamera(runtime.time,camera.position)
+      const shot=mantaCamera(runtime.time+phaseOffset,camera.position)
       camera.lookAt(shot.target)
     }else if(id==='dive'&&mode==='breach'&&runtime.elevation){
       const v=breachView(runtime.time,runtime.elevation)
@@ -400,7 +431,7 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
         raceTime=runtime.time
         const q=orbit.position.sub(controls.target)
         q.set(q.x*Math.cos(da)-q.z*Math.sin(da),q.y,q.x*Math.sin(da)+q.z*Math.cos(da))
-        controls.target.set(11*c-7.6*s,.52,11*s+7.6*c)
+        controls.target.set(10.8*c-11.3*s,.57,10.8*s+11.3*c)
         orbit.position.add(controls.target)
         controls.update()
         p.copy(orbit.position)
@@ -417,6 +448,7 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       }
     }else if((id==='rescue'||id==='passage')&&boat){
       const {x,z,vx,vz}=boat
+      const heave=runtime.waterSettings?.storm?boat.heave??0:0
       const speed=Math.hypot(vx,vz),heading=runtime.pilot?.pose?.heading??0
       const u=speed?vx/speed:Math.sin(heading),v=speed?vz/speed:Math.cos(heading)
       const k=Math.min(framing,1.8)
@@ -428,8 +460,8 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
           const dx=orbit.position.x,dz=orbit.position.z
           const aft=Math.min(7/k,.29*Math.hypot(dx,dz))
           p.set(x+dx*v+(dz-aft)*u,orbit.position.y,z-dx*u+(dz-aft)*v)
-          p.y=Math.max(p.y,runtime.cameraFloor(p.x,p.z))
-          camera.lookAt(x-aft*u,.8,z-aft*v)
+          p.y=Math.max(p.y+heave,runtime.cameraFloor(p.x,p.z))
+          camera.lookAt(x-aft*u,(runtime.waterSettings?.storm?2.4:.8)+heave,z-aft*v)
           return
         }
         // Translate both ends of the orbit so the user's view tracks the hull.
@@ -445,8 +477,8 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       }else{
         p.set(x+(9*u-12*v)*k,1.7,z+(9*v+12*u)*k)
       }
-      p.y=Math.max(p.y,runtime.cameraFloor(p.x,p.z))
-      camera.lookAt(x,mode==='low'?1.3:2,z)
+      p.y=Math.max(p.y+heave,runtime.cameraFloor(p.x,p.z))
+      camera.lookAt(x,heave+(mode==='low'?1.3:2),z)
     }else if(id==='offshore' && mode!=='orbit'){
       if(mode==='aerial'){
         camera.position.set(1,22,10)
@@ -455,8 +487,10 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
         const t=mode==='follow'?6*Math.sin((runtime.time-5)/6):0
         const x=6-1.4*t,z=10-2.3*t
         const h=mode==='follow'?3.5:1.3
-        camera.position.set(x,Math.max(h,runtime.cameraFloor(x,z)),z)
-        camera.lookAt(x-6,h-1.25,z-10)
+        const floor=runtime.cameraFloor(x,z)
+        const ride=runtime.waterSettings?.storm?floor-1.28:0
+        camera.position.set(x,Math.max(h+ride,floor),z)
+        camera.lookAt(x-6,h+ride-1.25,z-10)
       }
     }else if(id==='river' && mode!=='orbit'){
       if(mode==='aerial'){
@@ -513,8 +547,10 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       const p=camera.position.copy(orbit.position)
       // At gale strength ride nearer the swell, retaining the orbit pitch.
       const drop=id==='offshore'?1.15*Math.min(1,Math.max(0,((runtime.waterSettings?.windSpeed??0)-15)/6)):0
-      p.y=Math.max(p.y-drop,runtime.cameraFloor(p.x,p.z))
-      camera.lookAt(controls.target.x,controls.target.y-drop,controls.target.z)
+      const floor=runtime.cameraFloor(p.x,p.z)
+      const ride=runtime.waterSettings?.storm?floor-1.28:0
+      p.y=Math.max(p.y-drop+ride,floor)
+      camera.lookAt(controls.target.x,controls.target.y-drop+ride,controls.target.z)
     }
   }
   return {reset,resize,place}

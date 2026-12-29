@@ -6,7 +6,8 @@ import { frothTexture } from '../src/spectral/froth'
 import { outcrop } from './outcrop'
 import { Batch } from './assets-geometry'
 import { reefFooting } from './assets-seabed'
-import { IslandBatch, lighthouse, palm } from './assets-landmarks'
+import type { Plant } from './plants'
+import { IslandBatch, lighthouse } from './assets-landmarks'
 
 export type Rock = { x: number, z: number, radius: number }
 
@@ -160,6 +161,7 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
   const palette = palettes[style]
   const haze = new Color(palette.haze)
   const rocks: Rock[] = []
+  const grove:Plant[]=[]
   let seed = 123
   const random = () => (seed = (Math.imul(1664525,seed)+1013904223)>>>0)/4294967296
 
@@ -194,27 +196,37 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
     }
   }
 
-  // Coastal pines have high wind-sheared crowns and uneven skirts.
-  function pine(p:V,h:number){
-    const top=p.clone().add(new V(-(.046+.21*rand())*h,h,(rand()-.5)*.19*h))
-    const skirt=.21+.35*rand(),width=.16+.2*rand(),phase=rand()*tau
-    const first=batch.vertexCount
-    batch.rod(p,top,.024*h,0x291b25,.004*h,5)
-    const count=29+Math.floor(rand()*17)
-    for(let j=0;j<count;j++){
-      const a=2.4*j+phase+rand()*.57,t=skirt+(1-skirt)*j/count
-      const length=h*width*(.65+.55*rand())*(1-t)**.58*(.86+.26*Math.sin(31*t+phase))
-      const point=p.clone().lerp(top,t)
-      const tip=point.clone().add(new V(length*(Math.cos(a)-.21),(.29-rand()*.56)*length,length*Math.sin(a)))
-      const bud=p.clone().lerp(top,Math.min(1,t+.06+rand()*.09))
-      const tint=new Color(0x322530).multiplyScalar(.41+.69*rand()+.78*t)
-      for(const s of [-1,1]){
-        const edge=point.clone().lerp(tip,.68).add(new V(-Math.sin(a),-.52*s,Math.cos(a)).multiplyScalar(s*length*.32))
-        batch.tri(bud,edge,tip,tint)
-        batch.tri(point,bud,edge,tint)
+  // Sample real triangles, planting dense low skirts and leaving bare
+  // rock on steep slopes. Stagger taller trees along the ridge.
+  function colonize(rows:V[][],r:number,h:number){
+    if(style==='storm'||r<1.65||h<.91)return
+    const reef=style==='reef'
+    const n=rows[0].length,steps=rows.length-1
+    const near=rows[steps][0].length()<33
+    for(let j=1;j<steps;j++)for(let i=0;i<n;i++){
+      const a=rows[j][i],b=rows[j+1][i],c=rows[j][(i+1)%n]
+      if(a.y<.58||a.y<h*.41)continue
+      const normal=b.clone().sub(a).cross(c.clone().sub(a)).normalize()
+      if(normal.y<.24)continue
+      const root=a.clone().add(b).add(c).multiplyScalar(1/3)
+      const spread=Math.min(1,r/4)
+      const canopy=j/steps>.71&&normal.y>.56
+      const size=(.83+.26*spread)*Math.min(1.5,.88+h*.12)
+      const cluster=.72+.29*Math.cos(2*root.x+root.z)+.22*Math.sin(root.z*2.7)
+      const height=canopy&&leaf()<(near?.21:.13)?(1.21+1.48*leaf())*size:(.35+.76*leaf())*size
+      if(leaf()>(near?.96:.57)*cluster*Math.min(1.52,r/3))continue
+      const tall=height>size*1.14
+      const kind=reef?tall?'island':leaf()<.31?'pachira':leaf()<.62?'sumac':'fern':
+        tall?'fir':leaf()<.5?'sumac':'scrub'
+      root.y-=height*.12
+      const sunlit=leaf()
+      const tint=reef?new Color(.61+.71*sunlit,1.04+.33*sunlit,.88-.43*sunlit):new Color(1.03,.74,.75)
+      grove.push({kind,root,height,width:tall?.94:1.28,tint})
+      if(near&&!tall&&normal.y>.51){
+        const p=root.clone().lerp(c,.53)
+        grove.push({kind:reef?'fern':'sumac',root:p,height:height*.68,width:1.17,tint})
       }
     }
-    batch.mark(first,p)
   }
 
   // Clusters of broad-leaf shrubs, grass and broken bedrock cling to ledges.
@@ -257,12 +269,11 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
     for(let i=0;i<n;i++)batch.tri(last[i],last[(i+1)%n],new V(p.x,p.y+.31*r,p.z),rock)
   }
 
-  for (const [distance,angle,arc,h] of [
+  if(style==='storm')for (const [distance,angle,arc,h] of [
     [155,-1.4,1.7,15],[151,-3.12,1.81,19],[140,.95,2.3,14],
     [93,-2.85,1.1,7],[81,-1.32,1.05,11],[77,1.9,1.61,6],
   ]) {
-    const strength = style==='storm' ? 1.3 : style==='sunset' ? .66 : 1
-    ridge(batch,distance,angle,arc,h*strength,
+    ridge(batch,distance,angle,arc,h*1.3,
       new Color(palette.sky).lerp(haze,distance*.0038))
   }
 
@@ -293,7 +304,7 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
         const top=normal.y>.53 && level>.54 && r>2
         const center=a.clone().add(b).add(c).multiplyScalar(1/3)
         const size=Math.min(.47,r*.115)*(.47+.88*rand())
-        if(top&&rand()<(style==='reef'?.18:.083)){
+        if(top&&style==='storm'&&rand()<.083){
           scrub(center,size)
         } else if(rand()<.105){
           ledge(center,size)
@@ -326,6 +337,7 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
       }
       rows.push(ring)
     }
+    colonize(rows,r,height)
     const first=batch.vertexCount
     cliffRings(batch,rows,rock,plants,sun,r>2)
     if(brush&&distance<33&&r>2)shadows.push({first,end:batch.vertexCount,x:x+drift*r,z,r,height})
@@ -336,34 +348,22 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
   // Layout in the initial camera's lateral / far axes. Reserve the inner
   // lagoon for the launch trajectory, and the gap ahead for a sun path.
   const place = (u:number,v:number) => new V(.841*u-.541*v,0,-.541*u-.841*v)
-  for (const [u,v,r,h,trees] of [
-    [-42,38,10,8],[-27,41,7,8,7],[-20,42,5,6,4],[-13,41,3,3],
-    [48,44,12,10],[38,45,9,5,10],[19,57,6,2],[23,47,2,1],
-    [15,15,4.5,2.7,5],[19,15,3,2.1],[11,13,2.2,1.35],
-    [-13,9,2.75,1.6,3],[-11.3,6.3,1.35,.81],[3,18,1.17,.62],
-    [20,-7,5,7,6],[-23,-13,7,4,7],[-19,-17,4,3,5],[15,-28,6,2],
+  for (const [u,v,r,h] of [
+    [-42,38,10,8],[-27,41,7,8],[-20,42,5,6],[-13,41,3,3],
+    [48,44,12,10],[38,45,9,5],[19,57,6,2],[23,47,2,1],
+    [15,15,4.5,2.7],[19,15,3,2.1],[11,13,2.2,1.35],
+    [-13,9,2.75,1.6],[-11.3,6.3,1.35,.81],[3,18,1.17,.62],
+    [20,-7,5,7],[-23,-13,7,4],[-19,-17,4,3],[15,-28,6,2],
   ]) {
     // Keep the storm beacon clear of the upper-right controls.
     const beacon=style==='storm'&&u===15&&v===15
     const p = beacon?place(12.3,17.8):place(u,v)
     const height=h*(style==='sunset' ? .76 : 1)
     const drift=crag(p.x,p.z,r,height)
-    const fog=Math.min(.31,Math.max(0,(Math.hypot(p.x,p.z)-19)/225))
     if (beacon) {
       const first=batch.vertexCount
       lighthouse(batch,new V(p.x+drift*r,2.64,p.z))
       batch.mark(first)
-    } else if (trees && style!=='storm') {
-      batch.setHaze(haze,fog)
-      const count=style==='reef' ? trees : trees*2
-      for(let k=0;k<count;k++) {
-        const a=k*2.4+r
-        const root=new V(p.x+(drift*.73+Math.cos(a)*.4)*r,height*.53,p.z+Math.sin(a)*r*.37)
-        const size=1.13+height*.56+.57*Math.sin(k*3.88)
-        if (style==='reef') palm(batch,root,size,a)
-        else pine(root,size*(.69+.31*rand()))
-      }
-      batch.setHaze(haze,0)
     }
     // Broken shoals. Distinct radii give the sim an irregular collision rim.
     for(let k=0;k<5;k++) {
@@ -382,5 +382,5 @@ export function coast(style:WaterStyle,brush?:IslandBatch) {
       color.setXYZ(i,k*color.getX(i),k*color.getY(i),k*color.getZ(i))
     }
   }
-  return {geometry, rocks}
+  return {geometry, rocks, grove}
 }

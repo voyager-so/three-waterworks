@@ -1,9 +1,11 @@
+import {addRanges} from './ranges'
 import { Color, Mesh, Vector3, type Scene } from 'three/webgpu'
 import { Batch } from './assets-geometry'
 import { clearanceMap } from './assets-camera'
 import { stacks, tidalBed } from './tidal-bed'
 import { loadShore } from './materials/bay-maps'
-import { scannedStacks } from './stacks-scans'
+import {bakeTown,townVisibility} from './town-light'
+import { scannedStacks,stackSun } from './stacks-scans'
 import { basaltMaterial } from './stacks-rock'
 
 const {abs,cos,sin,max,min,hypot,PI}=Math
@@ -159,23 +161,28 @@ export function createStacks(scene:Scene,high=true){
   const rock=new Mesh(geometry,basaltMaterial())
   rock.name='Basalt arch'
   scene.add(rock)
+  const sunDepth=high?bakeTown(geometry,stackSun):undefined
   const scans=loadShore((source,maps)=>{
-    const arch=scannedStacks(source,maps,high)
+    const arch=scannedStacks(source,maps,high,sunDepth)
+    const ranges=addRanges(scene,'tide',false,high)
     cameraFloor=arch.cameraFloor
     rock.removeFromParent()
     scene.add(...arch.meshes)
     return ()=>{
+      ranges()
       for(const m of arch.meshes){m.removeFromParent();m.geometry.dispose();m.material.dispose()}
     }
   })
   let disposed=false
   return {
     ready:scans.ready,
+    sunDepth,sunAt:sunDepth?townVisibility(sunDepth,stackSun,true):undefined,
     cameraFloor:(x:number,z:number)=>cameraFloor(x,z),
     dispose(){
       if(disposed)return
       disposed=true
       scans.dispose()
+      sunDepth?.dispose()
       rock.removeFromParent()
       geometry.dispose()
       rock.material.dispose()

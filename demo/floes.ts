@@ -1,5 +1,5 @@
 import { createBrash } from './brash'
-import { Mesh, type Scene, type Raycaster, type Vector3 } from 'three/webgpu'
+import { Mesh, type Scene, type Raycaster, Vector3 } from 'three/webgpu'
 import { iceGeometry, iceMaterial, fractureGeometry, splitGeometry } from './floe-mesh'
 
 export type Point={x:number;z:number}
@@ -146,10 +146,11 @@ function collide(a:Floe,b:Floe,splash:Splash,grind:ReturnType<typeof createBrash
 
 /** Convex drifting plates in a 58 m basin. Horizontal impulses and fracture
  * are fixed-step. The caller supplies the visible swell and owns the water. */
-export function createFloes(scene:Scene){
+export function createFloes(scene:Scene,detail=false){
   let state=87139
   const rand=()=> (state=Math.imul(state,1664525)+1013904223>>>0)/4294967296
-  const material=iceMaterial()
+  const material=iceMaterial(detail)
+  const bead=new Vector3()
   const pack:Floe[]=[]
   let clock=0,pending=0,disposed=false
   function make(poly:Point[],thickness:number,seed:number,source?:{body:Floe;cut:Point;offset:number}){
@@ -158,7 +159,7 @@ export function createFloes(scene:Scene){
     const parent=source?.body.origin
     const origin=point(center.x+(parent?.x??0),center.z+(parent?.z??0))
     const geometry=source?splitGeometry(source.body.mesh.geometry,source.body.poly,source.cut,source.offset,center,origin)
-      :iceGeometry(local,thickness,seed,origin)
+      :iceGeometry(local,thickness,seed,origin,detail)
     const mesh=new Mesh(geometry,material)
     mesh.name='Drifting ice'
     const f:Floe={...center,mesh,seed,origin,poly:local,world:local.map(()=>point(0,0)),normals:local.map(()=>point(0,0)),
@@ -193,7 +194,8 @@ export function createFloes(scene:Scene){
       const n=point(u-x,v-z),d=Math.hypot(n.x,n.z)
       if(d>0 && d<4*r+2)poly=clip(poly,n,(u*u+v*v-x*x-z*z)*.5-d*.12)
     }
-    const f=make(poly,.34+.21*r+.25*rand(),rand())
+    const h=.34+.21*r+.25*rand(),seed=rand()
+    const f=make(poly,detail?h*(.62+1.51*seed**2):h,seed)
     f.vx=.48*(rand()-.5);f.vz=.36*(rand()-.5);f.spin=.14*(rand()-.5)
   }
 
@@ -337,6 +339,11 @@ export function createFloes(scene:Scene){
         f.roll+=blend*(Math.atan2(right-left,2*r)-f.roll)
         f.mesh.position.set(f.x,f.y,f.z)
         f.mesh.rotation.set(f.pitch,-f.angle,f.roll,'YXZ')
+        if(detail)for(const p of f.mesh.geometry.userData.outlets as Vector3[]){
+          const phase=Math.abs(Math.sin(p.x+3.52*p.z+f.seed))
+          bead.copy(p).applyQuaternion(f.mesh.quaternion).add(f.mesh.position)
+          brash.drip(bead,clock,phase)
+        }
       }
     },
     impact,

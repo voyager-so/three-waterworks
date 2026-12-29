@@ -8,9 +8,10 @@ export { swashFront } from './swash.js'
 /** World-space preset for a beach running along X with sand y=.16*(z-6).
  * The caller owns the sloping ground and ocean. Time is absolute, in seconds.
  * Rendering a chosen phase never advances the patch solver or replays frames. */
-export function createSurf(scene:Scene,{lighting}:{lighting?:WaterLightingOptions}={}){
-  const wave=createBreaker(scene,lighting)
-  const effects=createSurfEffects(scene,lighting)
+export function createSurf(scene:Scene,{lighting,quality='high'}:{lighting?:WaterLightingOptions;quality?:'low'|'medium'|'high'|'ultra'}={}){
+  const high=quality==='high'||quality==='ultra'
+  const wave=createBreaker(scene,lighting,high)
+  const effects=createSurfEffects(scene,lighting,high)
   let disposed=false,time=0
   return {
     mesh:wave.mesh,foam:wave.foam,

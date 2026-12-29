@@ -1,3 +1,4 @@
+import {garment} from './boat-fittings'
 import {Float32BufferAttribute,Vector3 as V} from 'three/webgpu'
 import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
 import {Batch,type Tint} from './assets-geometry'
@@ -179,7 +180,9 @@ export function kayakJacket(){
     for(let k=0;k<3;k++)b.rod(point(.155*s,.221+.05*k,-.105),point(.189*s,.236+.05*k,-.042),.008,ink)
   }
   b.rod(point(0,.19,.163),point(0,.448,.162),.008,carbon)
-  b.oval(0,.331,-.139,.123,.131,.053,red)
+  b.lathe([[.219,.072,.027,-.145],[.237,.113,.044,-.143],[.351,.121,.046,-.139],
+    [.406,.091,.039,-.135],[.42,.06,.03,-.131]],oxide)
+  for(const s of [-1,1])b.rod(point(.087*s,.231,-.174),point(.067*s,.404,-.169),.008,ink)
   b.rod(point(-.11,.31,-.186),point(.11,.31,-.186),.009,ink)
   b.finish=3
   b.rod(point(-.047,.389,-.184),point(.047,.389,-.184),.008,bone)
@@ -222,13 +225,11 @@ export function kayakHead(){
 export function kayakSleeve(upper:boolean){
   const b=new Loft()
   if(upper){
-    b.lathe([[0,.061,.062],[.063,.079,.078],[.137,.073,.074],[.21,.061,.059],
-      [.251,.065,.064],[.274,.055,.054],[.305,.058,.059],[.323,.05,.05]],nylon,18)
+    garment(b,point(0,0,0),point(0,.318,0),.073,.057,.78,nylon)
     b.lathe([[.133,.075,.077],[.161,.073,.074]],teal,18)
     b.oval(0,.316,0,.062,.062,.062,carbon)
   }else{
-    b.lathe([[0,.053,.052],[.051,.063,.064],[.099,.06,.064],[.198,.051,.052],
-      [.226,.053,.053],[.272,.038,.036],[.288,.041,.041]],nylon,18)
+    garment(b,point(0,0,0),point(0,.271,0),.062,.042,.24,nylon)
     b.lathe([[.187,.054,.054],[.203,.052,.055]],melon,18)
     b.lathe([[.254,.047,.045],[.305,.04,.041],[.351,.031,.032]],ink)
     b.finish=3

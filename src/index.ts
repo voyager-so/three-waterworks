@@ -146,6 +146,8 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
   }
   return {
     simulation,plankton,mesh:surface.water,sky:surface.sky,clouds:surface.clouds,
+    /** World-space shading normal for fragment nodes on this water mesh. */
+    opticalNormal:surface.opticalNormal as Node<'vec3'>,
     foam:surface.foam,glow:surface.glow,hulls:surface.hulls,spray:spray.mesh,
     get time(){return elapsed},
     /** Base swell only. Does not read the GPU interaction buffer. */

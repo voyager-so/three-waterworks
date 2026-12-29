@@ -24,7 +24,7 @@ fn saltNoise(p:vec2f)->f32{
 // Whitecaps are born on compressed crests. The residue stays on the
 // moving parcels, while sparse wind rows cross successive wave trains.
 fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,crest:f32,amount:f32,
-    froth:texture_2d<f32>,cells:texture_2d<f32>,smp:sampler,sun:vec2f,young:f32)->vec4f{
+    froth:texture_2d<f32>,cells:texture_2d<f32>,smp:sampler,sun:vec2f,young:f32,spill:f32)->vec4f{
   let dx=dpdx(uv);
   let dy=dpdy(uv);
   let pixel=max(length(dx),length(dy));
@@ -53,7 +53,7 @@ fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,
   let width=length(vec2f(dpdx(flow.y),dpdy(flow.y)));
   let bend=saltNoise(flow*vec2f(.18,.25))-.5;
   let lane=saltNoise(vec2f(flow.x*.052,(flow.y+.71*bend)*1.67));
-  let rows=gale*smoothstep(.76,.96,lane)*(1.-smoothstep(.05,.21,width));
+  let rows=(1.-spill)*gale*smoothstep(.76,.96,lane)*(1.-smoothstep(.05,.21,width));
   let strength=amount*onset;
   if(strength*(fresh+residue+rows)<=0.){return vec4f(0.);}
   // Isotropic air pockets. Displacement shears the patch naturally,
@@ -94,4 +94,51 @@ fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,
   let air=saturate(strength*(.19*fresh+.37*residue+.05*line))*(.65+.48*island.y);
   let relief=dot(lit.rg-mat.rg,vec2f(.52,.38))+.29*pore+.2*speck;
   return vec4f(cover*mix(.32+.52*breaking,1.,resolved),tone,air*resolved,relief);
+}`)
+
+// Coherent spilling water, then a perforated raft of bubbles. The head
+// moves over the material parcels, while the raft slips downwind slowly.
+export const spilling=wgsl(`
+fn spillingCap(uv:vec2f,wind:vec3f,t:f32,foam:f32,pressure:f32,small:vec4f,roller:vec4f,
+    shade:f32,froth:texture_2d<f32>,smp:sampler,cells:texture_2d<f32>)->vec4f{
+  let dx=dpdx(uv);
+  let dy=dpdy(uv);
+  let pixel=max(length(dx),length(dy));
+  let normal=vec2f(-wind.y,wind.x);
+  let axis=mat2x2f(vec2f(wind.x,normal.x),vec2f(wind.y,normal.y));
+  let flow=axis*uv-vec2f(wind.z*t,0.);
+  let broad=textureSampleGrad(froth,smp,uv*.044,dx*.044,dy*.044).rg-.5;
+  // Narrow, parallel convergence lines. Only a small, slowly
+  // varying crosswind deflection, independent of the bubble pattern.
+  let bend=.17*(saltNoise(flow*vec2f(.064,.31))-.5);
+  let drift=flow+vec2f(0.,bend+.071*broad.r);
+  let rows=vec2f(.024,.17);
+  let row=textureSampleGrad(froth,smp,drift*rows,(axis*dx)*rows,(axis*dy)*rows).rg;
+  let lanes=vec2f(.064,.91);
+  let filaments=textureSampleGrad(froth,smp,drift*lanes,(axis*dx)*lanes,(axis*dy)*lanes).rg;
+  let line=smoothstep(.55,.73,.56*row.r+.44*filaments.g);
+  let curl=textureSampleGrad(froth,smp,uv*.197+broad*.14,dx*.197,dy*.197).rg-.5;
+  let point=uv+.57*broad+.22*curl;
+  let eddy=textureSampleGrad(froth,smp,point*.64,dx*.64,dy*.64);
+  let grain=textureSampleGrad(cells,smp,point*.43+.043*eddy.rg,dx*.43,dy*.43);
+  let pore=.54-grain.b+.37*(grain.a-.3);
+  let broken=broad.x+.89*curl.y+.67*(eddy.r-.5)+.29*pore-.12*grain.r;
+  let raft=smoothstep(.24,.85,.59*row.g+.41*eddy.r+.67*curl.x+.17*pore);
+  let edge=.074+min(.26,pixel);
+  let head=saturate(roller.x+.25*pressure);
+  let cover=smoothstep(-edge,edge,head-.56+broken);
+  let trail=smoothstep(-edge,edge,roller.y*.65+.64*row.g+.52*filaments.r+broken-1.03);
+  let ribs=smoothstep(.38,.75,.48*filaments.r+.52*eddy.g+.37*pore);
+  let breaks=smoothstep(.37,.72,.54*eddy.r+.46*row.g+.17*broad.y);
+  let veins=line*(.12+.81*ribs)*(.32+.68*raft)*(.11+.89*breaks);
+  let film=saturate(head*1.55)*cover+.48*roller.y*trail+.45*veins;
+  // Broken cell walls over the moving foam head. Filter the lace
+  // away when a pixel covers more than one bubble cluster.
+  let ridge=smoothstep(.14,.4,grain.b-.33*grain.r+.24*(grain.g-.5));
+  let lace=head*(1.-smoothstep(.035,.24,pixel));
+  let white=saturate(foam*film)*saturate(.82+.49*pore+.31*(eddy.g-.5)+.16*raft-.48*ridge*lace);
+  let air=saturate(foam*(roller.y*(.26+.7*smoothstep(-.35,.54,broken))+.065*line*raft));
+  let relief=.54+.33*roller.z+.49*eddy.r+.38*pore+.63*curl.x-.63*shade
+    +lace*(.61*grain.g-.69*ridge);
+  return vec4f(max(white,.61*small.x),relief,air,.38*small.w+.55*pore);
 }`)

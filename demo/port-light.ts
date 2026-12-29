@@ -1,3 +1,4 @@
+import {panorama} from './panorama'
 import {
   AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Mesh, MeshBasicNodeMaterial,
   Color, type Node, Vector3,
@@ -54,6 +55,28 @@ const clouds=wgslFn(`fn portSky(p:vec3f,eye:vec3f,t:f32,l:vec3f)->vec3f{
     +vec3f(6.,6.3,6.6)*disc*(1.-.84*cover);
 }`,[helpers,sky])
 
+// Project the visible hemisphere onto a tangent plane about the
+// moon. Keep the basins fixed to the sphere, independent of camera roll.
+const lunar=wgslFn(`fn lunar(p:vec3f,eye:vec3f,l:vec3f,sky:vec3f)->vec3f{
+  let ray=normalize(p-eye);
+  let d=length(ray-l);
+  let width=clamp(length(fwidth(ray)),.0001,.004);
+  let r=.013;
+  let disc=1.-smoothstep(r-width*.52,r+width*.52,d);
+  let right=normalize(cross(l,vec3f(0.,1.,0.)));
+  let q=vec2f(dot(ray,right),dot(ray,cross(right,l)))/r;
+  let z=sqrt(saturate(1.-dot(q,q)));
+  let terrain=q+vec2f(.1,.36)*z;
+  let detail=dockGrain(terrain*14.);
+  let basin=.64*dockGrain(terrain*2.3+3.)+.25*dockGrain(terrain*5.)+.11*detail;
+  let maria=smoothstep(.43,.57,basin);
+  let albedo=mix(.32,1.82,maria)*(.8+.42*detail);
+  let direct=saturate(dot(vec3f(q,z),vec3f(.39,.12,.913)));
+  let face=albedo*(.17+.93*sqrt(direct));
+  let glow=vec3f(.55,.74,1.)*(.000058/(d*d+.00039));
+  return mix(sky+glow,vec3f(.95,.975,1.)*face+.1*sky,disc);
+}`,[helpers])
+
 // The ocean already resolves the short waves and the sharp lunar glints.
 // Convolve the wider halo with the geometric swell slope only.
 const glitter=wgslFn(`fn portGlitter(p:vec3f,eye:vec3f,l:vec3f)->vec3f{
@@ -76,16 +99,17 @@ export const moonlitPaint=wgslFn(`fn moonlitPaint(rgb:vec3f)->vec3f{
   return rgb*mix(vec3f(.16,.21,.31),vec3f(1.),lit);
 }`)
 
-export function harborLight(){
+export function harborLight(high=false){
+  const dome=panorama('moon',moon,[.036,.055,.098],high)
   const t=uniform(0),l=uniform(moon)
   const lighting={
     sun:{direction:moon,color:new Color(.275,.34,.42)},
-    environment:(ray:Node<'vec3'>)=>air(ray,l) as Node<'vec3'>,
+    environment:dome?.environment??((ray:Node<'vec3'>)=>air(ray,l) as Node<'vec3'>),
     deepColor:new Color(.001,.003,.009),shallowColor:new Color(.003,.012,.019),
     scattering:new Color(.004,.012,.021),roughness:.049,
   }
-  return {lighting,t,glitter:glitter(positionWorld,cameraPosition,l) as Node<'vec3'>,
-    sky:clouds(positionWorld,cameraPosition,t,l) as Node<'vec3'>}
+  return {lighting,t,dome,glitter:glitter(positionWorld,cameraPosition,l) as Node<'vec3'>,
+    sky:(dome?lunar(positionWorld,cameraPosition,l,dome.background):clouds(positionWorld,cameraPosition,t,l)) as Node<'vec3'>}
 }
 
 // Four lanterns illuminate the boards. A second, much dimmer blue key keeps

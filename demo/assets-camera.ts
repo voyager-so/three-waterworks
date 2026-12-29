@@ -1,11 +1,12 @@
+import type { Plant } from './plants'
 import type { BufferGeometry } from 'three/webgpu'
 
 /**
  * Bound the height of every land triangle over the orbit controls' 45m radius.
- * Expand the obstacles with a sloping approach, so the camera can pass palms
+ * Expand the obstacles with a sloping approach, so the camera can pass trees
  * and ridges without a raycast or abrupt jumps as the user rotates.
  */
-export function clearanceMap(land:BufferGeometry,slope=.94,extent=48) {
+export function clearanceMap(land:BufferGeometry,slope=.94,extent=48,plants:Plant[]=[]) {
   const n=extent*2+1
   const grid=new Float32Array(n*n)
   const p=land.getAttribute('position')
@@ -23,6 +24,12 @@ export function clearanceMap(land:BufferGeometry,slope=.94,extent=48) {
         grid[j]=Math.max(grid[j],y+.5)
       }
     }
+  }
+  for(const {root,height,width=1,kind} of plants){
+    const r=height*width*(kind==='fir'?.26:kind==='island'?.72:.47)
+    for(let j=Math.max(0,Math.floor(root.z-r)+extent);j<=Math.min(n-1,Math.ceil(root.z+r)+extent);j++)
+      for(let i=Math.max(0,Math.floor(root.x-r)+extent);i<=Math.min(n-1,Math.ceil(root.x+r)+extent);i++)
+        grid[j*n+i]=Math.max(grid[j*n+i],root.y+height+.5)
   }
   // Maximum of Manhattan cones, one at each grid point.
   function sweep(base:number,stride:number) {

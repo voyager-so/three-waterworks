@@ -1,5 +1,6 @@
 import {focusWGSL} from '../detail/caustics.js'
 import type {createRipples} from '../detail/ripples.js'
+import {swashWGSL} from './swash.js'
 import {foamStructureWGSL} from '../detail/foam-structure.js'
 import {foamLightWGSL} from '../spectral/froth.js'
 import {wgsl,wgslFn} from 'three/tsl'
@@ -38,27 +39,8 @@ export const capillary=(a:Ripples,b?:Ripples)=>wgslFn(`fn capillary(
 // mg/L is 0.001 kg/m³. Use quartz density and 200 micron fine sand.
 export const sandExtinction=(mgPerL:number)=>.003*mgPerL/(2650*.0002)
 
-// Resolve small cavities in material coordinates while retaining larger
-// gaps in the sheet. Modulate each phase separately so a coordinate
-// reset happens only when that phase is invisible.
-const wash=`
-fn coastWash(q:vec2f,mass:f32,young:f32,h:f32,offset:vec2f,sun:vec2f,
-    froth:texture_2d<f32>,smp:sampler,cells:texture_2d<f32>,linear:sampler)->vec4f{
-  let sheet=1.-smoothstep(.25,.84,h);
-  let scale=vec2f(1.83,1.41);
-  let film=textureSample(froth,smp,q*.117).rg-.5;
-  let mesh=textureSample(froth,smp,q*.61+.13*film).rg-.5;
-  let strain=film.x+.56*mesh.y;
-  let gap=smoothstep(.04,.41,abs(strain))*(1.-.45*young);
-  let load=mass*(1.-.91*gap*sheet);
-  let mat=coastLace((q+.18*film+.053*mesh)*scale,load,young,h,offset*scale,sun,froth,smp,cells,linear);
-  let tear=sheet*gap*smoothstep(.08,.52,abs(strain));
-  let relief=mat.y+.56*mesh.x+.38*film.y-.34*tear;
-  return vec4f(mat.x*(1.-.91*tear),relief,mat.z*(1.-tear),mat.w);
-}`
-
-export const coastShade=(detail:boolean)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3f,s:vec4f,a:vec4f,
-  ${detail?'near:texture_2d<f32>,far:texture_2d<f32>,lightSampler:sampler,slip:vec2f,contactDepth:f32,sunlight:f32,second:vec2f,blend:f32,cells:texture_2d<f32>,linear:sampler,':''}
+export const coastShade=(detail:boolean,barrel=false)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3f,s:vec4f,a:vec4f,
+  ${detail?'near:texture_2d<f32>,far:texture_2d<f32>,lightSampler:sampler,slip:vec2f,cycle:f32,contactDepth:f32,sunlight:f32,second:vec2f,blend:f32,cells:texture_2d<f32>,linear:sampler,lace:texture_2d<f32>,filterLace:sampler,':''}
   bottom:vec4f,lip:vec2f,bank:f32,t:f32,sun:vec3f,amount:f32,n:vec3f,sky:vec3f,key:vec3f,deep:vec3f,scatter:vec3f,
   travel:f32,extinction:vec3f,scattering:vec3f,absorption:vec3f,rough:f32,fog:f32,froth:texture_2d<f32>,smp:sampler)->vec4f{
   let v=normalize(eye-p);
@@ -71,7 +53,7 @@ export const coastShade=(detail:boolean)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3
   // Averaging the view cosine towards the mean surface keeps the
   // horizon bright even when only a thin film covers the bed.
   let facing=saturate(mix(mu,max(.0,v.y),.32));
-  let fresnel=.021+.82*pow(1.-facing,5.)/(1.+rough*14.);
+  let fresnel=(.021+.82*pow(1.-facing,5.)/(1.+rough*14.))${barrel?'*(.085+.915*max(1.-smoothstep(.03,.2,facing),smoothstep(.024,.118,depth)))':detail?'*(.24+.76*smoothstep(.0,.042,depth))':''};
   // GGX tail with a finite sun and unresolved slope variance.
   let halfRay=(sun+v)*inverseSqrt(max(.00001,dot(sun+v,sun+v)));
   // Split close highlights across fine travelling facets. The mip
@@ -120,20 +102,20 @@ export const coastShade=(detail:boolean)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3
   let incident=max(0.,p.y-hit.y)/max(.15,-light.y);
   let entry=hit.xz-light.xz*incident;
   ${detail?`
-  // Crossfade densities, never the UVs. The face projection keeps
-  // its scale across a wall of water or a sharply bent streamline.
+  // Project up the wall of a breaker and across the moving foam sheet.
   let upright=smoothstep(.18,.57,length(s.yz))*smoothstep(.06,.34,a.w);
-  let first=coastWash(p.xz-a.yz,a.x,a.w,depth,entry-p.xz,sun.xz,froth,smp,cells,linear);
-  let other=coastWash(p.xz-second,a.x,a.w,depth,entry-p.xz,sun.xz,froth,smp,cells,linear);
+  let rim=(1.-smoothstep(.005,.019,depth))*smoothstep(.008,.093,a.x);
+  let retreat=1.-smoothstep(.032,.23,depth);
+  let power=a.x*(1.-.32*retreat*(1.-a.w));
+  let sheet=washSheet(p.xz,a.yz,second,blend,power,a.w,rim,cycle,sun.xz,froth,smp,lace,filterLace);
   let front=vec2f(p.x+.31*p.z,p.y-.62*p.z)+vec2f(.036,-.38)*t;
   let vertical=coastLace(front,a.x*upright,a.w*upright,depth,vec2f(0.),sun.xz,froth,smp,cells,linear);
-  let mat=mix(mix(other,first,blend),vertical,upright);
+  let mat=mix(sheet,vertical,upright);
   let white=mat.x*(1.-.39*smoothstep(10.,32.,d))*(1.-.45*smoothstep(.7,1.8,depth));
   let relief=mat.y;
   let fleck=mat.w+.5;
-  let swash=1.-smoothstep(.038,.24,depth);
-  // Preserve the windows between bubbles even at the leading edge.
-  let veil=white*(1.18+.56*relief+.13*swash)+.05*a.w;
+  let line=rim*(.98+.16*fleck);
+  let veil=max(white*1.39,line*1.44)+.05*a.w;
   let shadow=saturate(mat.z*amount)*sunlight;`:`
   let tilt=smoothstep(.24,.85,length(s.yz));
   let uv=p.xz-.55*a.yz+mix(vec2f(-.28,-.73),s.yz/max(.01,length(s.yz)),tilt)*p.y;
@@ -156,20 +138,25 @@ export const coastShade=(detail:boolean)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3
   let surge=smoothstep(.07,.52,a.w);
   let meniscus=cliff*surge*smoothstep(.35,.65,fleck);
   let feather=smoothstep(.33,.64,p.y+.13*(fleck-.5))*smoothstep(.3,.84,a.w);
-  let foam=saturate((veil*(1.-.99*face)*(1.-cliff*(1.-surge))+trails+meniscus+feather*(.05+.43*broken))*amount);
+  ${barrel?`
+  // Return entrained air to the rock contact even when the local
+  // roller has passed. Leave clear gaps between the runoff streaks.
+  let bankAir=smoothstep(.31,1.12,bank)*(1.-smoothstep(.17,.61,depth))*smoothstep(.018,.33,a.x);
+  let wash=bankAir*(.19+.86*white)*smoothstep(.18,.59,fleck+.36*relief);`:'let wash=0.;'}
+  let foam=saturate((wash+veil*(1.-.99*face)*(1.-cliff*(1.-surge))+trails+meniscus+feather*(.05+.43*broken))*amount);
   let footprint=max(length(dpdx(entry)),length(dpdy(entry)));
   let transmittance=exp(-absorption*distanceInWater);
   var bed=bottom.rgb*transmittance;
   ${detail?`
   if(incident>0. && column<2.65){
     let h=max(.0,p.y-hit.y);
-    let contrast=smoothstep(.075,.33,h)*(1.-smoothstep(.67,1.51,h))*smoothstep(.03,.61,sun.y)
+    let contrast=smoothstep(.012,.13,h)*(1.-smoothstep(.67,1.51,h))*smoothstep(.03,.61,sun.y)
       *(1.-shadow)*(1.-foam)*(1.-.85*a.x)*sunlight*exp(-3.*travel);
     var lightGain=0.;
     if(contrast>0.){
       let q=entry+slip;
       let turn=mat2x2f(.8,.6,-.6,.8);
-      let blur=.78*(1.-smoothstep(.06,.32,h))+1.3*smoothstep(.46,1.22,h);
+      let blur=.32*(1.-smoothstep(.035,.18,h))+1.3*smoothstep(.46,1.22,h);
       let lod=log2(max(1.,footprint*f32(textureDimensions(near).x)/${shortTile}))+blur;
       let otherLod=log2(max(1.,footprint*f32(textureDimensions(far).x)/${longTile}))+blur;
       let small=textureSampleLevel(near,lightSampler,q/${shortTile},lod);
@@ -179,7 +166,7 @@ export const coastShade=(detail:boolean)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3
       lightGain=clamp(1.62*gain,-.41,1.47);
     }
     let direct=exp(-absorption*incident);
-    bed*=direct*max(vec3f(0.),1.+key*contrast*lightGain)*(1.-.36*shadow);
+    bed*=direct*max(vec3f(0.),1.+key*contrast*lightGain)*(1.-.56*shadow);
   }`:''}
   let shallow=bed+inside*(1.-transmittance);
   let deepMix=max(steep,smoothstep(.64,2.65,column));
@@ -190,14 +177,24 @@ export const coastShade=(detail:boolean)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3
   let reflected=mix(sky,through,.69*smoothstep(0.,.32,-r.y));
   let hollow=churn*smoothstep(.07,.43,depth)*(1.-smoothstep(.14,.84,p.y));
   let base=mix(mix(through,body,.55*hollow),reflected,fresnel*(1.-.81*churn))+glint*key*sunlight*(1.-churn);
+  ${detail?`
+  // Resolve only a fraction of the solar disc in cavities. Multiple
+  // scattering fills the occluded side with cooler light from above.
+  let incidence=saturate(dot(n,sun)+.78*relief-.18*hollow);
+  let day=smoothstep(.01,.61,sun.y);
+  let diffuse=mix(vec3f(.15,.16,.21),vec3f(.27,.37,.43),day)*(.67+.33*n.y);
+  let soft=diffuse*clamp(1.+relief,.46,1.14);
+  let beam=key*sunlight*(.061+.74*incidence+.12*pow(saturate(dot(-v,sun)),2.));
+  let thickness=smoothstep(.07,.83,foam+.48*relief);
+  let bubbles=mix(base,soft+beam*clamp(.94+relief,.29,1.41),.48+.52*thickness);`:`
   let exposure=.16+.8*dot(n,sun)+.52*relief-.27*hollow;
   // Broadband relief darkens recessed foam even under a bright sky.
   let fill=vec3f(.28,.401,.462)*(.52+.48*n.y)*clamp(1.+relief,.48,1.);
-  let bubbles=foamLight(fill,key*sunlight,inside,saturate(1.29*foam),1.+.93*relief,exposure,saturate(dot(-v,sun)));
+  let bubbles=foamLight(fill,key*sunlight,inside,saturate(1.29*foam),1.+.93*relief,exposure,saturate(dot(-v,sun)));`}
   let alpha=select(saturate(.53*path+fresnel+foam+glint+steep),1.,bottom.w>=0.);
   // The bank gradient distinguishes rock contact from the sloping beach.
   let result=mix(base,bubbles,foam)*(1.-cliff*(.28-.15*foam));
   let haze=fog*(1.-exp(-.0022*d));
-  let width=.013+min(.035,fwidth(depth));
+  let width=${detail?'.004+min(.012,fwidth(depth))':'.013+min(.035,fwidth(depth))'};
   return vec4f(mix(result,vec3f(.65,.84,.98),haze),alpha*smoothstep(.002,width,depth));
-}`,[wgsl(foamLightWGSL+(detail?foamStructureWGSL+wash+focusWGSL:''))])
+}`,[wgsl(foamLightWGSL+(detail?foamStructureWGSL+swashWGSL+focusWGSL:''))])

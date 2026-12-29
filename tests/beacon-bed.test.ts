@@ -38,3 +38,15 @@ test('the outer sea samples exactly the perimeter of the simulation',()=>{
   assert.equal(edge.size,4*(n-1))
   g.dispose()
 })
+
+test('gallery sets have one large arrival per four crests and stay within the inlet speed bound',()=>{
+  const peaks=[0,1,2,3,4,5,6,7].map(i=>stormInlet(i*5.8,1,true).stage)
+  assert.deepEqual(peaks.map(y=>y>2),[false,false,true,false,false,false,true,false])
+  for(const flow of [.25,1,1.5]){
+    assert.ok(riverTimeStep(stormState(flow,true),headland)>1/120)
+    for(let i=0;i<24*60;i++){
+      const {stage,speed}=stormInlet(i/60,flow,true)
+      assert.ok(2*Math.sqrt(9.81*(3+stage))+Math.abs(speed)<120*headland.dx)
+    }
+  }
+})

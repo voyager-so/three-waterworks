@@ -1,6 +1,7 @@
 import {BufferAttribute,BufferGeometry,Color,Vector3 as V} from 'three/webgpu'
 
 const {sin,cos,PI,max,min}=Math,tau=PI*2
+const up=new V(0,1,0)
 const ivory=new Color(0xffefd5)
 type Random=()=>number
 
@@ -8,15 +9,17 @@ type Random=()=>number
 // with a fan. Keep the resulting mesh indexed for all render passes.
 export class Colonies{
   private positions:number[]=[]
+  private surge:number[]=[]
   private colors:number[]=[]
   private indices:number[]=[]
 
-  private skin(n:number,m:number,sample:(u:number,a:number)=>[V,Color],cap=false){
+  private skin(n:number,m:number,sample:(u:number,a:number)=>[V,Color,number?],cap=false){
     let prev:number[]=[]
     for(let j=0;j<=m;j++){
       const count=j===m||(!j&&cap)?1:n
       const row=Array.from({length:count},(_,i)=>{
-        const [p,c]=sample(j/m,tau*i/count)
+        const [p,c,sway=0]=sample(j/m,tau*i/count)
+        this.surge.push(sway)
         this.colors.push(c.r,c.g,c.b)
         return this.positions.push(p.x,p.y,p.z)/3-1
       })
@@ -34,6 +37,7 @@ export class Colonies{
     const g=new BufferGeometry()
     g.setAttribute('position',new BufferAttribute(new Float32Array(this.positions),3))
     g.setAttribute('color',new BufferAttribute(new Float32Array(this.colors),3))
+    g.setAttribute('surge',new BufferAttribute(new Float32Array(this.surge),1))
     g.setIndex(this.indices)
     g.computeVertexNormals()
     return g
@@ -78,6 +82,71 @@ export class Colonies{
         const c=tone.clone().lerp(ivory,.58*f**15).multiplyScalar((u<.5?.28:1)*(.27+.83*f)*(.65+.61*t))
         return [p,c]
       },true)
+    }
+  }
+
+  // The branches of the gorgonian grow in a shallow fan across the current.
+  // Both sides of a fork inherit the parent's surge weight at the join.
+  fan(root:V,r:number,tint:number,angle:number,rand:Random){
+    const axis=new V(cos(angle),0,sin(angle)),out=new V(-axis.z,0,axis.x)
+    const tone=new Color(tint)
+    const point=(x:number,y:number)=>{
+      const fold=.095*sin(5*x+angle)*sin(3*y)+.083*y*y
+      return root.clone().addScaledVector(axis,x*r).addScaledVector(out,fold*r).addScaledVector(up,y*r)
+    }
+    const branch=(x:number,y:number,a:number,l:number,w:number,d:number)=>{
+      const dx=l*sin(a),dy=l*cos(a)
+      const pigment=tone.clone().multiplyScalar((.86-.1*d)*(.59+.53*rand()))
+      this.skin(4,3,(u,b)=>{
+        const f=min(1,1.5*u),radius=w*(1-.41*f)
+        const p=point(x+dx*f,y+dy*f)
+        if(u<1)p.addScaledVector(axis,radius*cos(b)*cos(a)).addScaledVector(up,-radius*cos(b)*sin(a))
+          .addScaledVector(out,radius*sin(b))
+        else p.y+=.42*w
+        return [p,pigment.clone().lerp(ivory,d?0:.14*f**6),min(1,(y+dy*f)**2)*r]
+      })
+      // Terminal polyps project beyond the twigs, staying attached
+      // even at the extremes of the surge.
+      if(!d){
+        const tip=point(x+dx,y+dy)
+        const base=this.positions.length/3
+        const c=pigment.clone().lerp(ivory,.29)
+        for(let i=0;i<5;i++){
+          const turn=2.4*i+a
+          const p=tip.clone().addScaledVector(axis,1.36*w*cos(turn)).addScaledVector(out,w*sin(turn))
+          p.y+=w*(i===4?2.1:-.61)
+          this.positions.push(p.x,p.y,p.z)
+          this.colors.push(c.r,c.g,c.b)
+          this.surge.push(min(1,(y+dy)**2)*r)
+          if(i<4)this.indices.push(base+i,base+4,base+(i+1)%4)
+        }
+        return
+      }
+      for(const side of [-1,1]){
+        const t=side>0?1:.62+.31*rand()
+        branch(x+t*dx,y+t*dy,a*.77+side*(.23+.58*rand()),l*(.61+.27*rand()),w*.76,d-1)
+      }
+    }
+    for(let i=-3;i<=3;i++)branch(0,0,i*.41+.12*rand(),.28+.082*rand(),r*.024,6)
+  }
+
+  anemone(root:V,r:number,tint:number,rand:Random){
+    const tone=new Color(tint)
+    for(let j=0;j<116;j++){
+      const a=j*2.4,d=Math.sqrt(j/116),h=r*(.42+.64*rand())*(1-.22*d)
+      const reach=r*(.16+.26*rand()),phase=rand()*tau
+      this.skin(6,7,(u,b)=>{
+        const f=min(1,u*1.11)
+        const radius=r*(.032+.027*Math.exp(-((f-.88)**2)*125))
+        const radial=.66*d*r+d*reach*f
+        const p=root.clone().addScaledVector(up,h*f)
+        p.x+=radial*cos(a)+.12*r*sin(4*f+phase)+.17*r*f*f
+        p.z+=radial*sin(a)+.08*r*cos(6*f+phase)
+        if(u<1){p.x+=radius*cos(b);p.z+=radius*sin(b)}
+        else p.y+=.06*r
+        const c=tone.clone().lerp(ivory,.71*f**5).multiplyScalar(.13+1.12*f*f)
+        return [p,c,1.58*r*f*f]
+      })
     }
   }
 

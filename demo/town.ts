@@ -1,8 +1,8 @@
 import { Mesh, type Scene } from 'three/webgpu'
-import { TownBatch, Wall, iron, ledge, lime, night, plaster, roof, stone, v } from './town-masonry'
-import { townFootprints } from './town-layout'
-import { bakeTown, townMaterial, townVisibility } from './town-light'
-import { house } from './town-shops'
+import { handcart, TownBatch, Wall, iron, ledge, lime, night, plaster, roof, stone, v } from './town-masonry'
+import { plinths,townFootprints } from './town-layout'
+import { townSun,weatherTown,marketSun,bakeTown, townMaterial, townVisibility } from './town-light'
+import { house, streetFittings } from './town-shops'
 export { townSun } from './town-light'
 export { townFootprints } from './town-layout'
 
@@ -128,8 +128,9 @@ function outskirts(b:TownBatch){
   }
 }
 
-export function createTown(scene:Scene){
+export function createTown(scene:Scene,market=false,water?:Parameters<typeof weatherTown>[1]){
   const b=new TownBatch(74000)
+  b.market=market
   pavement(b)
   gatehouse(b)
   let i=0
@@ -143,13 +144,58 @@ export function createTown(scene:Scene){
   campanile(b)
   lanes(b)
   outskirts(b)
+  if(market)streetFittings(b)
+  if(market)for(const {x,z,h,w,d} of plinths){
+    if(z===-9.6){handcart(b,x,z);continue}
+    if(h<=1||Math.abs(x)<=2.6){
+      // Two or three courses of roughly dressed stone, broken at the
+      // ends. Keep the joints upright on the sloping road.
+      const courses=h>.85?3:2
+      const step=.46*h/courses
+      for(let j=0;j<courses;j++){
+        const span=w*(1.48-.34*j)
+        const blocks=Math.ceil(span/.59)
+        for(let k=0;k<blocks;k++){
+          const u=span*((k+.5)/blocks-.5)
+          const dz=-.31*u*Math.sin(z)
+          const width=span/blocks-.009
+          const tint=b.pick([stone,0x837665,0x978778,0xb5a38b])
+          const top=-.04*(z+dz)+step*(j+1)
+          b.box(v(x+u,top-step*.5-.027,z+dz),width,step+.049,d*(1.37-.36*j),tint,2)
+          b.box(v(x+u,top-.023,z+dz),width-.016,.045,d*(1.37-.36*j)-.014,tint,2)
+        }
+      }
+      continue
+    }
+    const y=-.04*z
+    b.box(v(x,y+.156,z),.69,.38,.69,stone,2)
+    b.box(v(x,y+.388,z),.73,.091,.73,ledge,2)
+    // Cast mooring bits with a flared foot, neck, rubbing bands and
+    // domed cap. Changes of section catch a thin rim of light.
+    b.kind=8
+    const rings=[[.414,.319],[.48,.319],[.494,.288],[.53,.288],[.61,.235],
+      [.68,.224],[1.38,.224],[1.398,.241],[1.437,.241],[1.46,.218],
+      [1.54,.212],[1.59,.241],[1.623,.284],[1.72,.284],[1.76,.266],[1.81,.19],[1.835,.079]]
+    for(let j=1;j<rings.length;j++){
+      const [a,r]=rings[j-1],[c,t]=rings[j]
+      b.rod(v(x,y+a,z),v(x,y+c,z),r,0x5b584d,t,20)
+    }
+    for(let k=0;k<6;k++){
+      const px=x+.268*Math.cos(k*Math.PI/3),pz=z+.268*Math.sin(k*Math.PI/3)
+      b.rod(v(px,y+.486,pz),v(px,y+.549,pz),.03,iron,.03,6)
+    }
+    b.kind=0
+  }
   const g=b.build()
-  const map=bakeTown(g)
-  const sunAt=townVisibility(map)
-  const mesh=new Mesh(g,townMaterial(sunAt))
+  const sun=market?marketSun:townSun
+  const map=bakeTown(g,sun)
+  const sunAt=townVisibility(map,sun)
+  const mesh=new Mesh(g,townMaterial(sunAt,sun))
+  const weather=market&&water?weatherTown(mesh.material,water,sunAt):undefined
   mesh.name='Marina Alta'
   scene.add(mesh)
-  return {sunAt,dispose(){
+  return {sunAt,ready:weather?.ready,update:weather?.update,dispose(){
+    weather?.dispose()
     mesh.removeFromParent()
     mesh.geometry.dispose()
     mesh.material.dispose()

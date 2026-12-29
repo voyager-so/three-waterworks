@@ -74,3 +74,20 @@ test('front detail preserves clear sightlines to both projector lenses and the w
   assert.equal(sightline(.071,1.066),2)
   truck.dispose()
 })
+
+test('the sprung body lags a rise and settles without moving the contact plane',()=>{
+  const truck=createTruck(new Scene())
+  const {root}=truck,body=root.children[0]
+  root.position.set(19,.88,0)
+  truck.update(0,0,true)
+  root.position.y=.95
+  truck.update(0,1/60,true)
+  const rise=body.position.y
+  assert.ok(rise<0&&rise>=-.091)
+  truck.update(0,1/60,true)
+  assert.equal(body.position.y,rise)
+  for(let tick=2;tick<=120;tick++)truck.update(0,tick/60,true)
+  near(body.position.y,0)
+  assert.equal(root.position.y,.95)
+  truck.dispose()
+})

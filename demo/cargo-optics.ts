@@ -148,6 +148,26 @@ const sandLight=wgslFn(`fn sandLight(sea:vec3f,sand:vec3f,hit:vec4f)->vec3f{
   return sea+hit.w*column*sand*.71;
 }`)
 
+// Integrate sunlit scatter over the first few metres of the refracted
+// column. Trace each station back to the moving wave slopes in the
+// direction of the transmitted sunlight.
+const column=wgslFn(`fn cargoColumn(sea:vec3f,p:vec3f,eye:vec3f,addressUV:vec2f,s:vec2f,
+    slope:texture_2d<f32>,smp:sampler,period:f32,sun:vec3f)->vec3f{
+  let v=normalize(eye-p);
+  let n=normalize(vec3f(s.x,1.,s.y));
+  let ray=refract(-v,n,1./1.333);
+  let light=refract(-normalize(sun),vec3f(0.,1.,0.),1./1.333);
+  let step=(ray.xz-ray.y*light.xz/light.y)*.52;
+  var energy=0.;
+  for(var i=0;i<6;i++){
+    let uv=(addressUV+(f32(i)+.5)*step)/period;
+    let tilt=textureSampleLevel(slope,smp,uv,.85).xy;
+    energy+=smoothstep(-.11,.21,dot(tilt,sun.xz))*exp(-.36*f32(i));
+  }
+  let entry=saturate(dot(n,v));
+  return sea+vec3f(.014,.039,.045)*energy*entry*(1.-smoothstep(8.,23.,distance(eye,p)));
+}`)
+
 export function cargoOptics(sea:ReturnType<typeof createBluewater>,reflections:boolean,depth?:number){
   const {material}=sea.mesh
   // Preserve the wave bands' material coordinates across horizontal chop.
@@ -162,6 +182,10 @@ export function cargoOptics(sea:ReturnType<typeof createBluewater>,reflections:b
     const bedSlope=a.add(b.mul(.39)).add(c.mul(.04))
     const hit=floorUV(positionWorld,cameraPosition,bedSlope,float(depth)) as Node<'vec4'>
     material.colorNode=sandLight(material.colorNode!,texture(bed.grass,hit.xy).rgb,hit) as Node<'vec3'>
+  }else{
+    const band=sea.waves.bands[1],map=texture(band.slope)
+    material.colorNode=column({sea:material.colorNode!,p:positionWorld,eye:cameraPosition,addressUV:coords,
+      s:slope,slope:map,smp:map,period:band.length,sun:sea.sky.sun}) as Node<'vec3'>
   }
   const through=createTransmission(vec4(0,slope.negate(),0))
   material.transparent=true

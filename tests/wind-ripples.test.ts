@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PerspectiveCamera, Scene, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu'
+import { PerspectiveCamera, Scene, type Node, WebGPURenderer, WGSLNodeBuilder } from 'three/webgpu'
 import { createOcean } from '../src/index.js'
 import { windBands } from '../src/wind-ripples.js'
 
@@ -100,6 +100,27 @@ test('coastal FFT tiles replace the analytic packet only at the requested qualit
     assert.equal(shader.match(/= coastalRipples\(/g)?.length??0,fft?1:0)
     assert.ok(shader.includes('0.70*variance'))
     for(const name of ['mirrorCoords','oceanRefract','oceanColor'])assert.ok(shader.includes('fn '+name))
+    ocean.dispose()
+  }
+})
+
+test('a hull overlay can reuse the resolved fragment normal at every ripple setting',()=>{
+  const renderer=new WebGPURenderer({canvas:{width:960,height:540} as HTMLCanvasElement})
+  Object.assign(renderer.backend,{renderer})
+  Object.assign(renderer,{_bindings:{getSharedBindGroup:(g:unknown)=>g}})
+  const scene=new Scene()
+  for(const options of [{windRipples:false},{windRipples:true,ripples:false},{ripples:true}]){
+    const ocean=createOcean(scene,{size:129,...options})
+    const material=ocean.mesh.material
+    material.colorNode=ocean.opticalNormal.mul(.25).add(material.colorNode as Node<'vec3'>)
+    const builder=new WGSLNodeBuilder(ocean.mesh,renderer) as WGSLNodeBuilder & {
+      build():void;fragmentShader:string
+    }
+    builder.scene=scene
+    builder.camera=new PerspectiveCamera()
+    builder.build()
+    const method=options.ripples?'coastalRipples':options.windRipples?'windRipples':'reflectedNormal'
+    assert.equal(builder.fragmentShader.split(method+'(').length-1,1)
     ocean.dispose()
   }
 })

@@ -1,10 +1,12 @@
+import {addRanges} from './ranges'
 import {bakeShoaling} from '../src/shoaling'
 import { createMooring } from './mooring'
 import type { HelmPose } from '../src'
 import type { Rain } from '../src/rain'
-import { Mesh, MeshBasicMaterial,
+import { Color, Mesh, Vector3, MeshBasicMaterial,
   DoubleSide, type Scene } from 'three/webgpu'
-import { sampleWaves, type WaterStyle } from '../src/waves'
+import { createPlants, shadePlants } from './plants'
+import { SUN, sampleWaves, type WaterStyle } from '../src/waves'
 import { IslandBatch } from './assets-landmarks'
 import { coast, coastFinish } from './assets-coast'
 import { seabedGeometry, reefDepth } from './assets-seabed'
@@ -18,13 +20,19 @@ export function route(t:number) {
   return { x,z, vx:.72*7.8*c, vz:.72*(-5.7*s+1.42*c) }
 }
 
-export function createScenery(scene:Scene,style:WaterStyle,{seabed=style==='reef',rain,shoaling:refract=false}:{seabed?:boolean,rain?:Rain,shoaling?:boolean}={}) {
+export function createScenery(scene:Scene,style:WaterStyle,{seabed=style==='reef',rain,shoaling:refract=false,high=true,detailed=high}:{seabed?:boolean,rain?:Rain,shoaling?:boolean,high?:boolean,detailed?:boolean}={}) {
+  const ranges=style==='storm'?null:addRanges(scene,style,false,detailed)
   const storm=style==='storm'
-  const brush=style==='sunset'?undefined:new IslandBatch(storm?12000:36000)
-  const { geometry, rocks } = coast(style,brush)
+  const brush=storm?new IslandBatch(12000):undefined
+  const { geometry, rocks, grove } = coast(style,brush)
+  const sun=new Vector3(...SUN[style]).normalize()
+  shadePlants(geometry,grove,sun)
+  const plants=createPlants(scene,grove,style==='sunset'?{
+    sun,key:new Color(1.03,.34,.18),fill:new Color(.19,.094,.14),haze:new Color(.68,.23,.18),density:.004,clear:26,
+  }:{sun,density:.008,clear:24})
   const shoaling=style==='reef'&&refract?
     bakeShoaling(reefDepth(rocks)):undefined
-  const ground=clearanceMap(geometry)
+  const ground=clearanceMap(geometry,.94,48,grove)
   const cliff=coastFinish(rain,style)
   const land=new Mesh(geometry,cliff.material)
   const bed=seabed ? new Mesh(seabedGeometry(),new MeshBasicMaterial({vertexColors:true,side:DoubleSide})) : null
@@ -32,7 +40,7 @@ export function createScenery(scene:Scene,style:WaterStyle,{seabed=style==='reef
     bed.renderOrder=-1
     scene.add(bed)
   }
-  const launch=createLaunch(style,rain)
+  const launch=createLaunch(style,rain,high)
   const {boat,finish}=launch
   const buoy = buoyGeometry()
   const buoys = [[-7,4],[6,-10.5],[1,-13]].map(([x,z])=>{
@@ -47,6 +55,7 @@ export function createScenery(scene:Scene,style:WaterStyle,{seabed=style==='reef
   scene.add(...objects)
 
   function update(t:number,pilot?:HelmPose) {
+    plants.update(t)
     cliff.time.value=t
     const state=pilot??route(t)
     const {x,z,vx,vz}=state
@@ -85,6 +94,8 @@ export function createScenery(scene:Scene,style:WaterStyle,{seabed=style==='reef
   }
 
   function dispose() {
+    ranges?.()
+    plants.dispose()
     scene.remove(...objects)
     shoaling?.dispose()
     launch.dispose()
@@ -98,5 +109,5 @@ export function createScenery(scene:Scene,style:WaterStyle,{seabed=style==='reef
     land.material.dispose()
   }
   const marks=buoys.map(({position:{x,z}})=>({x,z,radius:.42}))
-  return {update,dispose,rocks,marks,cameraFloor,shoaling}
+  return {ready:plants.ready,update,dispose,rocks,marks,cameraFloor,shoaling,boat}
 }

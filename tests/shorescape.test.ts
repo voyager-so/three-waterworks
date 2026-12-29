@@ -48,3 +48,53 @@ test('shingle leaves channels in the swash and preserves the bed across detail c
   assert.ok(raised>30&&wet>raised)
   for(const {x,z} of high.rocks)assert.ok(high.height(x,z)>.045)
 })
+
+test('thin runoff goes round a stone and leaves the contact shadow unchanged',async()=>{
+  const {drainage}=await import('../demo/bay-pebbles')
+  const width=29,height=21
+  const data=new Uint8Array(width*height*2)
+  const i=2*(14+10*width)
+  data[i]=57
+  data[i+1]=230
+  drainage(data,width,height)
+  assert.equal(data[i],57)
+  assert.ok(data[i+1]<10)
+  assert.ok(data[i+3]>data[i+7])
+  assert.equal(data[i+3],data[i-1])
+})
+
+test('loose talus reuses the rock atlas and the four-mesh shoreline remains readable',()=>{
+  const file=readFileSync(new URL('../demo/assets/bay-shore.bin',import.meta.url))
+  const {talus,farRock}=shoreMeshes(Uint8Array.from(file).buffer)
+  assert.ok(talus)
+  assert.ok(talus.index!.count<farRock.index!.count/4)
+  const {position,uv}=talus.attributes
+  assert.equal(uv.count,position.count)
+  for(const i of talus.index!.array)assert.ok(i<position.count)
+  for(const v of uv.array)assert.ok(v>=-.5&&v<1.5)
+  const bytes=8+10*position.count+2*talus.index!.count
+  const original=shoreMeshes(Uint8Array.from(file.subarray(0,-bytes)).buffer)
+  assert.equal(original.talus,undefined)
+  assert.deepEqual(original.farRock.index!.array,farRock.index!.array)
+})
+
+test('the packed ledge has bounded indices and a complete texture chart',async()=>{
+  const {ledgeMesh}=await import('../demo/materials/bay-maps')
+  const file=readFileSync(new URL('../demo/assets/surf-reef.bin',import.meta.url))
+  const mesh=ledgeMesh(Uint8Array.from(file).buffer)
+  try{
+    const {uv,position}=mesh.attributes
+    assert.equal(uv.count,position.count)
+    assert.ok(mesh.index!.array.every(i=>i<position.count))
+    assert.ok(uv.array.every(value=>value>=0&&value<=1))
+    assert.ok(position.array.every(Number.isFinite))
+    assert.throws(()=>ledgeMesh(new ArrayBuffer(6)),/Invalid reef/)
+  }finally{mesh.dispose()}
+})
+
+test('the foreground boulder leaves open water on both sides of its hydraulic footprint',async()=>{
+  const {boulderBed}=await import('../demo/bay-reef')
+  assert.ok(boulderBed(-2.2,6.4)>.25)
+  for(const x of [-3.2,-1.2])assert.ok(boulderBed(x,6.4)<-.4)
+  for(const z of [5.5,7.1])assert.ok(boulderBed(-2.2,z)<-.4)
+})

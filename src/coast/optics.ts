@@ -41,9 +41,30 @@ const bottom=wgslFn(`fn bayBottom(p:vec3f,n:vec3f,st:vec2f,h:f32,view:mat4x4f,pr
   let floor=textureSampleLevel(bed,linear,.5+(p.xz+bent.xz*travel)*scale,0.).r;
   travel=clamp((p.y-floor)/max(.23,-bent.y),.25*travel,1.5*travel);
   let delta=bayUV(p+bent*travel,view,proj)-st;
-  let uv=st+delta/(1.+3.8*length(delta));
-  let ok=bayEdge(uv)*smoothstep(.002,.034,h)*(1.-smoothstep(.9,2.,travel));
-  let rgb=mix(textureSampleLevel(color,smp,st,0.).rgb,textureSampleLevel(color,smp,uv,0.).rgb,ok);
+  // Limit travel by the distance left in the direction of the bend.
+  // Fading by the projected destination can fold a strip back on itself.
+  let room=select(st,1.-st,delta>vec2f(0.));
+  let edge=abs(delta)/max(room,vec2f(.0001));
+  let scaleUV=inverseSqrt(1.+16.*dot(edge,edge));
+  let ok=smoothstep(.001,.015,h)*(1.-smoothstep(.9,2.,travel));
+  let uv=st+delta*(scaleUV*ok/(1.+3.8*length(delta)));
+  // A bar between the eye and the submerged hit can fill the
+  // transmitted pixel with sunlit dry sand. Test the near part of the
+  // sightline against the same bed used for the reflection trace.
+  var blocked=0.;
+  if(ray.y>-.67 && travel>.012 && travel<2. && ok>0.){
+    let hit=p+bent*travel;
+    let sight=-normalize((view*vec4f(hit,1.)).xyz*mat3x3f(view[0].xyz,view[1].xyz,view[2].xyz));
+    var dist=.14;
+    for(var j=0;j<6;j++){
+      let at=hit+sight*dist;
+      let terrain=textureSampleLevel(bed,linear,.5+at.xz*scale,0.).r;
+      let dry=smoothstep(-.024,.027,terrain-p.y);
+      blocked=max(blocked,dry*smoothstep(-.034,.015,terrain-at.y));
+      dist*=1.73;
+    }
+  }
+  let rgb=mix(textureSampleLevel(color,smp,uv,0.).rgb,textureSampleLevel(color,smp,st,0.).rgb,blocked);
   return vec4f(rgb,select(travel,12.,bent.y>-.15));
 }`,[project])
 

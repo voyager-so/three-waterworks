@@ -1,8 +1,9 @@
 import {createBounce,createGPUBounce} from './bounce'
 import { createParticleCaustics } from '../src/particles/caustics'
-import { type Scene, Vector3 } from 'three/webgpu'
+import { createParticleRenderer } from '../src/particles/renderer'
+import { Color, type Scene, Vector3 } from 'three/webgpu'
 import { createParticleField } from '../src/particles/field'
-import { createParticleView } from './particle-view'
+import { createParticleView, laboratorySky } from './particle-view'
 import { createTankroom } from './tankroom'
 import type { Runtime } from './runtime'
 
@@ -11,9 +12,16 @@ export function createTank(scene:Scene,spacing?:number,anisotropy=false,bounce:b
   const field=game?.field??createParticleField({spacing,aeration:true,anisotropy})
   const sun=new Vector3(-.70,.57,-.43)
   const light=createParticleCaustics(field.positions,{spacing:field.spacing,min:[-3,0,-2],max:[3,4,2]})
-  let previous=-1
-  const surface=createParticleView(scene,field,sun)
   const room=createTankroom(scene,light.sample,field.gpuBody)
+  let previous=-1
+  const surface=createParticleView(scene,field,sun,(positions,options)=>
+    createParticleRenderer(positions,{...options,
+      submerged:spacing===undefined?room.striker:undefined,
+      glass:spacing===undefined?{min:[-3,0,-2],max:[3,4,2],runoff:true,get time(){return field.time}}:undefined,
+      microbubbles:'spray',lighting:{
+        environment:spacing===undefined?laboratorySky(false):undefined,
+        absorption:new Color(.33,.112,.075),scattering:new Color(.012,.049,.062),foam:.72,
+      }}))
   return {
     get time(){return field.time},
     bounce:game,

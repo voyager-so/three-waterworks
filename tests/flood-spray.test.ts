@@ -1,7 +1,7 @@
 import { testCamera as camera } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Scene, StorageBufferAttribute, type ComputeNode, type Mesh, type WebGPURenderer } from 'three/webgpu'
+import { Scene, StorageBufferAttribute, Data3DTexture, type ComputeNode, type Mesh, type WebGPURenderer } from 'three/webgpu'
 import { float } from 'three/tsl'
 import { createFloodSpray } from '../src/flood-spray.js'
 
@@ -48,4 +48,42 @@ test('flood histories follow river time, reset on rewind and skip disabled or pa
   assert.throws(()=>spray.update(renderer,1),/disposed/)
   state.dispose()
   foam.dispose()
+})
+
+test('sediment bursts share the latched flood draw and skip duplicate frames',()=>{
+  const scene=new Scene()
+  const state=new StorageBufferAttribute(16,4),foam=new StorageBufferAttribute(16,4)
+  const spray=createFloodSpray(scene,{state,foam},{width:4,height:4,sediment:true})
+  const volumes=new Set<Data3DTexture>()
+  for(const node of [spray.mesh.material.colorNode,spray.mesh.material.opacityNode]){
+    node!.traverse(part=>{
+      if('value' in part&&part.value instanceof Data3DTexture)volumes.add(part.value)
+    })
+    assert.equal(volumes.size,1)
+  }
+  let released=0
+  for(const volume of volumes)volume.addEventListener('dispose',()=>released++)
+  const pane=spray.mesh.geometry
+  const positions=spray.mesh.material.positionNode
+  assert.ok(positions)
+  assert.equal(pane.instanceCount,16*8)
+  let batches=0
+  const renderer={compute(nodes:ComputeNode[]){
+    assert.deepEqual(nodes.map(n=>n.count),[1,16])
+    batches++
+  }} as unknown as WebGPURenderer
+  for(const t of [1,1,2,0]){
+    spray.update(renderer,t)
+    spray.prepare(renderer,camera)
+    assert.equal(scene.children.length,1)
+    assert.equal(spray.mesh.geometry,pane)
+    assert.equal(spray.mesh.material.positionNode,positions)
+    assert.ok(spray.mesh.visible)
+  }
+  assert.equal(batches,3)
+  spray.dispose()
+  assert.equal(released,1)
+  state.dispose()
+  foam.dispose()
+  assert.equal(scene.children.length,0)
 })

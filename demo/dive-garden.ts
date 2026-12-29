@@ -109,6 +109,17 @@ export function garden(detail:boolean,bake?:(g:BufferGeometry)=>void){
     if(kind===3)b.dome(p,h,0x839945,a,detail)
   }
 
+  if(detail){
+    for(const [x,y,z,r,a,c] of [
+      [3.03,-5.58,.27,.97,.94,0xff4931],[3.26,-4.55,1.52,1.03,1.13,0xf67920],
+      [-3.93,-4.73,.43,1.28,-.63,0xfc381d],[-3.38,-5.84,-1.6,.89,-.71,0xff8e29],
+      [4.13,-2.36,.88,.8,.84,0xfb6039],[-4.89,-2.56,1.25,1.02,-.6,0xff862b],
+    ])b.fan(new V(x,y,z),r,c,a,bud)
+    for(const [x,y,z,r] of [[3.09,-5.64,-1.04,.36],[3.2,-4.82,1.1,.35],[-3.38,-5.82,-.18,.54],
+      [-3.9,-4.79,-.34,.39],[3.49,-4.61,.64,.46],[-4.61,-2.61,1.24,.43]])
+      b.anemone(new V(x,y,z),r,0xff592c,bud)
+  }
+
   for(const side of [-1,1]){
     // Leave blue gaps between the more distant spurs. Use coarser rings
     // and fewer buds away from the principal camera positions.

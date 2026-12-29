@@ -1,7 +1,7 @@
 import {fordBed} from './ford-bed'
 import type {DragSection,HelmPose} from '../src'
 
-const axle=1.3,track=.8,span=14.5
+const axle=1.3,track=.8,span=12.55
 const {sin,cos,atan2}=Math
 export const truckSections:DragSection[]=[
   {x:0,z:.07,bottom:.37,width:1.84,length:3.8},

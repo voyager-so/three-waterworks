@@ -1,7 +1,7 @@
 import {
   DoubleSide, Mesh, MeshBasicNodeMaterial, SphereGeometry, Vector4, type Node, type Scene, type StorageBufferAttribute,
 } from 'three/webgpu'
-import { attribute, float, cameraPosition, positionGeometry, positionWorld, storage, uint, uniform, wgsl, wgslFn } from 'three/tsl'
+import { attribute, float, cameraPosition, positionGeometry, positionWorld, storage, uint, uniform, vec3, wgsl, wgslFn } from 'three/tsl'
 import { laboratory } from './tankroom-geometry'
 
 const light=wgsl(`
@@ -12,6 +12,25 @@ fn castNoise(p:vec2f)->f32{
   let a=fract(dot(cell,vec2f(.1031,.11369))+vec4f(0.,.1031,.11369,.21679));
   let h=fract(79.81*a*(a+21.91));
   return mix(mix(h.x,h.y,f.x),mix(h.z,h.w,f.x),f.y);
+}
+// Scattered daylight behind salt-streaked windows. The distant shore
+// subtends only a few degrees through the narrow opening.
+fn daylight(ray:vec3f,sun:vec3f,grime:f32,t:f32)->vec3f{
+  let glow=pow(saturate(dot(sun,ray)),3.);
+  let warm=vec3f(1.,.66,.38);
+  let az=atan2(ray.x,-ray.z);
+  let d=vec2f(az,ray.y);
+  let cloud=castNoise(d*vec2f(7.,34.)+.017*t);
+  let haze=vec3f(2.15,1.86,1.52)+warm*(1.4*glow+.43*cloud);
+  let sky=mix(haze,vec3f(.81,1.52,2.26),smoothstep(.01,.35,ray.y));
+  let island=.052*castNoise(vec2f(az*4.1,1.))+.009*castNoise(vec2f(47.*az,7.))
+    +.004*castNoise(vec2f(az*151.,3.))-.023;
+  let foothills=mix(haze,vec3f(.36,.45,.58),.58+.28*cloud);
+  let land=mix(foothills,sky,smoothstep(island-.004,island+.004,ray.y));
+  let glitter=castNoise(d*vec2f(54.,296.)+t*.18);
+  let sea=vec3f(.71,.92,1.14)+warm*(.43*glitter+glow);
+  let exterior=mix(sea,land,smoothstep(-.013,-.007,ray.y));
+  return mix(exterior,haze,.18+.21*grime)+warm*glow*2.3;
 }
 fn sourceAt(p:vec3f)->vec2f{
   return p.yz+(p.x+11.69)*vec2f(.57,-.43)/.7;
@@ -44,12 +63,12 @@ fn dustyAir(p:vec3f,eye:vec3f,c:vec3f)->vec3f{
   let span=abs(shaftIntegral(q.y+hi*delta.y)-shaftIntegral(q.y+lo*delta.y))/lengthZ;
   let coverage=select(0.,mix(tankSun(p)*max(0.,hi-lo),span,smoothstep(.005,.17,lengthZ)),hi>lo);
   let alignment=pow(saturate(dot(normalize(eye-p),normalize(vec3f(.7,-.57,.43)))),5.);
-  let haze=1.-exp(-.009*d);
+  let haze=1.-exp(-.004*d);
   return mix(c,vec3f(.34,.42,.49),haze)+vec3f(1.,.55,.26)*coverage*d*(.003+.017*alignment);
 }
 `)
 
-const interior=wgslFn(`fn tankInterior(p:vec3f,eye:vec3f,color:vec3f,kind:f32,t:f32,sphere:vec4f,caustic:f32)->vec3f{
+const interior=wgslFn(`fn tankInterior(p:vec3f,eye:vec3f,color:vec3f,kind:f32,t:f32,sphere:vec4f,caustic:f32,returnLight:f32)->vec3f{
   let v=normalize(eye-p);
   let face=cross(dpdx(p),dpdy(p));
   let n=face*inverseSqrt(max(dot(face,face),1e-24))*sign(dot(v,face));
@@ -81,12 +100,13 @@ const interior=wgslFn(`fn tankInterior(p:vec3f,eye:vec3f,color:vec3f,kind:f32,t:
   let grain=mix(castNoise(uv*75.),.5,smoothstep(.006,.04,span));
   let streak=castNoise(uv*vec2f(7.6,.74)+cloud*.39);
   let texture=.25*cloud+.36*bloom+.23*pores+.16*grain;
-  let beamRGB=vec3f(4.29,2.28,1.02)*beam;
-  let sky=vec3f(.26,.44,.61)*saturate(.56+.44*n.y);
+  let beamRGB=vec3f(5.06,3.42,1.94)*beam;
+  let sky=vec3f(.19,.31,.41)*saturate(.56+.44*n.y);
   let near=1.-smoothstep(.03,1.98,max(abs(p.x)-3.,abs(p.z)-2.));
-  let bounce=vec3f(.03,.16,.184)*near*(1.-smoothstep(.6,2.4,p.y));
+  let causticWall=max(.0,returnLight-.76)*(1.-abs(n.y));
+  let bounce=vec3f(.03,.16,.184)*near*(1.-smoothstep(.6,2.4,p.y))*(1.+2.8*causticWall);
   let reflectedDye=vec3f(.092,.013,.004)*blocked*(1.-blocked);
-  let lit=(sky*mix(1.,caustic,.34)+vec3f(.156,.096,.077)+bounce)*indirect+reflectedDye+beamRGB*saturate(dot(n,sun))*caustic;
+  let lit=(sky*mix(1.,caustic,.34)+vec3f(.076,.054,.043)+bounce)*indirect+reflectedDye+beamRGB*saturate(dot(n,sun))*caustic;
   let window=smoothstep(.18,.87,dot(reflected,sun));
   let sheen=beamRGB*pow(saturate(dot(reflected,sun)),111.)+vec3f(1.,.56,.24)*window*window*beam;
   var albedo=color;
@@ -120,10 +140,7 @@ const interior=wgslFn(`fn tankInterior(p:vec3f,eye:vec3f,color:vec3f,kind:f32,t:
   }else if(kind>5.5){
     // Matte measuring lacquer stays readable against backlit steel.
     return dustyAir(p,eye,color*(vec3f(.72,.76,.81)+.25*lit));
-  }else if(kind<3.5){
-    let height=saturate(-v.y*2.);
-    return mix(vec3f(3.2,1.49,.67),vec3f(.53,1.,1.33),height);
-  }else if(kind<4.5){return color+.12;}
+  }else if(kind<4.5){return daylight(-v,sun,streak,t);}
   else{return vec3f(7.,2.8,.72);}
   let wetLine=.054*(1.-smoothstep(.01,.065,abs(p.y+.067+.036*streak)));
   let ambient=vec3f(.14,.28,.34)*(.53+.42*reflected.y);
@@ -131,7 +148,7 @@ const interior=wgslFn(`fn tankInterior(p:vec3f,eye:vec3f,color:vec3f,kind:f32,t:
   return dustyAir(p,eye,albedo*lit+gloss*(ambient*(rim+.33)*indirect+sheen)*shimmer+wetLine);
 }`,[light])
 
-const ball=wgslFn(`fn tankBall(p:vec3f,q:vec3f,eye:vec3f)->vec3f{
+const ball=wgslFn(`fn tankBall(p:vec3f,q:vec3f,eye:vec3f,flux:f32)->vec3f{
   let n=normalize(q);
   let v=normalize(eye-p);
   let r=reflect(-v,n);
@@ -146,10 +163,10 @@ const ball=wgslFn(`fn tankBall(p:vec3f,q:vec3f,eye:vec3f)->vec3f{
   dye=mix(dye,vec3f(1.,.89,.68),mark);
   let pin=smoothstep(.167-aa,.167+aa,band)-smoothstep(.191-aa,.191+aa,band);
   dye=mix(dye,vec3f(.91,.55,.19),pin);
-  let ambient=vec3f(.57,.53,.59)*(.79+.36*n.y)+vec3f(.02,.19,.26)*saturate(-n.y);
+  let ambient=vec3f(.33,.29,.27)*(.79+.36*n.y)+vec3f(.02,.19,.26)*saturate(-n.y);
   let edge=pow(1.-saturate(dot(n,v)),4.);
   let spread=1.+49.*dot(fwidth(r),fwidth(r));
-  let clearcoat=key*pow(saturate(dot(r,sun)),133./spread)/spread;
+  let clearcoat=key*2.4*pow(saturate(dot(r,sun)),133./spread)/spread;
   let sky=mix(vec3f(.057,.136,.16),vec3f(.36,.43,.57),smoothstep(-.12,.37,r.y));
   // Integrate the image of the slots over a reflected pixel cone.
   // Hard point samples alias into stripes where the sphere curves away.
@@ -163,20 +180,27 @@ const ball=wgslFn(`fn tankBall(p:vec3f,q:vec3f,eye:vec3f)->vec3f{
   let pane=p.y+r.y*(p.z+14.23)/max(.13,-r.z);
   let w=.28+.61*fwidth(pane);
   let port=smoothstep(1.2-w,1.2+w,pane)*(1.-smoothstep(3.55-w,3.55+w,pane))*smoothstep(.21,.51,-r.z);
-  let reflection=sky+vec3f(1.94,1.22,.68)*slats+vec3f(.69,.91,1.14)*port;
-  return dustyAir(p,eye,dye*(ambient+key*saturate(dot(n,sun)))+clearcoat+reflection*(.12+.67*edge));
+  let reflection=sky+vec3f(4.91,3.36,1.93)*slats+vec3f(.69,.91,1.14)*port;
+  return dustyAir(p,eye,dye*(ambient+key*saturate(dot(n,sun)))*mix(1.,flux,1.-smoothstep(.78,1.62,p.y))+clearcoat+reflection*(.12+.67*edge));
 }`,[light])
 
 export function createTankroom(scene:Scene,sample?:(p:Node<'vec3'>)=>Node<'float'>,body?:StorageBufferAttribute){
   const t=uniform(0),sphere=uniform(new Vector4())
   const pose=body?storage(body,'vec4').toReadOnly().element(uint(0)):undefined
   const walls=new MeshBasicNodeMaterial({side:DoubleSide})
+  // Fold the footprint up the wall at the gauge and frame. The same
+  // moving concentration of light is visible on both sides of the seam.
+  const p=positionWorld
+  const wallUV=vec3(p.x.mul(p.y.mul(-.19).add(1)),0,p.z.mul(p.y.mul(-.26).add(1)))
   walls.colorNode=interior({p:positionWorld,eye:cameraPosition,color:attribute('color','vec3'),
-    kind:attribute('finish','float'),t,sphere:pose??sphere,caustic:sample?.(positionWorld)??float(1)}) as Node<'vec3'>
+    kind:attribute('finish','float'),t,sphere:pose??sphere,caustic:sample?.(p)??float(1),
+    returnLight:sample?.(wallUV)??float(1)}) as Node<'vec3'>
   const lab=new Mesh(laboratory(),walls)
   lab.name='Tidal laboratory'
   const enamel=new MeshBasicNodeMaterial()
-  enamel.colorNode=ball({p:positionWorld,q:positionGeometry,eye:cameraPosition}) as Node<'vec3'>
+  // Reproject the measured floor irradiance along the underwater sun ray.
+  const footprint=vec3(p.x.add(p.y.mul(.66)),0,p.z.add(p.y.mul(.41)))
+  enamel.colorNode=ball({p,q:positionGeometry,eye:cameraPosition,flux:sample?.(footprint)??float(1)}) as Node<'vec3'>
   const striker=new Mesh(new SphereGeometry(1,64,40),enamel)
   if(pose){
     enamel.positionNode=positionGeometry.mul(pose.w).add(pose.xyz)

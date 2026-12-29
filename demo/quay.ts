@@ -53,7 +53,9 @@ const cobbles=wgslFn(`fn quayRoad(p:vec3f,eye:vec3f,lit:f32,water:f32,sun:vec3f,
   let chip=(1.-smoothstep(.004,.027+width,separation))*(1.-smoothstep(.006,.042,width));
   let bevelXY=select(vec2f(0.,sign(dhex.y)),vec2f(sign(dhex.x),0.),bevel.x<bevel.y);
   let slope=bevelXY*.37*chip+.058*vec2f(stone-.5,nicks-.5);
-  let n=normalize(vec3f(slope.x,1.,.04+slope.y));
+  let area=cross(dpdx(p),dpdy(p));
+  let paving=area*sign(area.y)*inverseSqrt(max(1e-22,dot(area,area)));
+  let n=normalize(paving+vec3f(slope.x,0.,slope.y));
   let dry=mix(vec3f(.241,.172,.121),vec3f(.435,.375,.299),jitter);
   let binding=vec3f(.112,.088,.061)*(.64+.72*nicks);
   let wheelMarks=smoothstep(.0,.21,abs(left-1.12))*.16+.84;
@@ -63,7 +65,8 @@ const cobbles=wgslFn(`fn quayRoad(p:vec3f,eye:vec3f,lit:f32,water:f32,sun:vec3f,
   let grate=select(.0,1.,drain&&abs(fract(uv.y*.38)-.5)<.16);
   let bars=mix(.07,.88,smoothstep(.265-width*5.,.3+width*5.,slots));
   let drainColor=mix(vec3f(.035,.043,.045)*bars,base,smoothstep(.27,.31,edge));
-  let wet=smoothstep(.01,.97,water);
+  // Mortar holds a continuous film as the stone faces dry.
+  let wet=smoothstep(.01,.91,water*(1.04+.4*chip)+.21*water*(moss+stone-1.));
   let albedo=mix(base,drainColor,grate)*(1.-wet*(.36+.25*stone));
   let v=normalize(eye-p);
   let r=reflect(-v,n);
@@ -77,8 +80,8 @@ const cobbles=wgslFn(`fn quayRoad(p:vec3f,eye:vec3f,lit:f32,water:f32,sun:vec3f,
   let skyFactor=.38+.62*exposure;
   let diffuse=vec3f(.255,.332,.407)*(.75+.25*skyFactor);
   let body=albedo*(diffuse+key*exposure*saturate(dot(n,sun)));
-  let f=.032+.44*pow(1.-saturate(dot(n,v)),5.);
-  let shine=skyFactor*portSky(r,sun)*(.06+wet*.53)*f;
+  let f=.032+.74*pow(1.-saturate(dot(n,v)),5.);
+  let shine=skyFactor*portSky(r,sun)*(.06+wet*.88)*f;
   return body+shine+key*exposure*pow(saturate(dot(r,sun)),91.)*(.055+.9*wet);
 }`,[street])
 

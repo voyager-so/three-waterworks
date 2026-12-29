@@ -1,10 +1,12 @@
+import {gelcoat} from './vessel-paint'
+import {bevel} from './boat-fittings'
 import {
   AdditiveBlending, Color, DoubleSide, Float32BufferAttribute, Group,
   Mesh, MeshBasicNodeMaterial, PlaneGeometry, Vector3 as V, type Node, type Scene,
 } from 'three/webgpu'
 import { attribute, cameraPosition, positionGeometry, positionWorld, uniform, uv, wgslFn } from 'three/tsl'
 import { hullProfile } from './hull-profile'
-import { Batch } from './assets-geometry'
+import {BoatLines,Hardware} from './boat-lines'
 
 const navy=0x102439, keel=0x811e12, rubber=0x161a20, steel=0x9aa9ae, pipe=0x485461
 const deck=0x637177, white=0xeeeadd, orange=0xff4805, shade=0xb82c05, gold=0xffb013
@@ -14,13 +16,9 @@ const add=(p:V,x:number,y:number,z:number)=>v(p.x+x,p.y+y,p.z+z)
 const mix=(p:V,q:V,t:number)=>p.clone().lerp(q,t)
 const tau=Math.PI*2
 
-class Yard extends Batch {
+class Yard extends Hardware {
   box(p:V,w:number,h:number,d:number,color:number){
-    const corners=(s:number)=>[-1,1].flatMap(i=>[-i,i].map(j=>add(p,i*w/2,s*h/2,j*d/2)))
-    const a=corners(-1),b=corners(1)
-    this.skin(a,b,color)
-    this.quad(a[0],a[1],a[2],a[3],color)
-    this.quad(b[0],b[1],b[2],b[3],color)
+    bevel(this,p,w,h,d,color)
   }
   skin(a:V[],b:V[],color:number){
     for(let i=0;i<a.length;i++){
@@ -156,7 +154,8 @@ function hull(b:Yard){
   b.box(v(0,1.73,6.96),.39,.17,.49,steel)
 }
 
-function house(b:Yard){
+type Wiper={start:number,blade:number,end:number}
+function house(b:Yard,wipers:Wiper[]){
   // Faceted self-righting wheelhouse with outward raked glazing.
   function rim(y:number,w:number,back:number,front:number,cut:number){
     const p=(x:number,z:number)=>v(x,y,z)
@@ -191,8 +190,11 @@ function house(b:Yard){
       panel(.019,.014,rubber)
       panel(.067,.021,glass)
       if(i===0){
+        const start=b.vertexCount
         b.line([at((k+.52)/count,.025,.08),at((k+.28)/count,.6,.08)],.019,rubber)
+        const blade=b.vertexCount
         b.line([at((k+.28)/count,.25,.084),at((k+.28)/count,.84,.084)],.021,rubber)
+        wipers.push({start,blade,end:b.vertexCount})
       }
     }
   }
@@ -228,6 +230,19 @@ function house(b:Yard){
     b.rod(v(x,3.84,2.79),v(x,3.84,2.83),.188,lamp,.183,14)
     b.rod(v(s*.26,3.72,1.48),v(s*.26,3.72,2.06),.039,steel,.122,10)
     b.rod(v(s*.26,3.72,2.06),v(s*.26,3.72,2.079),.108,rubber)
+  }
+  // Weathertight forepeak access. The raised lip and two hinges sit
+  // on the sloping forward face, clear of the handrails at its sides.
+  const door=(x:number,y:number,d:number)=>v(x,y,3.48-(y-1.09)*.67/.99+d)
+  for(const [w,lo,hi,d,color] of [[.53,1.43,2.04,.012,shade],[.49,1.47,2,.028,orange]]){
+    b.quad(door(-w,lo,d),door(w,lo,d),door(w,hi,d),door(-w,hi,d),color)
+  }
+  for(const s of [-1,1]){
+    const x=s*.331
+    b.rod(door(x-.086,1.48,.043),door(x+.086,1.48,.043),.029,steel)
+    b.line([door(x,1.89,.037),door(x,1.91,.124),door(.216*s,1.91,.124)],.024,pipe)
+    for(const y of [1.54,1.92])b.rod(door(.442*s,y,.027),door(.442*s,y,.058),.021,steel)
+    b.rod(door(.52*s,2.045,.015),door(.52*s,2.045,.051),.021,rubber)
   }
   // Bow access rails, skylight and roof markings for aerial recognition.
   for(const s of [-1,1]){
@@ -342,14 +357,28 @@ const finish=wgslFn(`fn wetCoating(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,kind:f32
   var paint=tint*light*ao*(1.-.18*wet);
   paint+=clearcoat*((.12+.68*fresnel)*sea+2.34*key*shine);
   paint+=.027*spray*sea;
+  let shell=topsides(paint,q,p,n,view,t,q.y,1.35,sky,vec3f(.025,.107,.124));
+  paint=mix(paint,shell,(1.-smoothstep(1.13,1.46,q.y))*select(0.,1.,kind<.5));
+  let enamelUV=vec2f(q.z+.63*q.x,q.y);
+  let runs=chalk(enamelUV*vec2f(13.7,1.73)+.37*chalk(enamelUV*3.1));
+  let fleck=chalk(enamelUV*54.);
+  let bleach=(.55*runs+.45*fleck-.5);
+  let drip=smoothstep(.55,.78,runs)*(1.-smoothstep(2.35,2.72,q.y));
+  let edge=exp(-abs(q.y-2.08)*38.)+exp(-abs(q.y-3.42)*54.);
+  let wall=tint.r>.35 && tint.g<.15 && q.y>1.;
+  if(wall){
+    paint=paint*(.89+.41*bleach-.28*drip-.17*edge)+sky*(.057+.075*edge+.22*fresnel);
+    paint+=spray*vec3f(.049,.028,.013);
+  }
   if(metal){paint=mix(paint,sea,.43)+.35*key*shine;}
   if(glass){
-    let relief=ray.y+.34+(q.y-2.8)*.33+.015*sin(2.7*q.z+3.2*q.x);
+    let relief=ray.y+.38+(q.y-2.8)*.36+.023*sin(2.7*q.z+3.2*q.x);
+    let beads=smoothstep(.72,.93,fleck)*(.3+.7*runs);
     let band=smoothstep(-.032,.035,relief);
     let glassTint=mix(vec3f(.003,.015,.023),vec3f(.026,.081,.113),band);
     let silver=exp(-abs(relief)*15.)*.11;
     let cabin=smoothstep(2.28,2.34,q.y)*(1.-smoothstep(2.34,2.65,q.y));
-    paint=glassTint+sea*(.117+.47*fresnel)+shine*key*1.35+silver*sky
+    paint=glassTint+sea*(.117+.47*fresnel)+sky*(.063*beads+.13*smoothstep(-.01,.21,relief))+shine*key*1.35+silver*sky
       +vec3f(.092,.031,.009)*cabin*(.58+.32*sin(q.z*8.5+q.x*11.));
   }
   if(kind>3.5){
@@ -358,7 +387,7 @@ const finish=wgslFn(`fn wetCoating(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,kind:f32
   }
   let fog=1.-exp(-.0018*max(0.,length(eye-p)-14.));
   return mix(paint,horizon*.73+key*.26,fog);
-}`)
+}`,[gelcoat])
 
 const flare=wgslFn(`fn lampFlare(uv:vec2f,t:f32,side:f32)->f32{
   let q=uv*2.-1.;
@@ -369,18 +398,36 @@ const flare=wgslFn(`fn lampFlare(uv:vec2f,t:f32,side:f32)->f32{
 
 /** Original twin-waterjet rescue cutter. Metres, local Y=0 at load waterline,
  * bow along +Z, port along +X. The caller owns root position and orientation. */
-export function createCutter(scene:Scene){
+export function createCutter(scene:Scene,gale=false,high=false){
   const root=new Group()
   root.name='SAR 17'
-  const b=new Yard(22000)
+  const wires=high?new BoatLines(.024):undefined
+  const b=new Yard(22000,wires)
   hull(b)
-  house(b)
+  const wipers:Wiper[]=[]
+  house(b,wipers)
   outfit(b)
+  const release=wires?.install(root)
   const time=uniform(0),sun=uniform(v(0,1,0)),key=uniform(new Color())
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
   material.colorNode=finish({p:positionWorld,q:positionGeometry,eye:cameraPosition,
     tint:attribute('color','vec3'),kind:attribute('finish','float'),sun,key,t:time}) as Node<'vec3'>
   const vessel=new Mesh(b.finish(),material)
+  // The three parallel-action blades stay within the original batch.
+  // Only the rods and blades move, with the lower pivots fixed.
+  const positions=vessel.geometry.getAttribute('position') as Float32BufferAttribute
+  const sweeps=gale?wipers.map(({start,blade,end})=>{
+    const rest=positions.array.slice(3*start,3*end)
+    return (t:number)=>{
+      const dx=.134+.193*Math.sin(t*5.36)
+      for(let i=start;i<end;i++){
+        const k=3*(i-start)
+        const weight=i>=blade?1:Math.max(0,Math.min(1,(rest[k+1]-2.344)/.558))
+        positions.setX(i,rest[k]+weight*dx)
+      }
+      positions.addUpdateRange(start*3,(end-start)*3)
+    }
+  }):[]
   vessel.name='Cutter hull and fittings'
   root.add(vessel)
   const scanner=new Yard()
@@ -432,12 +479,18 @@ export function createCutter(scene:Scene){
       time.value=t
       sun.value.copy(direction).normalize()
       key.value.copy(sunColor)
+      if(gale){
+        positions.clearUpdateRanges()
+        for(const sweep of sweeps)sweep(t)
+        positions.needsUpdate=true
+      }
       radar.rotation.y=t*tau*.46
     },
     dispose(){
       if(disposed)return
       disposed=true
       root.removeFromParent()
+      release?.()
       vessel.geometry.dispose()
       radar.geometry.dispose()
       material.dispose()

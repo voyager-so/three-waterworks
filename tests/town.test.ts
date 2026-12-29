@@ -62,3 +62,28 @@ test('sun projection selects the uppermost architecture on a ray, independent of
   g.dispose()
   map.dispose()
 })
+
+test('market window coordinates cover the glass and the cart stays on the sloping street',()=>{
+  const scene=new Scene()
+  const town=createTown(scene,true)
+  const mesh=scene.children[0] as Mesh
+  const {position,pane,finish}=mesh.geometry.attributes
+  assert.equal(pane.count,position.count)
+  let glazing=0,canvas=0,iron=0
+  for(let i=0;i<position.count;i++){
+    const kind=finish.getX(i)
+    if(kind===6){
+      glazing++
+      assert.ok(Math.abs(Math.abs(pane.getX(i))-.5)<1e-5)
+      assert.ok(Math.abs(Math.abs(pane.getY(i))-.5)<1e-5)
+      assert.ok(pane.getZ(i)>0&&pane.getW(i)>0)
+    }else assert.equal(pane.getW(i),0)
+    if(kind===9)canvas++
+    if(kind===8)iron++
+  }
+  assert.ok(glazing>0&&canvas>0&&iron>0)
+  const down=new Raycaster(v(.38,2,-9.6),v(0,-1,0))
+  const deck=down.intersectObject(mesh)[0].point.y-.04*9.6
+  assert.ok(deck>.26&&deck<.47)
+  town.dispose()
+})

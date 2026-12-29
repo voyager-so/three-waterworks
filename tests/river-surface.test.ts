@@ -1,7 +1,7 @@
 import { testRenderer as renderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Vector3, Mesh, Scene, StorageBufferAttribute } from 'three/webgpu'
+import { Vector3, Mesh, Scene, Texture, StorageBufferAttribute } from 'three/webgpu'
 import { createRiverSurface } from '../src/river-surface'
 
 test('river rejects mismatched fields and invalid reach definitions',()=>{
@@ -126,6 +126,80 @@ test('river structure heights must be positive and finite',()=>{
   for(const reflections of [false,true]){
     const surface=createRiverSurface(scene,{state,foam},{reflectionHeight:4,reflections})
     surface.dispose()
+    assert.equal(scene.children.length,0)
+  }
+  state.dispose()
+  foam.dispose()
+})
+
+test('detailed rapids shade one raised lattice and leave solver and other surfaces intact',()=>{
+  const scene=new Scene()
+  const state=new StorageBufferAttribute(20,4),foam=new StorageBufferAttribute(20,4)
+  const field={state,foam,width:5,height:4,dx:.25}
+  const layout={reflections:false,transmission:false,upstreamExtension:0,downstreamExtension:0}
+  const plain=createRiverSurface(scene,field,layout)
+  const rapids=createRiverSurface(scene,field,{...layout,detailedRapids:true})
+  assert.deepEqual(plain.mesh.geometry.index!.array,rapids.mesh.geometry.index!.array)
+  assert.equal(rapids.mesh.geometry.attributes.position.count,20)
+  const textures=new Set<Texture>()
+  rapids.mesh.material.colorNode!.traverse(node=>{
+    if('value' in node&&node.value instanceof Texture)textures.add(node.value)
+  })
+  assert.equal(textures.size,2)
+  let disposed=0,borrowed=0
+  for(const map of textures)map.addEventListener('dispose',()=>disposed++)
+  for(const field of [state,foam])field.addEventListener('dispose',()=>borrowed++)
+  for(const t of [7,41,0])rapids.update(renderer,t,{foam:0})
+  plain.dispose()
+  assert.equal(disposed,0)
+  rapids.dispose()
+  rapids.dispose()
+  assert.equal(disposed,2)
+  assert.equal(borrowed,0)
+  assert.equal(scene.children.length,0)
+  state.dispose()
+  foam.dispose()
+})
+
+test('a detailed shoreline takes precedence over crest displacement only with a film',()=>{
+  const scene=new Scene()
+  const state=new StorageBufferAttribute(20,4),foam=new StorageBufferAttribute(20,4)
+  const film=new StorageBufferAttribute(20,4)
+  for(const backwash of [undefined,film]){
+    const surface=createRiverSurface(scene,{state,foam,width:5,height:4,dx:.25},{
+      reflections:false,transmission:false,backwash,detailedSwash:true,detailedRapids:true,
+    })
+    const inputs=new Set<unknown>()
+    surface.mesh.material.positionNode!.traverse(node=>{
+      if('value' in node)inputs.add(node.value)
+    })
+    assert.equal(inputs.has(film),!!backwash)
+    assert.equal([...inputs].some(value=>value instanceof Texture),!backwash)
+    surface.dispose()
+  }
+  state.dispose()
+  foam.dispose()
+  film.dispose()
+})
+
+test('silty streaks reuse the rapid textures and leave the clear surface opt-in',()=>{
+  const scene=new Scene()
+  const state=new StorageBufferAttribute(20,4),foam=new StorageBufferAttribute(20,4)
+  const field={state,foam,width:5,height:4,dx:.25}
+  for(const detailedRapids of [false,true]){
+    const surface=createRiverSurface(scene,field,{sediment:true,detailedRapids,reflections:false,transmission:false,upstreamExtension:0,downstreamExtension:0})
+    const textures=new Set<Texture>()
+    surface.mesh.material.colorNode!.traverse(node=>{
+      if('value' in node&&node.value instanceof Texture)textures.add(node.value)
+    })
+    assert.equal(textures.size,detailedRapids?2:0)
+    let released=0
+    for(const texture of textures)texture.addEventListener('dispose',()=>released++)
+    assert.equal(scene.children.length,1)
+    for(const t of [1,7,0])surface.update(renderer,t,{foam:t?1:0})
+    assert.equal(surface.foam.value,0)
+    surface.dispose()
+    assert.equal(released,textures.size)
     assert.equal(scene.children.length,0)
   }
   state.dispose()

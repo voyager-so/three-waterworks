@@ -34,7 +34,7 @@ fn lipColor(x:f32,born:f32,flow:f32,amount:f32,key:vec3f)->vec3f{
   let warp=dropNoise(q*vec2f(3.,4.));
   let ripple=dropNoise(q*vec2f(12.,11.)+warp);
   let specks=dropNoise(q*vec2f(39.,24.)+ripple);
-  let foam=smoothstep(.42,.67,.36*warp+.39*ripple+.25*specks+.06*(flow-1.));
-  return mix(vec3f(.035,.33,.31),vec3f(.94,1.22,1.33)*key,saturate(foam*amount))*(.58+.77*specks);
+  let foam=smoothstep(.57,.77,.36*warp+.39*ripple+.25*specks+.06*(flow-1.));
+  return mix(vec3f(.027,.159,.139),vec3f(.94,1.22,1.33)*key,saturate(foam*amount))*(.58+.77*specks);
 }
 `)

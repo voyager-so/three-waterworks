@@ -1,6 +1,7 @@
-import { BoxGeometry, BufferGeometry, Float32BufferAttribute,
+import { BoxGeometry, Color, BufferGeometry, Float32BufferAttribute,
   Vector3 as V } from 'three/webgpu'
 import { Batch } from './assets-geometry'
+import { wheelhouseCrew } from './sloop-crew'
 import { hullProfile } from './hull-profile'
 import type { HullContactShape } from '../src'
 
@@ -37,13 +38,24 @@ class Yard extends Batch{
     }
     this.mark(start,f)
   }
-  oval(x:number,y:number,z:number,w:number,h:number,l:number,tint:number){
-    const at=(i:number,j:number)=>{
-      const a=i*Math.PI/6,b=j*Math.PI/6
-      return v(x+w*Math.cos(a)*Math.cos(b),y+h*Math.sin(b),z+l*Math.sin(a)*Math.cos(b))
+  strand(a:V,b:V,r:number){
+    const start=this.vertexCount
+    this.rod(a,b,r,0x68533a,r,7)
+    this.mark(start,5)
+  }
+  skipper(){
+    const start=this.vertexCount,source=new Batch()
+    wheelhouseCrew(source)
+    const geometry=source.geometry(false)
+    const {position,color}=geometry.attributes
+    const p=new V(),c=new Color()
+    for(let i=0;i<position.count;i++){
+      p.fromBufferAttribute(position,i)
+      p.set(p.x,p.y-.94,p.z-1.43)
+      this.vertex(p,c.fromBufferAttribute(color,i).multiplyScalar(1.97))
     }
-    for(let i=0;i<12;i++)for(let j=-3;j<3;j++)
-      this.panel(at(i,j),at(i+1,j),at(i+1,j+1),at(i,j+1),tint,4)
+    geometry.dispose()
+    this.mark(start,4)
   }
   torus(radius:number,tube:number,y:number,band:number,base:number,phase=0){
     const n=64,m=12
@@ -102,6 +114,38 @@ export function crate(scale:number,variant:number):CargoAsset{
     half:v(x,y,z),density:500+variant%5*65}
 }
 
+// A tied net follows the wooden shell. Weave each crossing over and
+// under its neighbour, retaining the bare crate as the hydrostatic proxy.
+export function lashedCrate(scale:number){
+  const asset=crate(scale,3),yard=new Yard()
+  const {x,y,z}=asset.half
+  const r=.0074*scale
+  const knot=(i:number,j:number,side:number)=>{
+    const u=i/4,w=j/2
+    const slack=.0025*scale
+    return v(u*(x+.56*r)+slack*Math.sin(j+2*i),y+r*(.86+.76*side*Math.cos(Math.PI*(i+j))),
+      w*(z+.56*r)+slack*Math.cos(3*i-j))
+  }
+  for(let i=-4;i<=4;i++)for(let j=-2;j<=2;j++){
+    if(i<4)yard.strand(knot(i,j,1),knot(i+1,j,1),r)
+    if(j<2)yard.strand(knot(i,j,-1),knot(i,j+1,-1),r)
+    if(Math.abs(i)===4||Math.abs(j)===2){
+      const a=knot(i,j,1)
+      yard.strand(a,a.clone().setY(-y),r)
+    }
+  }
+  for(const s of [-1,1]){
+    for(const h of [-.42,.34]){
+      const a=v(-x,h*y,s*(z+r)),b=v(x,h*y,s*(z+r))
+      yard.strand(a,b,r)
+      yard.strand(v(s*(x+r),h*y,-z),v(s*(x+r),h*y,z),r)
+    }
+    yard.strand(knot(4,s*2,1),knot(-4,s*2,1),r*1.38)
+  }
+  asset.geometry=yard.finishGeometry()
+  return asset
+}
+
 export function barrel(scale:number,variant:number):CargoAsset{
   const radius=.3715*scale,y=.45*scale
   const r=(f:number)=>radius*(1-.18*f*f)
@@ -138,13 +182,37 @@ export function rope():CargoAsset{
 
 export function container():CargoAsset{
   const yard=new Yard(),w=2.05,h=1.97,l=4.88,x=w/2,y=h/2,z=l/2
-  const paint=[0x59615b,0x60655d,0x535f5e],edge=0x423c34
-  yard.box(0,0,0,w-.06,h-.04,l-.07,paint[0],3)
+  const paint=[0x853424,0x9a4432,0x803f2b],edge=0x423c34
+  // Form each corrugation in one continuous sheet so a crushed flute
+  // also pushes the valley underneath it into the box.
+  function sheet(side:number,top:boolean,count:number){
+    const span=top?w:l,steps=top?36:21
+    const point=(j:number,k:number)=>{
+      const u=(Math.floor(j/4)+[0,.18,.78,.96][j%4])/count-.5
+      const v0=k/steps-.5
+      const z0=top?v0*l:u*l
+      const transverse=top?u*w:v0*h
+      const d=(z0-.87*side)*1.77+transverse*.54
+      const crease=Math.exp(-Math.abs(d)*1.97-(transverse-.14)**2*3.1)
+      const buckle=Math.exp(-(((z0+1.34)*2.2)**2)-(transverse+.24)**2*6.8)
+      const fold=(.173*crease+.081*buckle)*(1+.22*Math.sin(72*u))
+      const rib=j%4===1||j%4===2?.023:-.024
+      const shell=side*((top?y:x)+rib-fold)
+      return top?v(u*span,shell,z0):v(shell,transverse,u*span)
+    }
+    for(let j=0;j<count*4;j++)for(let k=0;k<steps;k++){
+      yard.panel(point(j,k),point(j+1,k),point(j+1,k+1),point(j,k+1),paint[Math.floor(j/4)%3],3)
+    }
+  }
   for(const s of [-1,1]){
-    for(let i=0;i<24;i++)
-      yard.box(s*(x-.014),0,(i-11.5)*l/24,.044,h-.18,.12,paint[i%3],3)
-    for(let i=0;i<12;i++)
-      yard.box((i-5.5)*w/12,s*(y-.010),0,.099,.043,l-.16,paint[i%3],3)
+    sheet(s,false,24)
+    sheet(s,true,12)
+    yard.box(0,0,s*(z-.048),w,h,.052,paint[0],3)
+    yard.box(0,0,s*z,.054,h-.17,.054,edge,3)
+    for(const sign of [-1,1])for(const y0 of [-.62,-.31,0,.31,.62]){
+      yard.box(sign*.51,y0,s*(z-.021),.77,.22,.034,paint[1],3)
+      yard.box(sign*.51,y0-.11,s*z,.77,.022,.055,edge,3)
+    }
     for(const t of [-1,1]){
       yard.box(s*x,t*(y-.04),0,.10,.095,l+.04,edge,3)
       yard.box(0,s*(y-.04),t*z,w+.04,.095,.083,edge,3)
@@ -158,7 +226,7 @@ export function container():CargoAsset{
     for(let i=0;i<9;i++)yard.box(s*(x+.014),.41+(i%3)*.044,-1.48+i*.081,.008,.028,.059,0xbfcec2,3)
   }
   return {geometry:yard.finishGeometry(),proxy:new BoxGeometry(w,h,l),shape:{kind:'box',halfSize:[x,y,z]},
-    half:v(x,y,z),density:865}
+    half:v(x,y,z),density:742}
 }
 
 export function skiff(){
@@ -204,14 +272,7 @@ export function skiff(){
   yard.box(.31,.485,-.31,.25,.14,.053,0x274041,3)
   yard.box(.31,.39,-.451,.193,.063,.017,0x313b37,3)
   yard.box(.32,.032,-.62,.39,.116,.32,0xc44721,4)
-  yard.oval(-.25,.566,-.73,.18,.257,.132,0x654438)
-  yard.oval(-.25,.866,-.71,.09,.119,.102,0x987555)
-  yard.oval(-.25,.954,-.70,.103,.066,.128,0x2c322f)
-  yard.oval(-.25,.937,-.596,.10,.016,.074,0x292b2a)
-  for(const side of [-1,1]){
-    yard.oval(-.25+side*.165,.60,-.70,.064,.14,.077,0x59372d)
-    yard.oval(-.25+side*.165,.537,-.577,.052,.058,.148,0x694336)
-  }
+  yard.skipper()
   yard.box(-.32,.027,.84,.24,.07,.16,0x577276,3)
   return {geometry:yard.finishGeometry(),shape}
 }

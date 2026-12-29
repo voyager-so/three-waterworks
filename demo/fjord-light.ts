@@ -175,31 +175,34 @@ const granite=wgslFn(`fn fjordCliffs(p:vec3f,eye:vec3f,c:vec3f,relief:vec3f)->ve
   return arcticAir(p,eye,mix(cliff,c,.115));
 }`,[details])
 
-const ice=wgslFn(`fn fjordIce(p:vec3f,eye:vec3f,c:vec3f,relief:vec3f)->vec3f{
+const ice=wgslFn(`fn fjordIce(p:vec3f,eye:vec3f,c:vec3f,relief:vec3f,rest:vec3f)->vec3f{
   let scale=length(fwidth(p));
-  let q=vec2f(p.x+p.z*.67,p.y);
+  let q=vec2f(rest.x+rest.z*.67,rest.y);
   let melt=alpineGrain(q*vec2f(.46,.27));
-  let pressure=alpineGrain(vec2f(.23*p.x-.31*p.z,.53*q.y+.26*q.x)+melt*.37);
+  let pressure=alpineGrain(vec2f(.23*rest.x-.31*rest.z,.53*q.y+.26*q.x)+melt*.37);
   let drip=q.x+.17*q.y+.39*melt+.18*pressure;
-  let flutes=alpineGrain(vec2f(2.28*drip,.54*q.y)+pressure*.49);
-  let bands=alpineGrain(vec2f(.56*q.x,3.21*(q.y+.15*p.x)+pressure+1.47*melt));
+  let flutes=alpineGrain(vec2f(3.77*drip,.89*q.y)+pressure*.49);
+  let bands=alpineGrain(vec2f(.56*q.x,3.21*(q.y+.15*rest.x)+pressure+1.47*melt));
   let pores=alpineGrain(q*11.+.82*flutes)*(1.-smoothstep(.028,.139,scale));
-  let split=abs(flutes+.24*pressure+.11*pores);
+  let split=abs(flutes+.24*pressure+.41*pores);
   let crack=(1.-smoothstep(.006,.052+.28*scale,split))*smoothstep(-.31,.26,melt)
     *(1.-smoothstep(.08,.31,scale));
   let veil=clamp(.86+.64*flutes+.42*pressure+.24*bands+.52*pores,.19,1.42);
-  let rim=1.-smoothstep(.027,.16,abs(split-.11));
+  let rim=1.-smoothstep(.01,.13,abs(split-.11));
   let rime=smoothstep(.31,.67,.82*melt+.47*flutes+.38*bands+.22*rim+.36*pores);
   let deep=1.-smoothstep(.14,1.66,p.y+.68*pressure+.36*bands);
   let scatter=vec3f(.003,.086,.174)+vec3f(.007,.166,.176)*relief.x;
   let face=mix(c*veil+vec3f(.29,.37,.43)*rime,scatter,.78*deep);
-  let dry=face*(1.-crack*vec3f(.71,.54,.31))+.059*rim*relief.x;
-  return arcticAir(p,eye,dry);
+  let dry=face*(1.-crack*vec3f(.41,.28,.19))+.023*rim*relief.x;
+  let rift=alpineGrain(vec2f(.84*drip,.065*rest.y)+.23*pressure+.19*flutes);
+  let fracture=smoothstep(.21,.48,rift+.13*bands+.17*pores);
+  let shadow=1.-.67*fracture*(1.-smoothstep(5.,13.,p.y));
+  return arcticAir(p,eye,dry*shadow);
 }`,[details])
 
 export function fjordMaterial(glacier:boolean){
   const mat=new MeshBasicNodeMaterial({side:DoubleSide,fog:false})
   mat.colorNode=(glacier?ice:granite)({p:positionWorld,eye:cameraPosition,c:attribute('color','vec3'),
-    relief:attribute('relief','vec3')}) as Node<'vec3'>
+    relief:attribute('relief','vec3'),...(glacier?{rest:attribute('position','vec3')}:{})}) as Node<'vec3'>
   return mat
 }

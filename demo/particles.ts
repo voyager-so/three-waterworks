@@ -60,11 +60,11 @@ const film = wgslFn(`fn airFilm(q:vec2f)->vec4f{
 
 /** A thin suspended layer and isolated bubble streams for the reef dive.
  * Geometry is in world metres. Borrowed caustics light both particle types. */
-export function createParticles(scene: Scene, caustics?: Illumination) {
+export function createParticles(scene: Scene, caustics?: Illumination, detail = true) {
   const t = uniform(0)
-  const vents = [[-3.8, 2.8], [3.35, -2.25], [-4.16, -7.4], [3.06, 7.83]]
+  const vents = [[-3.25, 1.12], [2.09, -.69], [-4.16, -7.4], [3.06, 7.83]]
   function layer(bubbles: boolean) {
-    const count = bubbles ? vents.length * 31 : 7700
+    const count = bubbles ? vents.length * (detail ? 54 : 31) : detail ? 10900 : 7700
     const base = new PlaneGeometry()
     const geometry = new InstancedBufferGeometry()
     geometry.setIndex(base.index)
@@ -77,7 +77,7 @@ export function createParticles(scene: Scene, caustics?: Illumination) {
       if (bubbles) {
         const [x, z] = vents[i % vents.length]
         seeds.setXYZW(i, x + .12 * (random() - .5), z + .1 * (random() - .5),
-          random(), .009 + .034 * random() ** 2)
+          random(), .01 + .044 * random() ** 2)
       } else {
         seeds.setXYZW(i, random() * 20 - 10, -.68 - random() * 6.8,
           random() * 30 - 15, .004 + .019 * random() ** 3)
@@ -94,12 +94,12 @@ export function createParticles(scene: Scene, caustics?: Illumination) {
     material.positionNode = particle.xyz
     if (bubbles) {
       const skin = film({ q: uv() }) as Node<'vec4'>
-      material.colorNode = skin.xyz.mul(light.mul(.23).add(.79))
+      material.colorNode = skin.xyz.mul(light.mul(.41).add(1.09))
       material.opacityNode = skin.w.mul(varying(particle.w)).min(1)
     } else {
       const soft = uv().sub(.5).length().mul(2).oneMinus().max(0).pow(1.43)
-      material.colorNode = vec3(.63, .93, .87).mul(light.mul(.42).add(.44))
-      material.opacityNode = soft.mul(varying(particle.w)).mul(light.mul(.09).add(.2)).min(.75)
+      material.colorNode = vec3(.63, .93, .87).mul(light.mul(.96).add(.53))
+      material.opacityNode = soft.mul(varying(particle.w)).mul(light.mul(.14).add(.28)).min(.75)
     }
     const mesh = new Mesh(geometry, material)
     mesh.name = bubbles ? 'Reef bubble streams' : 'Suspended grains'

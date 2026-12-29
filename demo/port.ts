@@ -1,3 +1,4 @@
+import {addRanges} from './ranges'
 import { Color, Mesh, MeshBasicNodeMaterial, Vector3, type Node, type Scene } from 'three/webgpu'
 import { bakeWaterline, createOcean, type WaterLamp } from '../src'
 import {fullResolution} from './dive-quality'
@@ -8,8 +9,9 @@ import {createTrawler} from './trawler'
 import {portRoute} from './port-route'
 import type {Runtime} from './runtime'
 
-export function createPort(scene:Scene,reflections:boolean):Runtime{
+export function createPort(scene:Scene,reflections:boolean,high=true):Runtime{
   const port=createPortAssets(scene)
+  const ranges=addRanges(scene,'port',false,high)
   const trawler=createTrawler(scene)
   const paints=new Set<MeshBasicNodeMaterial>()
   trawler.root.traverse(obj=>{
@@ -26,15 +28,17 @@ export function createPort(scene:Scene,reflections:boolean):Runtime{
   const paths=fullResolution(reflections)?nightLights(lamps,trawler.root,new Vector3(1.02,.81,3),pierVisibility(port.decks)):null
   const size=385
   const waterline=bakeWaterline(port.colliders,size)
-  const light=harborLight()
+  const light=harborLight(high)
   const ocean=createOcean(scene,{style:'sunset',lighting:light.lighting,swellScale:.16,
     size,waterline,reflections,lamps:paths?.lamps??lamps})
   ocean.sky.material.colorNode=light.sky
   const surface=ocean.mesh.material
   surface.colorNode=(surface.colorNode as Node<'vec3'>).add(light.glitter)
   ocean.simulation.setHullScale(1.24)
-  const route=()=>portRoute(ocean.time)
+  let offset=0
+  const route=(dt=0)=>portRoute(ocean.time+offset+dt)
   function renderPose(){
+    light.dome?.update(ocean.time)
     light.t.value=ocean.time
     const {x,z,vx,vz}=route()
     const angle=Math.atan2(vx,vz)
@@ -52,11 +56,12 @@ export function createPort(scene:Scene,reflections:boolean):Runtime{
   }
   renderPose()
   return {
-    ocean,boat:route,get time(){return ocean.time},
+    ready:light.dome?.ready,ocean,boat:route,get time(){return ocean.time},
     step(renderer,dt,wake){
-      ocean.step(renderer,dt,{boat:wake?portRoute(ocean.time+Math.min(dt,.05)):null})
+      ocean.step(renderer,dt,{boat:wake?route(Math.min(dt,.05)):null})
     },
-    update(renderer,_offset,spray,foam){
+    update(renderer,phaseOffset,spray,foam){
+      offset=phaseOffset
       renderPose()
       paths?.update(renderer,ocean.time)
       ocean.update(renderer,ocean.time,{spray,foam})
@@ -72,6 +77,6 @@ export function createPort(scene:Scene,reflections:boolean):Runtime{
       if(i>=0&&i<size&&j>=0&&j<size&&waterline[j*size+i]>=0)ocean.splash(x,z,strength)
     },
     grid:size,transmission:false,reflections,
-    dispose(){paths?.dispose();ocean.dispose();trawler.dispose();port.dispose()},
+    dispose(){light.dome?.dispose();ranges();paths?.dispose();ocean.dispose();trawler.dispose();port.dispose()},
   }
 }

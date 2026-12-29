@@ -2,6 +2,25 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Box3, Mesh, Scene } from 'three/webgpu'
 import { createScenery } from '../demo/scenery'
+import { createLaunch } from '../demo/assets-launch'
+
+test('launch panes surround the high quality helm and keep depth writes off',()=>{
+  for(const high of [false,true]){
+    const {boat,finish,dispose}=createLaunch('sunset',undefined,high)
+    const glass=boat.children.find(o=>o instanceof Mesh&&o.material.transparent)
+    assert.equal(!!glass,high)
+    if(glass instanceof Mesh){
+      assert.equal(glass.material.depthWrite,false)
+      assert.equal(glass.material.colorNode,finish.colorNode)
+      const helm=boat.children.find(o=>o instanceof Mesh&&o.material===finish&&o.position.z===0)
+      assert.ok(helm instanceof Mesh)
+      const head=new Box3().setFromObject(helm).max.y
+      const frame=new Box3().setFromObject(glass)
+      assert.ok(frame.min.y<head&&head<frame.max.y)
+    }
+    dispose()
+  }
+})
 
 test('launch footprint, outboard steering and mast clearance over a storm circuit',()=>{
   const scene=new Scene()

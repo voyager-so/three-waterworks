@@ -1,5 +1,8 @@
+import {weatherFirs} from './inland-firs'
+import {fullResolution} from './dive-quality'
+import type {Plant} from './plants'
 import {
-  BufferAttribute,BufferGeometry,Color,DataTexture,LinearFilter,LinearMipmapLinearFilter,
+  Color,DataTexture,LinearFilter,
   RedFormat,Vector3 as V,
 } from 'three/webgpu'
 import {Batch} from './assets-geometry'
@@ -8,83 +11,10 @@ function rng(seed:number){
   return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)
 }
 
-// Four spruce silhouettes and four golden crowns. Grow the needle fans
-// and leaf clusters once, then mip-filter them to preserve wispy outlines.
-export function foliageAtlas(){
-  const rand=rng(1791)
-  const n=256,h=512
-  const pixels=new Uint8Array(n*h*8*4)
-  for(let species=0;species<8;species++){
-    const fir=species<4
-    const base=new Color([0x426837,0x426a55,0x577142,0x344e39,0xf8aa24,0xe6771f,0xf9c531,0xd95717][species])
-    const bark=new Color(fir?0x443228:0x906948)
-    const stamp=(x:number,y:number,r:number,paint:Color,a:number)=>{
-      const x0=max(2,floor(x-r)),x1=min(n-3,floor(x+r))
-      const y0=max(3,floor(y-r)),y1=min(h-4,floor(y+r))
-      for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++){
-        if((i-x)**2+(j-y)**2>r*r)continue
-        const k=(i+species*n+j*8*n)*4
-        pixels[k]=min(255,255*a*paint.r)
-        pixels[k+1]=min(255,255*a*paint.g)
-        pixels[k+2]=min(255,255*a*paint.b)
-        pixels[k+3]=255
-      }
-    }
-    const line=(x:number,y:number,u:number,v:number,r:number,paint:Color,a:number)=>{
-      const count=max(1,Math.ceil(hypot(u-x,v-y)))
-      for(let i=0;i<=count;i++)stamp(x+(u-x)*i/count,y+(v-y)*i/count,r,paint,a)
-    }
-    const lean=(rand()-.5)*.29
-    const stem=(y:number)=>n*.5+lean*y*.32+1.9*sin(.021*y)
-    for(let y=2;y<(fir?499:433);y++)
-      stamp(stem(y),y,.94+5.2*(1-y/h),bark,.39+.66*rand())
-    if(fir){
-      const start=48+rand()*110
-      for(let j=0;j<104;j++){
-        const t=j/104,y=start+(500-start)*t
-        const direction=j%2===0?1:-1
-        const reach=direction*(.48+.57*rand())*(7+111*(1-t)**.77)
-        const sag=.13+.53*rand()
-        const light=(.23+.42*t+.73*rand())*(j%2===0?.87:1.09)
-        for(let k=0;k<=abs(reach);k++){
-          const d=k/abs(reach),x=stem(y)+direction*k
-          const top=y+abs(reach)*d*(d*.31-sag)
-          stamp(x,top,1.3,base,light)
-          const drop=(1-d*.78)*(7+abs(reach)*(.16+rand()*.23))
-          const dx=direction*(2+drop*.38)
-          line(x,top,x+dx,top-drop,.87,base,light*(.29+.49*rand()))
-          if(rand()>.26)line(x,top,x+dx*.76,top+drop*rand()*.49,1.16,base,light*(.88+.79*rand()))
-        }
-      }
-    }else{
-      for(let j=0;j<53;j++){
-        const f=j/53,y=115+303*f
-        const span=(rand()-.5)*(172-104*f)
-        const x=stem(y)+span,top=y+29+rand()*45
-        line(stem(y),y,x,top,1.5,bark,.64)
-        const width=14+rand()*19
-        for(let l=0;l<109;l++){
-          const a=l*2.4,r=width*Math.sqrt(rand())
-          const u=x+cos(a)*r,v=top+sin(a)*r
-          const light=.23+.26*f+.21*sin(a)+.63*rand()
-          stamp(u,v,.84+2.78*rand(),base,light)
-          stamp(u+3,v+4,.71+1.91*rand(),base,light*1.6)
-        }
-      }
-    }
-  }
-  const map=new DataTexture(pixels,n*8,h)
-  map.generateMipmaps=true
-  map.minFilter=LinearMipmapLinearFilter
-  map.magFilter=LinearFilter
-  map.needsUpdate=true
-  return map
-}
-
-export function timberline(bed:(x:number,z:number)=>number,river:(z:number)=>number,road:(x:number)=>number){
+export function timberline(bed:(x:number,z:number)=>number,river:(z:number)=>number,road:(x:number)=>number,ferns:Plant[]){
   const rand=rng(488)
   const N=512,mask=new Uint8Array(N*N).fill(255)
-  const points:number[]=[],uv:number[]=[],tints:number[]=[],ids:number[]=[]
+  const forest:Plant[]=[]
   const rocks=new Batch(32000)
   function shadow(x:number,z:number,r:number,dark:number){
     const X=N*(.5+x/128),Z=N*(.5+z/128),R=r*N/128+.5
@@ -94,26 +24,15 @@ export function timberline(bed:(x:number,z:number)=>number,river:(z:number)=>num
     }
   }
   function tree(x:number,z:number,h:number,gold:boolean,scrub=false){
-    const type=gold?4:0,base=bed(x,z)-(scrub?.37:.27)
     const radius=h*(scrub?.61:gold?.34:.177+.111*rand())
     if(abs(x)<20.05+radius&&abs(z)<14.05+radius)return
-    const turns=hypot(x,z)<55?3:2
-    const angle=rand()*Math.PI
-    const shade=(.59+.78*rand())*(scrub?.76:gold?.98:1.07)
-    const red=scrub?-rand():Number(gold)
-    for(let k=0;k<turns;k++){
-      const a=angle+Math.PI*k/turns
-      const offset=type+floor(4*rand())
-      const dx=radius*cos(a),dz=radius*sin(a)
-      const i=points.length/3
-      for(const side of [-1,1])for(const rise of [0,1]){
-        points.push(x+side*dx,base+rise*h,z+side*dz)
-        uv.push((offset+.5+.497*side)/8,.002+.996*rise)
-        const rim=.92-.37*side*(.52*cos(a)+.65*sin(a))
-        tints.push(shade*rim*(rise?1.28:.24),red,rise)
-      }
-      ids.push(i,i+1,i+2,i+1,i+3,i+2)
-    }
+    const root=new V(x,bed(x,z)-(scrub?.18:.36),z)
+    const distance=hypot(x,z)
+    const kind=scrub?'sumac':gold?'island':'fir'
+    const tint=scrub?new Color(.87,1.04,.76):
+      gold?new Color(3.72,.86+1.34*rand(),.29):new Color(.83,1.04,1.19)
+    forest.push({kind,root,height:h,width:radius/h*(scrub?2.54:gold?1.86:3.39),tint,distance,
+      minLevel:distance>47||scrub&&distance>25?2:distance>23||scrub?1:undefined})
     if(max(abs(x),abs(z))>72)return
     shadow(x,z,radius*1.05,.89)
     for(let j=1;j<=13;j++){
@@ -172,11 +91,8 @@ export function timberline(bed:(x:number,z:number)=>number,river:(z:number)=>num
     }
     shadow(x+.67*height,z+.76*height,r*1.1,.81)
   }
-  const forest=new BufferGeometry()
-  forest.setAttribute('position',new BufferAttribute(new Float32Array(points),3))
-  forest.setAttribute('uv',new BufferAttribute(new Float32Array(uv),2))
-  forest.setAttribute('tone',new BufferAttribute(new Float32Array(tints),3))
-  forest.setIndex(ids)
+  if(fullResolution(true))weatherFirs(forest,rocks)
+  for(const {root,height} of ferns)shadow(root.x,root.z,height*.89,.81)
   const map=new DataTexture(mask,N,N,RedFormat)
   map.minFilter=map.magFilter=LinearFilter
   map.needsUpdate=true

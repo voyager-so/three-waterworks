@@ -16,10 +16,11 @@ const oceanLooks={
 const bluewaterLooks={
   tropical:{sky:'day',windSpeed:7,fetch:50_000},
   atlantic:{sky:'day',windSpeed:12,fetch:160_000},
+  gale:{sky:'storm',seaAge:'young',windSpeed:28,fetch:95_000,direction:1.56,seed:7,choppiness:1.27},
   storm:{sky:'storm',seaAge:'young',lowOvercast:true,windSpeed:21,fetch:20_000,direction:1.04,choppiness:1.5},
   sunset:{sky:'sunset',windSpeed:9,fetch:100_000},
   lake:{sky:'day',windSpeed:3,fetch:2_000},
-} satisfies Record<WaterLook,BluewaterOptions>
+} satisfies Record<WaterLook|'gale',BluewaterOptions>
 
 const oceanQuality={
   low:{meshDensity:1,size:65,reflectionScale:.25,reflections:false,transmission:false,spray:false,sprayCapacity:1,foamHistory:false,windRipples:false,volumetricSky:false},
@@ -46,10 +47,15 @@ export function oceanPreset(look:WaterLook='tropical',quality:WaterQuality='high
   return {...oceanLooks[look],...oceanQuality[quality],...(look==='lake'?{lighting:lakeLighting(new Color(.034,.051,.008))}:{})}
 }
 
-export function bluewaterPreset(look:WaterLook='atlantic',quality:WaterQuality='high'):BluewaterOptions{
-  if(!Object.hasOwn(bluewaterLooks,look))throw RangeError(`Unknown water look=${look}. Expected tropical, atlantic, storm, sunset or lake`)
+export function bluewaterPreset(look:WaterLook|'gale'='atlantic',quality:WaterQuality='high'):BluewaterOptions{
+  if(!Object.hasOwn(bluewaterLooks,look))throw RangeError(`Unknown water look=${look}. Expected tropical, atlantic, storm, gale, sunset or lake`)
   if(!Object.hasOwn(bluewaterQuality,quality))throw RangeError(`Unknown water quality=${quality}. Expected low, medium, high or ultra`)
   const options={...bluewaterLooks[look],...bluewaterQuality[quality]}
+  if(look==='gale'){
+    const high=quality==='high'||quality==='ultra'
+    return {...options,swell:{direction:.74,windSpeed:23,fetch:405_000},
+      stormFront:high,waveShadows:high,breakingWaves:high}
+  }
   if(look==='storm')return {...options,swell:{direction:-.45,windSpeed:8,fetch:95_000}}
   if(look==='tropical')return {...options,lighting:{
     deepColor:new Color(.004,.037,.06),scattering:new Color(.03,.51,.37),absorption:new Color(1.28,.39,.31),

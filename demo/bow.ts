@@ -164,10 +164,69 @@ const vapor = wgslFn(`fn cutterVeil(q:vec2f,seed:f32,t:f32)->f32{
   return (1.-smoothstep(.01,.51,length(q-.5)))*(.43+grain);
 }`,[lace])
 
+// The projected stem sheet uses the same outward curl as the smaller
+// hulls. Here both the rail and local FFT height move several metres.
+const stem=wgslFn(`fn stemStation(v:f32,side:f32,hull:mat4x4f)->vec3f{
+  let z=6.74-4.64*v;
+  return (hull*vec4f(side*chine(z),0.,z,1.)).xyz;
+}`,[keel])
+const shoulder=wgslFn(`fn galeShoulder(q:vec2f,side:f32,hull:mat4x4f,root:vec3f,level:f32,
+    drive:vec4f,t:f32,deck:f32)->vec4f{
+  let u=q.x;
+  let v=q.y;
+  let z=6.74-4.64*v;
+  let freeboard=1.26+.037*(z-2.91)+.019*pow(max(0.,z-2.91),2.);
+  let rail=2.03-.055*pow(max(0.,z-2.3),2.)-.17*pow(max(0.,z-5.),2.);
+  let h=level-root.y;
+  let front=smoothstep(.0,.115,v)*(1.-smoothstep(.54,1.,v));
+  let slam=drive.w;
+  let energy=smoothstep(-.32,.33,h+.46*slam)*smoothstep(.3,5.,drive.z);
+  let flow=vec2f(u*2.3-.75*t,v*7.8-t*3.7+side*7.);
+  let rib=bowNoise(flow)+.48*bowNoise(flow*3.8)-.74;
+  if(deck>.5){
+    // Green water crosses the rail, then falls freely beyond the gunwale.
+    let head=h+1.95*slam-freeboard;
+    let over=smoothstep(-.91,.18,head)*front;
+    let fall=max(0.,u-.56)*1.42;
+    let x=rail*min(1.,u/.56)+(.36+.66*over+.35*rib)*fall;
+    let y=freeboard+.07+over*(.23+.16*rib+.13*saturate(head));
+    var pos=(hull*vec4f(side*x,y,z,1.)).xyz;
+    pos.y-=4.905*fall*fall;
+    return vec4f(pos,over*(1.-smoothstep(.81,1.,u)));
+  }
+  let spread=(.57+.96*v+.51*rib)*(1.+.91*slam);
+  let x=spread*(1.-cos(u*1.83))-.06;
+  let pos=root+(hull*vec4f(side*x,0.,-u*u*(.77+.41*v),0.)).xyz;
+  // Launch the shoulder up and out before the fan falls back.
+  let flight=u*(.49+.82*slam);
+  let rise=flight*(2.28+3.78*slam+.78*saturate(h)+1.45*rib-4.905*flight);
+  return vec4f(pos.x,level+.028+rise*energy,pos.z,energy*front);
+}`,[lace])
+
+const skin=wgslFn(`fn tornStem(p:vec3f,q:vec2f,t:f32,side:f32,deck:f32,key:vec3f)->vec4f{
+  let flow=vec2f(q.x*5.-t*3.,q.y*13.-t*6.+side*11.);
+  let broad=bowNoise(flow);
+  let middle=bowNoise(flow*2.6+.74*broad);
+  let pores=bowNoise(flow*10.8+middle*1.38);
+  let area=cross(dpdx(p),dpdy(p));
+  let shade=abs(area.y)*inverseSqrt(max(1.e-16,dot(area,area)));
+  let mass=.4*broad+.36*middle+.24*pores;
+  let fringe=smoothstep(.52,.97,q.x);
+  // As the sheet peels off the stem, stretch opens holes before
+  // detached droplets continue on the longer free trajectories.
+  let shear=smoothstep(.14,.73,q.x)*(1.-deck);
+  let holes=bowNoise(vec2f(q.x*15.-t*8.,q.y*52.)+1.8*middle);
+  let torn=smoothstep(.18,.57,mass-.18*fringe+shear*(.57*holes-.62));
+  let air=smoothstep(.32,.67,mass+.25*fringe-.19*deck);
+  let white=(vec3f(.58,.73,.84)+key*(.44+shade))*(.59+.67*pores);
+  let green=vec3f(.028,.21,.195)*(.67+.55*shade+.71*middle);
+  return vec4f(mix(green,white,air),torn*(.64+.36*air)*(1.-smoothstep(.86,1.,q.x)));
+}`,[lace])
+
 /** Forefoot jets and broken bow shoulders for a 14 m planing cutter.
  * The borrowed hull transform has +Z forward, Y=0 at the static waterline.
  * Call after posing the hull. Wave maps are sampled directly on the GPU. */
-export function createBowSpray(scene: Scene, root: Object3D, bands: Bands, sky: Sky, pool?: InteractionField) {
+export function createBowSpray(scene: Scene, root: Object3D, bands: Bands, sky: Sky, pool?: InteractionField,gale=false) {
   const hull = uniform(new Matrix4())
   const drive = uniform(new Vector4())
   const t = uniform(0)
@@ -188,6 +247,22 @@ export function createBowSpray(scene: Scene, root: Object3D, bands: Bands, sky: 
   function surface(point: Node<'vec2'>) {
     const second = inverse(point)
     return sample(0, second).y.add(sample(1, second).y).add(sample(2, second).y)
+  }
+  function stemSheet(sign:number,runoff:boolean){
+    const side=float(sign),deck=float(Number(runoff))
+    const root=stem({v:uv().y,side,hull}) as Node<'vec3'>
+    const at=shoulder({q:uv(),side,hull,root,level:surface(root.xz),drive,t,deck}) as Node<'vec4'>
+    const rgba=skin({p:positionWorld,q:uv(),t,side,deck,key}) as Node<'vec4'>
+    const material=new MeshBasicNodeMaterial({transparent:true,depthWrite:false,side:DoubleSide})
+    material.forceSinglePass=true
+    material.positionNode=at.xyz
+    material.colorNode=rgba.xyz
+    material.opacityNode=rgba.w.mul(varying(at.w))
+    const mesh=new Mesh(new PlaneGeometry(1,1,36,92),material)
+    mesh.name=runoff?'Cutter deck runoff':'Cutter slam sheet'
+    mesh.frustumCulled=false
+    mesh.renderOrder=4
+    return mesh
   }
   function side(sign: number) {
     const geometry = new PlaneGeometry(1, 1, 36, 160)
@@ -232,7 +307,7 @@ export function createBowSpray(scene: Scene, root: Object3D, bands: Bands, sky: 
     const opacity = mist
       ? vapor({ q: uv(), seed: varying(r.w), t }) as Node<'float'>
       : uv().sub(.5).length().mul(2).oneMinus().max(0).pow(1.23)
-    material.opacityNode = opacity.mul(varying(particle.w)).min(1)
+    material.opacityNode = opacity.mul(varying(particle.w)).mul(gale&&mist?.19:1).min(1)
     material.colorNode = vec3(.56, .73, .78).add(key.mul(mist ? .67 : 1.54))
     const mesh = new Mesh(geometry, material)
     mesh.renderOrder = mist ? 4 : 5
@@ -241,6 +316,7 @@ export function createBowSpray(scene: Scene, root: Object3D, bands: Bands, sky: 
     return mesh
   }
   const objects = [side(1), side(-1), jets(true, 1536), jets(false, 24576)]
+  if(gale)for(const sign of [-1,1])objects.push(stemSheet(sign,false),stemSheet(sign,true))
   scene.add(...objects)
   let disposed = false
   return {
@@ -253,7 +329,7 @@ export function createBowSpray(scene: Scene, root: Object3D, bands: Bands, sky: 
       drive.value.set(Math.sin(pose.heading),Math.cos(pose.heading),track.speed,Math.max(0,Math.min(1,pose.impact)))
       turn.value.set(track.slip,track.yaw,track.distance)
       if(enabled&&track.active)poses.needsUpdate=true
-      for(let i=0;i<objects.length;i++)objects[i].visible=enabled&&(i<2?track.speed>.6:track.active)
+      for(let i=0;i<objects.length;i++)objects[i].visible=enabled&&(i<2||i>=4?track.speed>.6:track.active)
     },
     dispose() {
       if (disposed) return

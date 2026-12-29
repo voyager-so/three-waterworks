@@ -1,5 +1,6 @@
+import {garment} from './boat-fittings'
 import {
-  DoubleSide,Group,Mesh,MeshBasicNodeMaterial,PlaneGeometry,Vector3 as V,
+  Color,DoubleSide,Group,Mesh,MeshBasicNodeMaterial,PlaneGeometry,Vector3 as V,
   type BufferGeometry,type Node,
 } from 'three/webgpu'
 import {attribute,cameraPosition,normalWorld,positionWorld,uv,wgslFn} from 'three/tsl'
@@ -8,8 +9,8 @@ import {Batch,type Tint} from './assets-geometry'
 
 const v=(x:number,y:number,z:number)=>new V(x,y,z)
 const up=v(0,1,0)
-const navy=0x172c47,mid=0x314965,ice=0xe0e8de,teal=0x0a899b,ink=0x101921
-const ochre=0xd66511,amber=0xffad17,cloth=0xffd739,skin=0xbd724d
+const navy=0x172636,mid=0x455262,ice=0xe0e8de,oilskin=0xef940d,ink=0x101921
+const ochre=0xc6630d,skin=0xbd724d
 
 class Tailor extends Batch {
   stitch(rows:number[][],color:Tint,x=0,n=16){
@@ -36,51 +37,69 @@ class Tailor extends Batch {
   }
 }
 
-function skipper(){
+function skipper(detail=false){
   const b=new Tailor()
-  b.stitch([[-.018,.157,.108],[.107,.167,.12],[.175,.156,.122],[.34,.184,.14],
-    [.415,.218,.114],[.476,.157,.089],[.516,.061,.053]],teal)
-  // Segmented PFD with webbing, retroreflective shoulder strips and buckle.
-  b.stitch([[.111,.156,.123],[.137,.187,.143],[.328,.208,.155],
-    [.43,.17,.117],[.484,.142,.106],[.495,.112,.086]],ochre)
-  b.stitch([[.124,.184,.146],[.164,.194,.153]],ink)
-  b.stitch([[.224,.202,.157],[.248,.204,.158]],navy)
-  b.stitch([[.46,.115,.104],[.517,.095,.092],[.528,.076,.069]],navy)
-  b.oval(0,.337,-.123,.148,.148,.055,amber)
-  b.rod(v(-.068,.39,-.17),v(.068,.39,-.17),.011,ice)
-  b.rod(v(0,.16,.152),v(0,.445,.127),.012,ink)
-  b.oval(0,.149,.146,.041,.026,.012,mid)
+  b.stitch([[-.018,.157,.108],[.024,.183,.142],[.063,.177,.139],[.078,.187,.144],
+    [.11,.163,.126],[.124,.182,.136],[.17,.155,.131],[.34,.184,.14],
+    [.415,.218,.114],[.476,.157,.089],[.516,.061,.053]],oilskin)
+  // A high storm collar, folded hood and a close-fitting dark harness.
+  b.stitch([[.433,.124,.115,-.021],[.491,.141,.132,-.029],[.55,.118,.109,-.017],
+    [.565,.106,.102,-.013],[.552,.086,.084]],oilskin)
+  b.stitch([[.547,.113,.105,-.011],[.564,.109,.106,-.013]],ink)
+  b.stitch([[.363,.077,.026,-.136],[.391,.117,.041,-.145],[.429,.145,.046,-.144],
+    [.452,.141,.039,-.135],[.48,.133,.036,-.138],[.507,.101,.03,-.136]],ochre)
+  b.stitch([[.122,.181,.148],[.161,.19,.151],[.276,.196,.158],[.359,.189,.157],
+    [.411,.177,.137],[.466,.157,.106],[.498,.127,.086]],navy)
+  b.stitch([[.12,.182,.149],[.154,.196,.159]],ink)
+  b.stitch([[.206,.201,.16],[.232,.202,.164]],ink)
+  b.rod(v(-.067,.325,-.151),v(.067,.325,-.151),.009,ice)
+  b.rod(v(0,.147,.156),v(0,.418,.134),.011,ink)
+  b.oval(0,.143,.161,.041,.024,.012,mid)
   for(const s of [-1,1]){
-    b.oval(s*.178,.398,0,.082,.081,.087,teal)
-    b.oval(s*.079,.323,.118,.083,.162,.069,amber)
-    b.oval(s*.09,.264,.148,.069,.081,.046,cloth)
-    b.rod(v(.043*s,.303,.19),v(.121*s,.318,.184),.005,ink)
-    b.rod(v(.115*s,.414,.164),v(.107*s,.467,.127),.018,ice)
-    b.rod(v(.107*s,.467,.127),v(.111*s,.49,-.055),.025,amber)
-    b.rod(v(.119*s,.499,-.073),v(.116*s,.434,-.115),.017,ice)
-    b.rod(v(.145*s,.182,.082),v(.17*s,.181,-.073),.015,ink)
+    if(detail){
+      // Tensioned seat harness, twin adjusters and a zip pull.
+      b.rod(v(.061*s,.151,.153),v(.058*s,.218,.183),.01,mid)
+      b.rod(v(.045*s,.214,.185),v(.073*s,.214,.185),.006,ice)
+      b.rod(v(.045*s,.23,.186),v(.073*s,.23,.186),.005,mid)
+      b.rod(v(.009*s,.254,.161),v(.006*s,.377,.154),.003,mid)
+      b.rod(v(0,.361,.157),v(.011*s,.328,.17),.004,ochre)
+    }
+    b.oval(s*.178,.398,0,.082,.081,.087,oilskin)
+    b.stitch([[.151,.045,.02,.14],[.173,.062,.033,.146],[.223,.064,.036,.153],
+      [.334,.059,.034,.149],[.405,.054,.034,.121],[.469,.044,.027,.084]],ink,.085*s)
+    b.rod(v(.044*s,.298,.179),v(.132*s,.319,.171),.004,ochre)
+    b.rod(v(.094*s,.371,.171),v(.098*s,.432,.14),.015,ice)
+    b.rod(v(.107*s,.454,.113),v(.121*s,.489,-.058),.019,ink)
+    b.rod(v(.148*s,.145,.082),v(.162*s,.142,-.073),.016,ink)
+    for(let i=0;i<3;i++)b.rod(v(.144*s,.264+.029*i,.11),v(.184*s,.261+.029*i,.057),.007,mid)
   }
   return b.build()
 }
 
-function visor(){
+function visor(detail=false){
   const b=new Tailor()
   b.oval(0,.019,-.008,.054,.098,.059,0x854131)
   b.stitch([[.012,.027,.033,.053],[.03,.047,.059,.039],[.073,.074,.078,.021],
     [.126,.081,.089,.007],[.17,.077,.082],[.213,.05,.053],[.225,.004,.004]],skin,0,24)
-  b.oval(0,.085,.099,.014,.021,.017,skin)
+  b.stitch([[.069,.013,.014,.091],[.077,.016,.017,.101],[.089,.012,.016,.101],[.118,.009,.009,.091]],skin)
   b.rod(v(-.014,.062,.101),v(.014,.062,.101),.0026,0x773327)
   b.oval(0,.128,-.045,.086,.084,.072,0x452719)
   b.oval(0,.081,-.074,.065,.046,.043,0x5b2d1a)
-  b.oval(0,.067,-.109,.041,.037,.047,0x382320)
-  b.oval(0,.026,-.148,.046,.073,.042,0x543223)
+  b.stitch([[.021,.059,.041,-.042],[.048,.071,.053,-.041],[.11,.088,.073,-.04]],0x412922)
   b.stitch([[.137,.093,.116],[.157,.097,.113],[.196,.083,.095],
-    [.222,.049,.054],[.229,.002,.002]],ice,0,24)
+    [.222,.049,.054],[.229,.002,.002]],navy,0,24)
   b.stitch([[.135,.095,.116],[.144,.096,.117]],navy,0,24)
   b.oval(0,.136,.124,.103,.007,.072,navy,24)
-  b.oval(0,.141,.123,.104,.007,.072,ice,24)
+  b.oval(0,.141,.123,.104,.007,.072,mid,24)
   b.oval(0,.229,0,.009,.006,.009,navy)
   for(const s of [-1,1]){
+    if(detail){
+      b.oval(s*.087,.094,.009,.007,.014,.007,0x944835,8)
+      b.oval(s*.04,.083,.08,.022,.014,.011,0xc67c56,10)
+      b.rod(v(s*.078,.085,.022),v(s*.066,.059,.003),.007,0x552f25)
+      b.rod(v(s*.079,.14,.07),v(s*.047,.204,.057),.0025,mid)
+      b.rod(v(s*.076,.109,.078),v(s*.083,.117,.052),.006,mid)
+    }
     b.oval(s*.082,.095,.004,.011,.022,.012,skin)
     b.rod(v(s*.077,.112,.077),v(s*.083,.114,-.016),.005,ink)
     b.oval(s*.037,.111,.092,.042,.022,.012,ink)
@@ -91,6 +110,30 @@ function visor(){
   return b.build()
 }
 
+// A seated watch behind the wheelhouse glass. Bake the shared jacket
+// and visor into the trawler batch instead of running a second rig.
+export function wheelhouseCrew(batch:Batch){
+  const tint=new Color(),point=new V()
+  function sew(part:BufferGeometry){
+    const {position,color}=part.attributes
+    for(const i of part.index!.array){
+      point.fromBufferAttribute(position,i)
+      tint.fromBufferAttribute(color,i)
+      batch.vertex(point,tint.multiplyScalar(.43))
+    }
+    part.dispose()
+  }
+  sew(skipper().rotateX(.098).translate(-.22,1.24,.71))
+  sew(visor().rotateY(.23).translate(-.22,1.74,.782))
+  for(const s of [-1,1]){
+    const elbow=v(-.22+s*.218,1.451,.771)
+    const hand=v(-.22+s*.151,1.59,1.011)
+    garment(batch,v(-.22+s*.174,1.654,.748),elbow,.072,.066,.7,ochre)
+    garment(batch,elbow,hand,.063,.044,.26,ochre)
+    batch.rod(hand.clone().add(v(0,-.032,0)),hand.clone().add(v(0,.039,.016)),.044,ink)
+  }
+}
+
 function trousers(){
   const b=new Tailor()
   b.oval(.681,.777,-1.756,.141,.106,.162,navy)
@@ -98,9 +141,10 @@ function trousers(){
     const hip=v(.681+.048*s,.78,-1.756+.105*s)
     const knee=v(.286+.078*s,.74+.045*s,-1.553+.147*s)
     const ankle=v(.195+.08*s,.315,-1.526+.149*s)
-    b.rod(hip,knee,.097,navy,.074,16)
-    b.oval(knee.x,knee.y,knee.z,.083,.077,.081,mid)
-    b.rod(knee,ankle,.069,navy,.045,16)
+    garment(b,hip,knee,.106,.089,.63,navy)
+    b.oval(knee.x,knee.y,knee.z,.094,.087,.092,navy)
+    b.oval(knee.x-.064,knee.y-.014,knee.z+.022,.042,.083,.062,ink)
+    garment(b,knee,ankle,.082,.059,.78,navy)
     b.rod(ankle,v(ankle.x+.015,.389,ankle.z),.048,ink,.054)
     b.oval(ankle.x-.035,.28,ankle.z+.018,.124,.055,.058,mid)
     b.oval(ankle.x-.035,.241,ankle.z+.018,.123,.016,.062,ice)
@@ -112,39 +156,44 @@ function trousers(){
 function sleeve(upper:boolean){
   const b=new Tailor()
   if(upper){
-    b.stitch([[0,.062,.062],[.081,.078,.078],[.18,.063,.063],[.206,.066,.066],
-      [.244,.056,.056],[.296,.061,.061],[.317,.051,.051]],teal)
-    b.stitch([[.09,.079,.079],[.119,.077,.077]],ice)
-    b.oval(0,.302,0,.058,.059,.058,navy)
+    garment(b,v(0,0,0),v(0,.31,0),.083,.066,.81,oilskin)
+    b.stitch([[.092,.088,.088],[.122,.09,.09]],ice)
+    b.oval(0,.301,0,.066,.067,.065,ochre)
   }else{
-    b.stitch([[0,.054,.054],[.066,.064,.064],[.191,.047,.047],[.228,.045,.045],
-      [.24,.048,.048],[.26,.037,.037]],teal)
-    b.stitch([[.225,.047,.047],[.24,.051,.051]],ice)
+    garment(b,v(0,0,0),v(0,.245,0),.071,.05,.3,oilskin)
+    b.stitch([[.215,.059,.059],[.234,.056,.056]],ink)
     b.stitch([[.249,.044,.044],[.278,.038,.038],[.313,.036,.036]],ink)
   }
   return b.build()
 }
 
-function glove(){
+function glove(detail:boolean){
   const b=new Tailor()
   b.oval(0,.024,0,.057,.035,.042,navy)
   b.oval(0,.045,0,.041,.016,.024,mid)
   for(let j=0;j<4;j++){
     const x=.023*j-.034
+    if(detail){
+      b.oval(x,.04,.024,.01,.009,.012,mid,8)
+      b.rod(v(x,-.026,.012),v(x,-.023,-.002),.009,skin,.007)
+    }
     b.rod(v(x,.031,.026),v(x,-.009,.034),.011,ink)
     b.rod(v(x,-.009,.034),v(x,-.026,.012),.011,skin,.009)
   }
+  if(detail)b.rod(v(-.017,-.018,-.029),v(.009,-.02,-.022),.011,skin,.009)
   b.rod(v(-.034,.019,-.023),v(-.017,-.018,-.029),.014,ink)
   return b.build()
 }
 
 const suit=wgslFn(`fn sailingSuit(p:vec3f,eye:vec3f,n:vec3f,c:vec3f)->vec3f {
-  let l=normalize(vec3f(-.45,.65,-.6));
+  let l=normalize(vec3f(-.6,.42,-.48));
   let view=normalize(eye-p);
   let face=n*select(-1.,1.,dot(n,view)>0.);
   let light=vec3f(.33,.4,.49)+face.y*vec3f(.12,.2,.19)+vec3f(1.25,1.11,.87)*saturate(dot(l,face));
-  let rim=pow(1.-saturate(dot(face,view)),4.);
-  return c*light+vec3f(.068,.096,.11)*rim;
+  let rim=pow(1.-saturate(dot(face,view)),3.);
+  let sheen=pow(saturate(dot(normalize(view+l),face)),26.);
+  let cloth=mix(c,c.bgr,.038)*(.78+.22*smoothstep(-.45,.35,face.y));
+  return cloth*light+vec3f(.071,.089,.12)*(.61*rim+.42*sheen);
 }`)
 const contact=wgslFn(`fn seatContact(st:vec2f)->f32{
   let d=2.*(st-.5);
@@ -152,7 +201,7 @@ const contact=wgslFn(`fn seatContact(st:vec2f)->f32{
 }`)
 
 /** Visual-only skipper. The design displacement already includes crew. */
-export function createSloopCrew(boat:Group){
+export function createSloopCrew(boat:Group,detail=false){
   const root=new Group()
   root.name='Helm'
   const cloth=new MeshBasicNodeMaterial({side:DoubleSide})
@@ -166,11 +215,11 @@ export function createSloopCrew(boat:Group){
     return o
   }
   part('Braced legs',trousers())
-  const jacket=part('Buoyancy vest',skipper())
+  const jacket=part('Buoyancy vest',skipper(detail))
   jacket.position.set(.681,.766,-1.756)
-  const head=part('Visor',visor(),jacket)
+  const head=part('Visor',visor(detail),jacket)
   head.position.set(0,.505,.024)
-  const upper=sleeve(true),lower=sleeve(false),hand=glove()
+  const upper=sleeve(true),lower=sleeve(false),hand=glove(detail)
   const arms=[-1,1].map(s=>({
     s,upper:part('Shoulder '+s,upper),lower:part('Forearm '+s,lower),
     hand:part(s<0?'Tiller glove':'Sheet glove',hand),
@@ -207,9 +256,12 @@ export function createSloopCrew(boat:Group){
     const gap=.681*Math.cos(angle)-2.386*Math.sin(angle)
     const duck=Math.exp(-5.8*gap*gap)
     const brace=Math.max(-.22,Math.min(.22,heel))
-    const haul=.047*Math.sin(2.11*time)
-    jacket.rotation.set(.14+.55*duck+.024*Math.sin(1.9*time),-1.04+.046*Math.sin(.72*time),-.59*brace,'ZXY')
-    head.rotation.set(-.06-.19*duck+.067*Math.sin(1.33*time),.83+.23*Math.sin(.86*time),-.29*brace)
+    // Rhythms drift apart as the helmsman watches the course and trims.
+    const breath=Math.sin(1.49*time+.34*Math.sin(.71*time))
+    const haul=.047*Math.sin(2.11*time+.22*breath)
+    jacket.position.y=.766+.005*breath-.024*Math.abs(brace)
+    jacket.rotation.set(.235+.48*duck+.024*Math.sin(1.9*time),-1.04+.046*Math.sin(.72*time)+.16*brace,-.59*brace,'ZXY')
+    head.rotation.set(-.06-.19*duck+.067*Math.sin(1.33*time),.83+.23*Math.sin(.86*time)-.28*brace,-.29*brace)
     for(const arm of arms){
       const {s,hand}=arm
       if(s<0){

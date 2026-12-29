@@ -1,7 +1,7 @@
 import {
   CustomBlending, OneFactor, Color, DepthTexture, FloatType, HalfFloatType, InstancedBufferGeometry,
-  Matrix4, Mesh, MeshBasicNodeMaterial, NearestFilter, PlaneGeometry, QuadMesh, RedFormat, RGFormat,
-  RenderTarget, Scene, StorageTexture, type Node, type PerspectiveCamera, type StorageBufferAttribute,
+  Matrix4, Mesh, MeshBasicNodeMaterial, NearestFilter, PlaneGeometry, QuadMesh, RedFormat, RGBAFormat, RGFormat,
+  RenderTarget, Scene, StorageTexture, type Node, type Object3D, type PerspectiveCamera, type StorageBufferAttribute,
   Vector2, Vector3, Vector4, type WebGPURenderer,
 } from 'three/webgpu'
 import {
@@ -12,7 +12,9 @@ import { ellipsoidCorner, ellipsoidHit, principalAxes } from './ellipsoid-render
 import type { ParticleEllipsoids } from './ellipsoids.js'
 import { churn, corner, relax, sphere } from './surface.js'
 import {bindLighting,environment,type WaterLightingOptions} from '../lighting.js'
-import { illuminate, reflected } from './optics.js'
+import { type TankBox, validTriple } from './model.js'
+import { runoff } from './runoff.js'
+import { glazing, paneColumn, illuminate, reflected } from './optics.js'
 import { createMicrobubbles } from './micro.js'
 
 export interface ParticleRenderOptions {
@@ -31,6 +33,13 @@ export interface ParticleRenderOptions {
   /** March transmitted rays through the opaque depth buffer. Useful for
    * submerged solids. Adds up to 16 depth taps on covered pixels. */
   tracedRefraction?:boolean
+  /** Borrow an opaque object for a separate refraction layer. Adds one
+   * background draw without this object. Requires tracedRefraction. */
+  submerged?:Object3D
+  /** Transparent vertical walls in world metres. The optional time in
+   * seconds drives rivulets and is read each frame. Enable runoff to
+   * track the height of the draining film from wall contacts. */
+  glass?:TankBox & {time?:number,runoff?:boolean}
   /** World direction toward the key light. Copied on creation. */
   sun?:Vector3
 }
@@ -62,6 +71,11 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     !(aeration.array instanceof Float32Array)))throw RangeError('Expected one float32 air fraction per particle')
   if(!(spacing>=.0001&&spacing<=1000))throw RangeError('Invalid particle spacing')
   if(!Number.isFinite(sun.lengthSq())||sun.lengthSq()<1e-12)throw RangeError('Invalid sun direction')
+  const {glass,submerged}=options
+  if(submerged&&(!submerged.isObject3D||!options.tracedRefraction))
+    throw RangeError('A submerged object requires traced refraction')
+  if(glass&&(!validTriple(glass.min)||!validTriple(glass.max)||glass.min.some((a,i)=>a>=glass.max[i])))
+    throw RangeError('Expected ordered glass bounds')
   const axes=options.ellipsoids?principalAxes(options.ellipsoids,positions.count):null
   const beads=options.microbubbles==='spray'
   const points=options.ellipsoids?.centers??positions
@@ -73,8 +87,10 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   const front=new RenderTarget(1,1,{type:FloatType,format:RedFormat,
     minFilter:NearestFilter,magFilter:NearestFilter})
   const ping=makeFilterTexture(),pong=makeFilterTexture()
-  const thickness=new RenderTarget(1,1,{depthBuffer:false,type:HalfFloatType,format:aeration?RGFormat:RedFormat})
+  const thickness=new RenderTarget(1,1,{depthBuffer:false,type:HalfFloatType,format:glass?RGBAFormat:aeration?RGFormat:RedFormat})
   const targets=[background,front,thickness]
+  const plate=submerged?new RenderTarget(1,1,{type:HalfFloatType,depthTexture:new DepthTexture(1,1)}):null
+  if(plate)targets.push(plate)
   const solid=texture(background.depthTexture!)
   const plane=new PlaneGeometry(2,2)
   const geometry=new InstancedBufferGeometry()
@@ -93,7 +109,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     // Isolated tips have no neighbors to replace the missing liquid.
     // Reduce their projected optical mass as well as their silhouette.
     // Retain enough support for the half-resolution integration grid.
-    const dense=axes?smoothstep(.43,.82,particle.w):smoothstep(.51,.82,particle.w)
+    const dense=glass&&beads?smoothstep(.52,.84,particle.w):axes?smoothstep(.43,.82,particle.w):smoothstep(.51,.82,particle.w)
     // Stable variation for isolated spray only. Dense support and the
     // integration kernel stay independent of particle ordering.
     const drop=instanceIndex.mul(uint(2654435761)).shiftRight(24).toFloat().mul(.07/255).add(.04)
@@ -101,12 +117,12 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     const size=volume?mix(.39,1.21,dense):mix(drop,.84,dense)
     // Airborne beads in the micro pass must not inherit the integrated
     // path through a disconnected pool behind them.
-    const spray=beads&&gas?smoothstep(.16,.4,gas).mul(smoothstep(.38,.54,particle.w).oneMinus()):null
+    const spray=beads&&gas?smoothstep(.16,.4,gas).mul((glass?smoothstep(.49,.68,particle.w):smoothstep(.38,.54,particle.w)).oneMinus()):null
     const fade=spray&&live?spray.mul(smoothstep(0,.2,live.foam)):spray
     const radius=(fade?size.mul(fade.oneMinus()):size).mul(spacing)
     const c=vec4(centre.xy,centre.z.negate(),radius)
     const bounds={c,q:positionGeometry.xy,projection:cameraProjectionMatrix,clip}
-    const ray={c:varying(c),st:screenUV,frustum,clip,solid}
+    const ray={c:varying(c),st:screenUV,frustum,clip,solid:volume&&plate?texture(plate.depthTexture!):solid}
     material.vertexNode=(axes?ellipsoidCorner({...bounds,...axes}):corner(bounds)) as Node<'vec4'>
     const hit=(axes?ellipsoidHit({...ray,u:varying(axes.u),v:varying(axes.v),w:varying(axes.w)}):
       sphere(ray)) as Node<'vec4'>
@@ -118,8 +134,8 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
       const path=hit.z.mul(weight).mul(hit.w.pow(5))
       const air=gas?varying(gas):float(0)
       const stretch=axes?varying(max(axes.u.w,max(axes.v.w,axes.w.w))):float(1)
-      const visibility=churn({stretch,depthMap:texture(front.texture),st:screenUV,z:hit.x,air,spacing}) as Node<'vec2'>
-      material.fragmentNode=vec4(visibility.mul(path),0,1)
+      const visibility=churn({stretch,depthMap:texture(front.texture),st:screenUV,z:hit.x,air,spacing}) as Node<'vec3'>
+      material.fragmentNode=vec4(visibility.mul(path),1)
     }else{
       material.depthNode=hit.y
       material.fragmentNode=vec4(hit.x,0,0,1)
@@ -134,7 +150,9 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   const nearest=splats(false),integral=splats(true)
   // The four alternating depth filters share one compute pass. Each dispatch reads
   // the preceding depth image and writes every pixel of the next one.
-  const filters=(axes?[.74,1.64]:[.96,1.86]).flatMap((span,i)=>[0,1].map(vertical=>{
+  const filter=relax(!!glass)
+  const layer:Record<string,Node>=glass?{volume:texture(thickness.texture)}:{}
+  const filters=(glass?[.69,1.31]:axes?[.74,1.64]:[.96,1.86]).flatMap((span,i)=>[0,1].map(vertical=>{
     const input=texture(vertical?ping:i===0?front.texture:pong)
     const output=vertical?pong:ping
     const axis=vertical?vec2(0,1):vec2(1,0)
@@ -142,24 +160,30 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     return Fn(()=>{
       const size=textureSize(input)
       If(pixel.x.lessThan(size.x).and(pixel.y.lessThan(size.y)),()=>{
-        const depth=relax({image:input,pixel,axis,spacing,span,scale}) as Node<'float'>
+        const depth=filter({...layer,image:input,pixel,axis,spacing,span,scale}) as Node<'float'>
         textureStore(output,pixel,vec4(depth,0,0,1)).toWriteOnly()
       })
     })().computeKernel([8,8,1]).setName(`Relax particle depth ${i+1} ${vertical?'Y':'X'}`)
   }))
+  const time=glass?uniform(0).onRenderUpdate(()=>glass.time??0):undefined
   const mist=options.microbubbles&&aeration?
-    createMicrobubbles(points,aeration,spacing,pong,solid,clip,beads):null
+    createMicrobubbles(points,aeration,spacing,pong,solid,clip,beads,time):null
   if(mist)targets.push(mist.target)
   const colorMap=texture(background.texture)
-  const frame={st:screenUV,surface:texture(pong),frustum,viewToWorld,spacing}
-  const pixel=illuminate(!!mist,options.tracedRefraction)({
+  const bounds:Record<string,Node>=glass?{lo:vec3(...glass.min),hi:vec3(...glass.max)}:{}
+  const frame={...bounds,st:screenUV,surface:texture(pong),frustum,viewToWorld,spacing}
+  const fluid=illuminate(!!mist,options.tracedRefraction,!!glass,!!plate)({
+    ...(plate?{plate:texture(plate.texture),backDepth:texture(plate.depthTexture!)}:{}),
     ...(mist?{micro:texture(mist.target.texture)}:{}),
     ...frame,volume:texture(thickness.texture),
     colorMap,linearSampler:colorMap,solid,clip,sun:live?.sun??light,key:live?.key??vec3(1,.825,.57),
-    skyLight:sky?sky(reflected(frame) as Node<'vec3'>):vec3(-1),
+    skyLight:sky?sky(reflected(!!glass)(frame) as Node<'vec3'>):vec3(-1),
     deep:live?.scatter??live?.deep??vec3(.008,.154,.237),extinction:live?.absorption??vec3(1.52,.435,.267),
     amount:live?.foam??float(1),widthExtra:live?.roughness??float(0),
   }) as Node<'vec4'>
+  const film=glass?.runoff?runoff(positions,glass,spacing):undefined
+  const fronts=film?.sample(paneColumn(frame) as Node<'float'>)??vec2(1e6)
+  const pixel=time?glazing({...frame,solid,clip,color:fluid,time,fronts}) as Node<'vec4'>:fluid
   const composite=fullscreen(pixel)
   // QuadMesh has its own camera. Give Three's fog factors the reconstructed
   // view Z and skip pixels where only the (already fogged) scene is visible.
@@ -238,6 +262,13 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
         renderer.setMRT(null)
         renderer.autoClear=renderer.autoClearColor=renderer.autoClearDepth=true
         renderer.setClearDepth(1)
+        film?.update(renderer,glass?.time??0)
+        if(plate&&submerged){
+          renderer.setRenderTarget(plate)
+          const visible=submerged.visible
+          submerged.visible=false
+          try{renderer.render(scene,camera)}finally{submerged.visible=visible}
+        }
         renderer.setRenderTarget(background)
         renderer.render(scene,camera)
         renderer.setClearColor(0,0)
@@ -271,6 +302,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
       integral.material.dispose()
       for(const pass of filters)pass.dispose()
       ping.dispose();pong.dispose()
+      film?.dispose()
       mist?.dispose()
       composite.material.dispose()
       for(const rt of targets)rt.dispose()

@@ -218,11 +218,11 @@ export function createSurface(
   // The planar pass already sees the clouds. Use a cheaper air model as
   // its fallback, reserving the seven-step reflection for mirror-free water.
   const ray=positionWorld.sub(cameraPosition)
-  const normal=sample&&!detail
-    ?wgslFn(`fn reflectedNormal(p:vec2f,s:vec4f,t:f32)->vec3f{
+  const waveNormal=normalize(vec3(surfaceState.y.negate(),1,surfaceState.z.negate()))
+  const opticalNormal=detail?waveNormal:wgslFn(`fn reflectedNormal(p:vec2f,s:vec4f,t:f32)->vec3f{
       return coastalNormal(p,s,t);
     }`,[optics])(positionWorld.xz,surfaceState,time) as Node<'vec3'>
-    :normalize(vec3(surfaceState.y.negate(),1,surfaceState.z.negate()))
+  const normal=sample?opticalNormal:waveNormal
   const reflected=reflect(normalize(ray),normal)
   const air=vec3(reflected.x,reflected.y.abs(),reflected.z)
   material.colorNode = shadeWater({
@@ -296,7 +296,7 @@ export function createSurface(
   water.frustumCulled = false
   let disposed=false
   return {
-    water, sky, foam, glow, hull, hulls, clouds, ripples,
+    water, sky, foam, glow, hull, hulls, clouds, ripples, opticalNormal,
     dispose() {
       if(disposed)return
       disposed=true

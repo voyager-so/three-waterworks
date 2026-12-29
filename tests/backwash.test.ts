@@ -61,3 +61,31 @@ test('backwash shading is optional and requires a matching vec4 film',()=>{
   backwash.dispose()
   for(const b of [state,foam,invalid])b.dispose()
 })
+
+test('the detailed swash uses the borrowed film only when selected',()=>{
+  const renderer=new WebGPURenderer({canvas:{width:640,height:360} as HTMLCanvasElement})
+  Object.assign(renderer.backend,{renderer})
+  Object.assign(renderer,{_bindings:{getSharedBindGroup:(g:unknown)=>g}})
+  const state=new StorageBufferAttribute(55,4),foam=new StorageBufferAttribute(55,4)
+  const history=createBackwash(state)
+  let freed=false
+  history.film.addEventListener('dispose',()=>{freed=true})
+  for(const [film,detailed] of [[true,true],[true,false],[false,true]]){
+    const scene=new Scene()
+    const surface=createRiverSurface(scene,{state,foam},{width:5,height:11,dx:.18,
+      detailedSwash:detailed,backwash:film?history.film:undefined})
+    const builder=new WGSLNodeBuilder(scene.children[0] as Mesh,renderer) as WGSLNodeBuilder&{
+      build():void;fragmentShader:string;vertexShader:string
+    }
+    builder.scene=scene
+    builder.camera=new PerspectiveCamera()
+    builder.build()
+    assert.equal(builder.fragmentShader.includes('fn washSheet'),film&&detailed)
+    assert.equal(builder.vertexShader.includes('fn swashLift'),film&&detailed)
+    assert.equal(builder.fragmentShader.includes('fn backwashLace'),film&&!detailed)
+    surface.dispose()
+    assert.equal(freed,false)
+  }
+  history.dispose();state.dispose();foam.dispose()
+  assert.ok(freed)
+})

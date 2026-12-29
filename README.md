@@ -1,27 +1,26 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="media/header-dark.jpg">
-  <img src="media/header-light.jpg" width="100%" alt="three-waterworks by Voyager">
+  <img src="media/header-light.jpg" width="100%" alt="three-waterworks">
 </picture>
 
-[![npm version](https://img.shields.io/npm/v/three-waterworks?label=npm&color=black)](https://www.npmjs.com/package/three-waterworks) [![MIT or Apache-2.0](media/license.svg)](#license) [![Three.js r188](media/three.svg)](https://github.com/mrdoob/three.js/releases/tag/r188) [![WebGPU](media/webgpu.svg)](docs/GETTING-STARTED.md#diagnose-startup)
+[![npm version](https://img.shields.io/npm/v/three-waterworks?label=npm&color=black)](https://www.npmjs.com/package/three-waterworks) [![MIT or Apache-2.0](media/license.svg)](#license) [![Three.js r188](media/three.svg)](docs/COMPATIBILITY.md) [![WebGPU](media/webgpu.svg)](docs/GETTING-STARTED.md#diagnose-startup)
 
-**three-waterworks is a real-time water library for Three.js. Waves curl and break on your beach, boats float and leave wakes, rivers flood streets and tides come in.**
+**three-waterworks is a real-time water library for Three.js. Waves curl and break on your beach, ships plunge through storm seas, rivers flood streets, and it all keeps going below the surface.**
 
-[![A turquoise wave curls beside the rocky headland at Breakwater Bay and breaks into white foam at eye level](media/coast.webp)](https://voyager-so.github.io/three-waterworks/scenes/?scene=coast&camera=low)
+[![A breaker rolls past a rocky headland and spreads foam across the beach at Breakwater Bay](media/coast-hero.webp)](https://voyager-so.github.io/three-waterworks/scenes/?scene=coast&camera=orbit)
 
 **[Live demo](https://voyager-so.github.io/three-waterworks/) · [Playground](https://voyager-so.github.io/three-waterworks/play/) · [Get started](https://voyager-so.github.io/three-waterworks/learn/)**
 
-At 1080p on one **Apple M5 Max**, 95th-percentile GPU frame times ranged from **5.1 to 12.9 ms** across eight scenes. The [headless Chrome benchmark](docs/PROFILE.md#1080p-hardware-baseline) reports the higher p95 of two runs per scene, with 360 measured frames per run.
+Across 28 scenes on an Apple M5 Max, **95th-percentile GPU frame times ranged from 3.1 to 13.9 ms** at 1080p High. The [benchmark](docs/PROFILE.md#1080p-hardware-baseline) pools two passes of 120 frames per scene.
 
-## Why three-waterworks
+## Features
 
-- **Use your terrain.** Give the [coast](docs/COAST.md) a mesh or height function. Waves break in shallow water, run up the beach and leave the sand wet. Turn on [hollow breakers](docs/COAST.md#plunging-breakers) with one option. [Tides](docs/TIDES.md) move the shoreline.
-- **Float a glTF model.** [Generate pontoons](docs/BUOYANCY.md#float-your-own-model) from its bounds, or pass a closed hull mesh to calculate how it sits, trims and heels. Keep water out of the hull and feed its motion back into the wake.
-- **Get detail at every scale.** Open sea combines long swell with [ripples down to 5 mm](docs/OCEAN.md), using wave statistics fitted to measured seas.
-- **Go below the surface.** Light fades and shifts blue with depth, and [split views](docs/DIVE.md) refract along the waterline.
-- **Read the current.** [Sample river depth and velocity](docs/RIVER.md#current-queries) at a crossing to decide when a character should start swimming.
-- **Keep your render loop.** Step water before drawing in Three.js, or mount [Ocean, Coast, Bluewater or River](docs/GETTING-STARTED.md#add-water-to-react-three-fiber-9) in React Three Fiber.
-- **Tune the look and cost separately.** Pick a sea state, then choose among [four quality tiers](docs/GETTING-STARTED.md#choose-a-look-and-a-quality-tier) for mesh density, reflections and spray.
+- Combine long [spectral swells](docs/OCEAN.md) with short ripples, breaking crests and windblown foam. Choose a sea state and [quality tier](docs/GETTING-STARTED.md#choose-a-look-and-a-quality-tier) separately.
+- Give the [coast](docs/COAST.md) a mesh or height function for breaking waves and wet sand. Move the shoreline with [tides](docs/TIDES.md), or use a [scripted breaker](docs/SURF.md) for a camera inside the barrel.
+- [Float boats and props](docs/BUOYANCY.md#float-your-own-model) using pontoons or a closed hull mesh. Sample water under the hull and feed its motion into the wake.
+- Render [underwater light and refraction](docs/DIVE.md), including sun shafts over a reef and split views at the waterline.
+- Simulate [river rapids and floods](docs/RIVER.md) and sample local depth and current. Add [waterfalls](docs/FOAM.md#waterfalls) or model [particle water](docs/PARTICLES.md) with submerged props and runoff on glass.
+- Step the simulation in your Three.js render loop or mount [Ocean, Coast, Bluewater or River](docs/GETTING-STARTED.md#add-water-to-react-three-fiber-9) in React Three Fiber.
 
 [![One camera and five ocean presets, from left to right, tropical, atlantic, storm, sunset and lake](media/looks.jpg)](https://voyager-so.github.io/three-waterworks/play/)
 
@@ -29,36 +28,44 @@ At 1080p on one **Apple M5 Max**, 95th-percentile GPU frame times ranged from **
 
 ## Gallery
 
-Select a clip to open the live scene with the same camera.
+Select an image to open the live scene.
 
 <table>
   <tr>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=rescue&amp;camera=orbit"><img src="media/storm.webp" width="480" alt="A red rescue cutter leaves a long trail of white foam across dark swells"><br>Rescue cutter</a></td>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=sail&amp;camera=orbit"><img src="media/sail.webp" width="480" alt="The red sloop heels, revealing its rudder through the clear water"><br>Sea trial</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=galleon&amp;camera=deckside&amp;sky=storm"><img src="media/galleon.webp" width="480" alt="The bow of a square-rigged ship plunges into a swell and throws spray past the deck"><br>Tall ship deckside</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=galleon&amp;camera=follow&amp;sky=sunset"><img src="media/galleon-sunset.webp" width="480" alt="Low sunlight shines through the sails of a square-rigged ship as it crests a wave"><br>Tall ship at sunset</a></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=cascade&amp;camera=orbit"><img src="media/cascade.webp" width="480" alt="Water tumbles down a basalt cliff into a turquoise pool ringed by fir trees"><br>Basalt falls</a></td>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=river&amp;camera=orbit"><img src="media/river.webp" width="480" alt="Sunlit rapids weave between boulders below red and gold trees"><br>Amber rapids</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=surf&amp;camera=barrel"><img src="media/surf.webp" width="480" alt="Spray blows through the green barrel of a wave as its lip curls overhead"><br>Inside the barrel</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=coast&amp;camera=low"><img src="media/coast.webp" width="480" alt="A blue wave breaks into white foam beside a rocky headland at water level"><br>Breakwater Bay</a></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=dive&amp;camera=manta"><img src="media/dive.webp" width="480" alt="A manta ray banks past a school of fish above a coral reef"><br>Manta over the reef</a></td>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=dive&amp;camera=breach"><img src="media/split.webp" width="480" alt="A fishing trawler rocks above the waterline with its keel and the reef visible below"><br>At the waterline</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=dive&amp;camera=orbit"><img src="media/dive.webp" width="480" alt="A manta ray passes overhead between coral outcrops and shafts of sunlight"><br>Manta over the reef</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=dive&amp;camera=breach"><img src="media/split.webp" width="480" alt="A trawler rocks above the waterline with its keel and the reef visible below"><br>At the waterline</a></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=flood&amp;camera=orbit"><img src="media/flood.webp" width="480" alt="A surge rushes under a stone arch and spreads across a market street"><br>Floodgate</a></td>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=flume&amp;camera=orbit"><img src="media/flume.webp" width="480" alt="A wall of water hits an orange cylinder and sprays over the sides of a glass tank"><br>Impact flume</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=storm&amp;camera=follow"><img src="media/storm.webp" width="480" alt="A red and white boat climbs a dark swell near a lighthouse"><br>Storm chase</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=beacon&amp;camera=orbit"><img src="media/beacon.webp" width="480" alt="A wave strikes the rocks and sends spray halfway up a striped lighthouse"><br>Lighthouse strike</a></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=tide&amp;camera=orbit"><img src="media/tide.webp" width="480" alt="A wave runs under a dark rock arch and washes across sunlit sand"><br>Black arch</a></td>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=offshore&amp;camera=low&amp;sky=sunset&amp;waveShadows=on"><img src="media/offshore.webp" width="480" alt="The setting sun casts a copper path across the rolling ocean"><br>Atlantic sunset</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=race&amp;camera=low"><img src="media/race.webp" width="480" alt="A yellow powerboat crosses a wake beside checkered course markers"><br>Powerboat race</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=sail&amp;camera=follow"><img src="media/sail.webp" width="480" alt="A red-hulled sloop heels under a white sail near a hillside town"><br>Sea trial</a></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=port&amp;camera=orbit"><img src="media/port.webp" width="480" alt="A trawler heads out between lamplit piers towards the moon’s reflection"><br>Moonlit harbor</a></td>
-    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=night&amp;camera=follow&amp;glow=1.4"><img src="media/night.webp" width="480" alt="A kayaker leaves streaks of glowing blue water with each paddle stroke"><br>Glowing plankton</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=cascade&amp;camera=orbit"><img src="media/cascade.webp" width="480" alt="Water tumbles from a wooded cliff into a pool"><br>Basalt falls</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=river&amp;camera=orbit"><img src="media/river.webp" width="480" alt="Foam threads between boulders below gold and red trees"><br>Amber rapids</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=ford&amp;camera=follow"><img src="media/ford.webp" width="480" alt="A truck throws spray as it drives through a shallow river"><br>Truck crossing</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=flood&amp;camera=orbit"><img src="media/flood.webp" width="480" alt="A surge rushes through a stone arch into a market street"><br>Market flood</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=night&amp;camera=follow&amp;glow=1.4"><img src="media/night.webp" width="480" alt="A kayaker leaves streaks of glowing blue water with each paddle stroke"><br>Glowing night paddle</a></td>
+    <td width="50%" align="center"><a href="https://voyager-so.github.io/three-waterworks/scenes/?scene=port&amp;camera=orbit"><img src="media/port.webp" width="480" alt="A launch leaves a foamy wake between lamplit piers under a full moon"><br>Moonlit harbor</a></td>
   </tr>
 </table>
 
-Watch [spilled cargo](media/cargo.webp) drift past, or [open the scene at water level](https://voyager-so.github.io/three-waterworks/scenes/?scene=cargo&camera=low).
+Also see [drift ice](https://voyager-so.github.io/three-waterworks/scenes/?scene=ice&camera=orbit), [helicopter rescue](https://voyager-so.github.io/three-waterworks/scenes/?scene=airlift&camera=orbit), [water tanks](https://voyager-so.github.io/three-waterworks/scenes/?scene=tank&camera=orbit), [spilled cargo](https://voyager-so.github.io/three-waterworks/scenes/?scene=cargo&camera=low), [a stone arch](https://voyager-so.github.io/three-waterworks/scenes/?scene=tide&camera=orbit), and [the open sea at sunset](https://voyager-so.github.io/three-waterworks/scenes/?scene=offshore&camera=low&sky=sunset&waveShadows=on).
 
 ## Get started
 
@@ -66,7 +73,7 @@ Watch [spilled cargo](media/cargo.webp) drift past, or [open the scene at water 
 npm i three@0.188 three-waterworks
 ```
 
-Use a WebGPU browser on localhost or HTTPS. Sea level is Y = 0. Set the camera a few metres above it.
+Use a WebGPU browser on localhost or HTTPS. Sea level is Y = 0. Set the camera a few meters above it.
 
 For automatic WebGPU or WebGL 2 startup, use [`startOcean` from `three-waterworks/start`](docs/FIRST-SCENES.md#an-ocean-with-a-webgl-2-fallback).
 
@@ -125,14 +132,6 @@ export function WaterScene() {
 | [`createBasinField`](docs/BASIN.md) | Pool ripples from jets and impacts |
 | [`createParticleField`](docs/PARTICLES.md) | Tanks and spills with detached drops |
 | [`createSurf`](docs/SURF.md) | A scripted, repeating barrel |
-
-## How it compares
-
-| Option | What you get |
-| --- | --- |
-| Three.js [Water](https://threejs.org/docs/pages/Water.html) / [WaterMesh](https://threejs.org/docs/pages/WaterMesh.html) | Flat reflections on your geometry with a normal map. Water uses WebGLRenderer and WaterMesh uses WebGPURenderer. |
-| FFT ocean demo | A working example of spectral waves. [fft-ocean](https://github.com/jbouny/fft-ocean#features) applies displacement and normal maps to a screen-space grid. |
-| three-waterworks | A WebGPU library for Three.js and [React Three Fiber](#react-three-fiber). Combine [spectral waves](docs/OCEAN.md) with [buoyancy](docs/BUOYANCY.md) and wakes, or simulate [surf on terrain](docs/COAST.md), [rivers](docs/RIVER.md) and [pools](docs/BASIN.md). |
 
 ## Limits
 

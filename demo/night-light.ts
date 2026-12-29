@@ -1,5 +1,5 @@
 import {Vector3,type Node,type Object3D} from 'three/webgpu'
-import {positionWorld,texture,uniform,vec4,wgslFn} from 'three/tsl'
+import {cameraPosition,float,vec3,positionWorld,texture,uniform,vec4,wgslFn} from 'three/tsl'
 import {createRipplePair} from '../src/detail/ripple-pair'
 import {createRipples} from '../src/detail/ripples'
 import type {WaterLamp} from '../src'
@@ -35,4 +35,22 @@ export function nightLights(lamps:WaterLamp[],hull:Object3D,radius:Vector3,
       shade?visibility.mul(shade(i,positionWorld,lamp)):visibility)
   })
   return {lamps:lights,update:detail.update,dispose:detail.dispose}
+}
+
+// Reflect the actual window groups in the local facet. The vertical
+// angular spread covers a much longer strip than the horizontal spread.
+export function villageLight(points:Vector3[],normal:Node<'vec3'>){
+  const glint=wgslFn(`fn villageLight(p:vec3f,eye:vec3f,n:vec3f,lamp:vec3f)->f32{
+    let view=normalize(eye-p);
+    let ray=reflect(-view,n);
+    let light=normalize(lamp-p);
+    let slip=ray.x*light.z-ray.z*light.x;
+    let rough=.009+.021*abs(view.y);
+    let f=vec2f(slip/rough,(light.y-ray.y)*7.6);
+    let falloff=saturate(dot(light.xz,ray.xz))*smoothstep(.01,.08,light.y);
+    return falloff*exp(-dot(f,f));
+  }`)
+  let sum:Node<'float'>=float(0)
+  for(const point of points)sum=sum.add(glint(positionWorld,cameraPosition,normal,uniform(point)) as Node<'float'>)
+  return sum.mul(vec3(.42,.139,.029))
 }

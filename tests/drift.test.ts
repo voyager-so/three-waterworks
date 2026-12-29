@@ -67,3 +67,24 @@ test('failed preparation can be retried and still air skips computation',()=>{
   }
   bands.dispose()
 })
+
+test('the gale releases both spray layers without taking ownership of its source maps',()=>{
+  const bands=createWaveBands({size:128}),scene=new Scene()
+  const {shape:field,slope:map}=bands.bands[0]
+  let borrowed=0,released=0
+  for(const texture of [field,map])texture.addEventListener('dispose',()=>borrowed++)
+  const spray=createSpindrift(scene,bands,1.56,28,undefined,true,{field,map})
+  for(const child of scene.children){
+    const mesh=child as Mesh
+    mesh.geometry.addEventListener('dispose',()=>released++)
+    if(!Array.isArray(mesh.material))mesh.material.addEventListener('dispose',()=>released++)
+  }
+  spray.update(13,true)
+  assert.equal(scene.children.filter(child=>child.visible).length,2)
+  spray.dispose();spray.dispose()
+  assert.equal(scene.children.length,0)
+  assert.equal(released,4)
+  assert.equal(borrowed,0)
+  bands.dispose()
+  assert.equal(borrowed,2)
+})

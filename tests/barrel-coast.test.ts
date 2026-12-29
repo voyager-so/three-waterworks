@@ -10,6 +10,14 @@ test('barrel uses existing surface and fixed ticks only on opted-in high grids',
       const coast=createCoast(scene,(_x,z)=>.155*(z-9),{quality,barrel})
       const high=quality==='high'||quality==='full'||quality==='ultra'
       assert.equal(scene.children.length,high?3:2)
+      const sheet=coast.mesh.getObjectByName('Shedding lip')
+      assert.equal(!!sheet,barrel&&high)
+      let released=0
+      if(sheet&&'geometry' in sheet){
+        const geometry=sheet.geometry as PlaneGeometry
+        assert.equal(geometry.indirect!.array[1],0)
+        geometry.addEventListener('dispose',()=>released++)
+      }
       let count=0
       const renderer={hasInitialized:()=>true,compute(passes:{name:string}[]){
         if(Array.isArray(passes)&&passes.some(p=>p.name==='Overturn coastal mesh'))count++
@@ -22,6 +30,7 @@ test('barrel uses existing surface and fixed ticks only on opted-in high grids',
       coast.dispose()
       coast.dispose()
       assert.equal(scene.children.length,0)
+      assert.equal(released,sheet?1:0)
     }
   }
 })

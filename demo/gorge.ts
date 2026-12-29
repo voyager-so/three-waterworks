@@ -1,5 +1,10 @@
+import {weatherFirs} from './inland-firs'
+import { streamBed } from './stream-bed'
+import { escarpment,type Crag } from './escarpment'
+import { createPlants,shadePlants,type Plant } from './plants'
+import { fullResolution } from './dive-quality'
 import { Color, DoubleSide, Mesh, MeshBasicNodeMaterial, Vector3 as V, type Node, type Scene } from 'three/webgpu'
-import { attribute, cameraPosition, positionWorld, wgsl, wgslFn } from 'three/tsl'
+import { attribute, cameraPosition, normalWorld, positionWorld, uniform, wgsl, wgslFn } from 'three/tsl'
 import { Batch } from './assets-geometry'
 import { clearanceMap } from './assets-camera'
 import type { Rock } from './assets-coast'
@@ -38,72 +43,63 @@ const basalt=wgslFn(`fn shadeGorge(p:vec3f,eye:vec3f,tint:vec3f)->vec3f {
   return mix(mix(shaded,soaked,spray),vec3f(.37,.58,.68),mist);
 }`,[noise])
 
+// Runoff clings to steep fractures. The narrow streams move downhill
+// through a stationary wet mask and reflect the sky at glancing angles.
+const runoff=wgslFn(`fn runoff(p:vec3f,n:vec3f,eye:vec3f,base:vec3f,t:f32,sun:vec3f)->vec3f{
+  let view=normalize(eye-p);
+  let wall=p.x+.43*p.z;
+  let pitch=wall+.073*gorgeNoise(vec2f(wall*4.1,p.y*1.45));
+  let uv=vec2f(pitch,p.y);
+  let wet=gorgeNoise(uv*vec2f(2.6,.58));
+  let plume=1.-smoothstep(3.8,8.7,length(p.xz)+1.77*wet);
+  let line=1.-smoothstep(.12,.82,p.y+.45*wet);
+  let film=max(plume,line)*smoothstep(-.07,.13,p.y);
+  let anchor=gorgeNoise(uv*vec2f(57.,2.6));
+  let drop=gorgeNoise(uv*vec2f(19.,7.8)+vec2f(0.,t*7.6)+anchor*.39);
+  let bead=smoothstep(.51,.84,.54*anchor+.46*drop);
+  let face=n*sign(dot(n,view));
+  let ripple=normalize(face+vec3f(.13*(anchor-.5),.41*(drop-.5),.06*(wet-.5)));
+  let ray=reflect(-view,ripple);
+  let shine=pow(saturate(dot(ray,sun)),174.);
+  let sky=smoothstep(.01,.43,ray.y)*(.09+.56*pow(1.-saturate(dot(view,ripple)),4.));
+  let glint=vec3f(.48,.69,.83)*sky+vec3f(2.4,2.27,2.1)*shine;
+  let canopy=p.xz-p.y*sun.xz/sun.y;
+  let beam=smoothstep(.52,.86,gorgeNoise(canopy*.67)+.35*gorgeNoise(canopy*2.31)-.13);
+  let dapple=mix(vec3f(.67,.78,.86),vec3f(2.14,1.56,1.04),beam);
+  return dapple*base*(1.-film*(.21+.33*bead))+film*(.24+1.12*bead)*glint;
+}`,[noise])
+
 export function createGorge(scene:Scene) {
   const b=new Batch(330000),rocks:Rock[]=[]
   let seed=3734
   const rand=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
-  const sun=new V(-.60,.64,-.48).normalize()
+  const sun=new V(-.286,.53,.8).normalize()
   const tau=Math.PI*2
 
-  // Douglas fir sprays overlap in irregular whorls around an exposed trunk.
-  function fir(base:V,h:number) {
-    const lean=(rand()-.5)*.13*h
-    const peak=base.clone().add(new V(lean,h,0))
-    b.rod(base,peak,.019*h,0x38261b,.001*h,5)
-    const width=.1+.14*rand(),n=h>6?76:44
-    const green=new Color(rand()>.45?0x224738:0x345222)
-    for(let i=0;i<n;i++){
-      const u=.23+.77*i/n,angle=i*2.4+.9*rand()
-      const dir=new V(Math.cos(angle),0,Math.sin(angle)),side=new V(-dir.z,0,dir.x)
-      const r=h*width*(.45+.78*rand())*(1-u)**.63
-      const root=base.clone().lerp(peak,u)
-      const tip=root.clone().addScaledVector(dir,r)
-      tip.y-=r*(.13+rand()*.49)
-      const crown=base.clone().lerp(peak,Math.min(1,u+.095))
-      const color=green.clone().multiplyScalar((.24+u)*(.48+rand()*.35+Math.max(0,sun.dot(dir))))
-      for(const s of [-1,1]) {
-        const flank=root.clone().lerp(tip,.66).addScaledVector(side,s*r*.275)
-        flank.y-=.17*r
-        b.tri(crown,tip,flank,color)
-        b.tri(crown,root,flank,color)
-        if(h>6&&i%2===0) {
-          const spur=tip.clone().lerp(flank,.76).addScaledVector(side,s*r*.17)
-          spur.y-=r*.21
-          b.tri(spur,flank,crown,color.clone().multiplyScalar(.56))
-        }
-      }
-    }
-  }
-  function tuft(p:V,r:number){
-    for(let i=0;i<24;i++){
-      const a=i*2.4,l=r*(.55+.67*rand())
-      const d=new V(Math.cos(a),0,Math.sin(a)),side=new V(-d.z,0,d.x)
-      const tip=p.clone().addScaledVector(d,l)
-      tip.y+=l*(1.25-1.6*i/24)
-      const arc=p.clone().lerp(tip,.57)
-      arc.y+=l*.4
-      const tint=new Color(i<10?0x9eb837:0x427326).multiplyScalar(.42+rand()*.78)
-      for(const s of [-1,1]){
-        const edge=arc.clone().addScaledVector(side,l*.097*s)
-        edge.y-=l*.09
-        b.tri(p,arc,edge,tint)
-        b.tri(edge,arc,tip,tint)
-      }
-    }
+  const grove:Plant[]=[],crags:Crag[]=[]
+  const detailed=fullResolution(true)
+  function fir(root:V,height:number) {
+    const d=Math.hypot(root.x-4,root.z-9)
+    grove.push({kind:'fir',root,height,width:.68+.47*rand(),
+      minLevel:d>43?2:d>18?1:undefined})
   }
 
   // A stack of fracture planes with narrow recesses and a chipped bevel.
   function block(x:number,z:number,r:number,y:number,low:number,moss:boolean) {
     const n=6,angle=rand()*tau,stretch=.74+.39*rand()
+    const first=b.vertexCount
     const stone=new Color(rand()<.6?0x635e59:0x535359).multiplyScalar(.5+.84*rand())
-    const grass=new Color(0x57702a).multiplyScalar(.53+.7*rand())
+    const grass=new Color(0x48531e).multiplyScalar(.33+.74*rand())
     const profile=Array.from({length:n},(_,i)=>{
       const a=angle+(i+rand()*.23)*tau/n,d=r*(.84+rand()*.31)
       return new V(d*Math.cos(a),r*(rand()-.5)*.32,d*Math.sin(a)*stretch)
     })
     let prev:V[]=[]
     function ring(level:number,scale:number,shade:number) {
-      const next=profile.map(p=>new V(x+p.x*scale,level+p.y*scale,z+p.z*scale))
+      const next=profile.map((p,i)=>{
+        const split=scale+.082*Math.sin(i*2.7+level*1.56+angle)
+        return new V(x+p.x*split,level+p.y*scale+.071*r*Math.cos(i*3.9+level),z+p.z*split)
+      })
       if(prev.length)for(let i=0;i<n;i++) {
         const j=(i+1)%n
         const normal=next[i].clone().sub(prev[i]).cross(prev[j].clone().sub(prev[i])).normalize()
@@ -119,45 +115,49 @@ export function createGorge(scene:Scene) {
       const h=low+(y-low)*(i+rand()*.29)/(steps+1)
       const size=.94+rand()*.14
       ring(h-r*.05,size,.59+.34*rand())
-      ring(h,size*.91,.29)
-      ring(h+r*.053,size*.99,.24)
+      ring(h,size*.91,.53)
+      ring(h+r*.053,size*.99,.38)
     }
     ring(y-.22*r,1,1)
     ring(y,.78,.98)
     const peak=new V(x,y+r*.05,z)
     for(let i=0;i<n;i++)b.tri(prev[i],peak,prev[(i+1)%n],(moss?grass:stone).clone().multiplyScalar(.85+rand()*.57))
-    if(moss && rand()>.28)tuft(peak,r*(.32+.21*Math.sin(x+z)))
-    // Trailing plants root on the outer bevel of sheltered rock shelves.
-    if(moss && y>1 && Math.abs(x)<16 && Math.abs(z)<19) {
+    // Keep the low-resolution hull for camera clearance and while the
+    // scans are in flight. The narrow lip follows the spillway exactly.
+    const replace=detailed&&r>.18&&Math.abs(x)<17&&z>-6&&z<22&&
+      (Math.abs(x)>4.7||z>0)&&low<0
+    if(replace)crags.push({x,z,r,y,low,angle,first,end:b.vertexCount})
+    // Moist joints support dense fans of bracken, with occasional low
+    // shrubs where soil has collected away from the spray.
+    if(moss&&Math.abs(x)<26&&z<39&&z>-28){
       for(let i=0;i<n;i++){
-        const side=profile[i]
-        const count=Math.ceil(9*Math.sin(side.x*18+x+z))
-        for(let k=0;k<count;k++){
-          const stem=side.clone().lerp(profile[(i+1)%n],.43*k/count)
-          const a=new V(x+stem.x*.67,y+stem.y*.67,z+stem.z*.67)
-          const start=new V(x+stem.x*1.095,y+stem.y-.16*r,z+stem.z*1.095)
-          const l=r*(.5+.32*Math.cos(k+stem.z)+.25*Math.sin(x+2*z))
-          let from=a
-          for(let j=0;j<8;j++){
-            const to=start.clone()
-            to.y-=l*j/7
-            to.x+=.04*Math.sin(k*3+j)
-            const sideway=new V(-stem.z*.08,0,stem.x*.08)
-            b.tri(from,to,to.clone().add(sideway),new Color(0x667c25).multiplyScalar(.9-.07*j))
-            from=to
-          }
-        }
+        if(rand()<.46)continue
+        const root=peak.clone().lerp(prev[i],.54+rand()*.41)
+        const outer=Math.abs(x)>8&&rand()<.17
+        const height=Math.min(1.15,r)*(.25+.64*rand())*(outer?2.13:1)
+        root.y-=height*.086
+        const tint=outer?new Color(.76,.98,.67):new Color(1.26,1.72,.89)
+        if(!replace)grove.push({kind:outer?'sumac':'fern',root,height,tint,
+          distance:Math.min(Math.hypot(x,z-9),Math.hypot(x-10,z-15))})
       }
     }
     if(low<0&&y>0&&r>.5&&Math.abs(x)<26&&Math.abs(z)<26)rocks.push({x,z,radius:r*.76})
   }
 
   const p=(x:number,y:number,z:number)=>new V(x,y,z)
-  // Shelf ends exactly beneath the crest. The first row of columns hides
-  // the seam without poking through the launch surface.
+  // Shelf ends exactly beneath the crest. Undercut the face behind
+  // the sheet so the wet joints do not form parallel vertical seams.
   b.quad(p(-5,9.4,-66),p(5,9.4,-66),p(5,9.4,-5),p(-5,9.4,-5),0x474038)
-  b.quad(p(-5,9.4,-5),p(5,9.4,-5),p(5,-3,-5),p(-5,-3,-5),0x231f1c)
-  for(let i=-8;i<=8;i++)block(.55*i,-4.94,.42,9.21+rand()*.08,-3,false)
+  if(detailed){
+    const face=(i:number,j:number)=>{
+      const x=i*.25,y=9.4-j*.31
+      const seam=Math.sin(2.7*x+.6*y)+.48*Math.sin(6*x-2*y)+.3*Math.cos(8*y+x)
+      return p(x,y,-5+Math.min(1,j*.24)*(.18*seam-.38))
+    }
+    for(let j=0;j<40;j++)for(let i=-20;i<20;i++)
+      b.quad(face(i,j),face(i+1,j),face(i+1,j+1),face(i,j+1),0x231f1c)
+  }else b.quad(p(-5,9.4,-5),p(5,9.4,-5),p(5,-3,-5),p(-5,-3,-5),0x231f1c)
+  for(let i=-8;i<=8;i++)block(.55*i,detailed?-7:-4.94,.42,9.21+rand()*.08,-3,false)
   for(const s of [-1,1]){
     b.quad(p(s*4.15,9.23,-66),p(s*68,9.23,-66),p(s*68,9.23,-5),p(s*4.15,9.23,-5),0x294625)
     for(let j=0;j<52;j++){
@@ -181,7 +181,10 @@ export function createGorge(scene:Scene) {
   const bed=(i:number,j:number)=>{
     const z=j-5,edge=width(z)
     const x=i*edge/16
-    return p(x,-3.34+2.89*(i/16)**2+.23*Math.sin(x*.67+z),z)
+    const scour=Math.exp(-((x/6.35)**2+((z-1.3)/5.8)**2))
+    const bar=.23*Math.sin(x*.67+z*.64)+.14*Math.sin(x*1.7-z*.59)
+    const shoal=detailed?.39*Math.exp(-((z-8.4)**2)/7):0
+    return p(x,Math.min(-.16,shoal-.61-3.77*scour+.59*(i/16)**2+bar),z)
   }
   for(let j=0;j<68;j++){
     for(let i=-16;i<16;i++)
@@ -214,14 +217,27 @@ export function createGorge(scene:Scene) {
   }
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
   material.colorNode=basalt({p:positionWorld,eye:cameraPosition,tint:attribute('color','vec3')}) as Node<'vec3'>
+  const gravel=detailed?streamBed(material,0):undefined
+  if(detailed)weatherFirs(grove,b)
   const land=new Mesh(b.geometry(false),material)
-  const floor=clearanceMap(land.geometry,2.5)
+  shadePlants(land.geometry,grove,sun)
+  const plants=createPlants(scene,grove,{sun,key:new Color(1.16,1.19,.88),fill:new Color(.38,.52,.63),
+    haze:new Color(.31,.54,.62),density:.006,clear:10})
+  const time=uniform(0)
+  const cliff=detailed?escarpment(scene,grove,sun,undefined,{land:land.geometry,crags,
+    film:base=>runoff({p:positionWorld,n:normalWorld,eye:cameraPosition,base,t:time,sun:uniform(sun)}) as Node<'vec3'>,
+  }):undefined
+  const floor=clearanceMap(land.geometry,2.5,48,grove)
   scene.add(land)
   return {
-    rocks,
+    rocks,sun,
     cameraFloor:(x:number,z:number)=>Math.max(.94,floor(x,z)),
-    update(_t:number){},
+    ready:Promise.all([plants.ready,cliff?.ready,gravel?.ready]).then(()=>{}),
+    update(t:number){time.value=t;plants.update(t);cliff?.update(t);gravel?.update(t)},
     dispose(){
+      gravel?.dispose()
+      cliff?.dispose()
+      plants.dispose()
       land.removeFromParent()
       land.geometry.dispose()
       material.dispose()

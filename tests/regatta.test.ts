@@ -122,3 +122,34 @@ test('orbiting sunset camera frames all three race centers throughout the lap',(
   }
   game.dispose()
 })
+
+test('low chase view clears the gates and drivers brace around a fixed steering pivot',()=>{
+  const camera=new PerspectiveCamera(46,960/576,.1,1100)
+  const game=createRegatta(new Scene(),false,undefined,true)
+  const pivot=new Vector3(0,.76,0)
+  const drivers=game.racers.map(h=>h.getObjectByName('Driver') as Mesh)
+  let releases=0
+  for(const driver of drivers)driver.geometry.addEventListener('dispose',()=>releases++)
+  const angles=new Set<number>()
+  for(let i=0;i<256;i++){
+    const t=lap*i/256,a=-.57*t,c=Math.cos(a),s=Math.sin(a)
+    game.update(t,()=>0)
+    const turn=(x:number,y:number,z:number)=>new Vector3(c*x-s*z,y,s*x+c*z)
+    camera.position.copy(turn(5.3,1.69,18.94))
+    camera.lookAt(turn(10.8,.57,11.3))
+    camera.updateMatrixWorld()
+    const {x,y,z}=camera.position
+    assert.ok(game.cameraFloor(x,z)<y)
+    for(const [j,hull] of game.racers.entries()){
+      const p=hull.position.clone().project(camera)
+      assert.ok(Math.abs(p.x)<.9&&Math.abs(p.y)<.8&&Math.abs(p.z)<1)
+      const driver=drivers[j]
+      driver.updateMatrix()
+      assert.ok(pivot.clone().applyMatrix4(driver.matrix).distanceTo(pivot)<1e-8)
+      angles.add(Math.round(driver.rotation.z*100))
+    }
+  }
+  assert.ok(angles.size>5)
+  game.dispose();game.dispose()
+  assert.equal(releases,3)
+})

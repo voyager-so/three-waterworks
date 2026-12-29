@@ -1,3 +1,4 @@
+import {createRanges} from './ranges'
 import { BufferAttribute, Color, DoubleSide, DynamicDrawUsage, Mesh, MeshBasicMaterial, Vector3 as V, type Scene } from 'three/webgpu'
 import { Batch } from './assets-geometry'
 
@@ -9,11 +10,11 @@ const coast=(u:number,y:number,d:number)=>new V(-2-.5547*u-.83205*d,y,-.83205*u+
 const sat=(x:number)=>Math.max(0,Math.min(1,x))
 const ramp=(x:number)=>sat(x)**2*(3-2*sat(x))
 
-function capes(){
+function capes(storm:boolean){
   const b=new Batch(13800)
   let seed=4417
   const random=()=> (seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
-  const slate=new Color(0x393336),turf=new Color(0x6b6841),haze=new Color(.407,.552,.65)
+  const slate=new Color(0x393336),turf=new Color(0x6b6841),haze=storm?new Color(.148,.205,.252):new Color(.407,.552,.65)
   const n=new V(),edge=new V(),center=new V(),c=new Color()
   function rock(a:V,p:V,q:V,heath=false){
     center.copy(a).add(p).add(q).multiplyScalar(1/3)
@@ -27,8 +28,9 @@ function capes(){
     c.r+=lit*.195
     c.g+=lit*.152
     c.b+=lit*.097
+    if(storm)c.multiplyScalar(.29)
     const spray=.17*Math.exp(-Math.max(0,center.y)*.42)
-    c.lerp(haze,sat(1.-Math.exp(-.0066*Math.max(0,distance-47))+spray))
+    c.lerp(haze,sat(1.-Math.exp(-(storm?.012:.0066)*Math.max(0,distance-47))+spray))
     b.tri(a,p,q,c)
   }
   // A broken escarpment climbing inland in broad steps, with undercut
@@ -140,10 +142,10 @@ function fulmars(){
   return {geometry,update}
 }
 
-export function createHeadlands(scene:Scene){
+export function createHeadlands(scene:Scene,storm=false){
   const flock=fulmars()
   const material=new MeshBasicMaterial({vertexColors:true,side:DoubleSide,fog:false})
-  const rock=new Mesh(capes(),material)
+  const rock=storm?createRanges('beacon'):new Mesh(capes(false),material)
   const birds=new Mesh(flock.geometry,material)
   rock.name='Storm capes'
   birds.name='Gale riders'
@@ -161,6 +163,7 @@ export function createHeadlands(scene:Scene){
       disposed=true
       rock.removeFromParent()
       birds.removeFromParent()
+      if(storm)rock.material.dispose()
       rock.geometry.dispose()
       birds.geometry.dispose()
       material.dispose()

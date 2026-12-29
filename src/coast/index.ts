@@ -2,8 +2,10 @@ import {rippleCaustics} from '../detail/caustics.js'
 import {rippleSet} from '../detail/ripples.js'
 import {foamStructure} from '../detail/foam-structure.js'
 import {barrelBed,barrelField,barrelLight,barrelNormal} from './barrel.js'
+import {fallingFilm} from './curtain.js'
 import {coastRoller} from './roller.js'
 import {contact,lean,lip} from './front.js'
+import {swashTexture,swashLift,swashFront} from './swash.js'
 import {shoreOptics} from './optics.js'
 import {Mesh,MeshBasicNodeMaterial,PlaneGeometry,Vector3,Vector4,type Node,type Scene,type WebGPURenderer} from 'three/webgpu'
 import {cameraPosition,float,mix,positionGeometry,positionWorld,storage,texture,uint,uniform,varying,vec3,vec4,vertexIndex,wgslFn} from 'three/tsl'
@@ -60,7 +62,7 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   const x=float(vertexIndex.mod(uint(width))).sub(apron).clamp(0,size-1)
   const z=float(vertexIndex.div(uint(width))).sub(apron).clamp(0,size-1)
   const i=uint(x.add(z.mul(size)))
-  const water=storage(state,'vec4').toReadOnly(),labels=storage(air,'vec4').toReadOnly()
+  const water=barrel?.water??storage(state,'vec4').toReadOnly(),labels=storage(air,'vec4').toReadOnly()
   const at=(u:number,v:number)=>refined?.sample(water,u,v)??water.element(uint(x.add(u).clamp(0,size-1).add(z.add(v).clamp(0,size-1).mul(size))))
   const cell=refined?.sample(water)??water.element(i),p=refined?.p??positionGeometry.xz
   const grid=uniform(new Vector4(size,size,dx,0))
@@ -81,12 +83,16 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   // Crest lean and scattering use height above the moving reference
   // surface. Optics and collision stay in world space.
   const offset=vec3(0,datum,0)
+  const bankSlope=at(1,0).w.sub(at(-1,0).w).abs().max(at(0,1).w.sub(at(0,-1).w).abs()).div(2*dx)
+  // A forward throw at the back of a steep rock can project a column
+  // across its summit. Keep the stage and let the solver split the bore.
+  const throwWeight=barrel?fade.mul(bankSlope.smoothstep(.48,1.3).oneMinus()):fade
   const surface=(s:Node<'vec4'>)=>{
-    if(options.level===undefined)return lean(p,s,cell,trail,fade,time) as Node<'vec3'>
+    if(options.level===undefined)return lean(p,s,cell,trail,throwWeight,time) as Node<'vec3'>
     // A still pool above the falling sea is not a wave crest. Suppress
     // the cosmetic lift on flat water even at large stage differences.
     const crest=s.x.sub(datum).mul(s.yz.length().smoothstep(.012,.16))
-    const point=lean(p,vec4(crest,s.yzw),cell,trail,fade,time) as Node<'vec3'>
+    const point=lean(p,vec4(crest,s.yzw),cell,trail,throwWeight,time) as Node<'vec3'>
     return point.add(vec3(0,s.x.sub(crest),0))
   }
   if(waves){
@@ -113,6 +119,8 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   }
   const curl=barrel?.surface(material.positionNode as Node<'vec3'>,fade,at)
   if(curl)material.positionNode=curl.position
+  const lift=high?swashLift(section.w,cell,trail.x) as Node<'float'>:undefined
+  if(lift)material.positionNode=(material.positionNode as Node<'vec3'>).add(vec3(0,lift,0))
   const args={p:positionWorld,s:varying(section),t:time,froth,smp:froth}
   const {windSpeed,direction}=field
   const ultra=options.quality==='ultra'
@@ -135,11 +143,12 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   const short=small?texture(small.slope):undefined,long=large?texture(large.slope):undefined
   const cap=small&&short?capillary(small,large)(positionWorld,args.s,slip,short,short,long??short,long??short) as Node<'vec4'>:undefined
   const original=cap?.xyz??coastNormal(args) as Node<'vec3'>
-  const normal=curl?barrelNormal(positionWorld,args.s,original,curl.weight,curl.section,curl.metric) as Node<'vec3'>:original
+  const baseNormal=curl?barrelNormal(positionWorld,args.s,original,curl.weight,curl.section,curl.metric) as Node<'vec3'>:original
+  const front=high?swashFront(positionWorld.xz,args.s.w,baseNormal,flow,varying(trail.x),time,froth,froth) as Node<'vec4'>:undefined
+  const normal=front?.xyz??baseNormal
   const ray=positionWorld.sub(cameraPosition).normalize().reflect(normal)
   const sky=sampleSky?.(ray)??mix(vec3(.65,.84,.98),vec3(.088,.32,.67),ray.y.smoothstep(0,.59))
   const optics=high?shoreOptics(normal,ray,sky,args.s.w,field):undefined
-  const bankSlope=at(1,0).w.sub(at(-1,0).w).abs().max(at(0,1).w.sub(at(0,-1).w).abs()).div(2*dx)
   const envelope=wgslFn(`fn coastEnvelope(p:vec2f,t:f32)->vec2f{return coastLip(p,t);}`,[lip])
   // Integrate the fraction below the moving surface along the solar
   // ray. Only steep faces use this short trace. The solver grid is in
@@ -160,11 +169,14 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
     .sub(towardSun(distance).w).smoothstep(-dx,dx)
   const tile=high?foamStructure():undefined
   const cells=tile&&texture(tile)
+  const lace=high?texture(swashTexture()):undefined
   const near=focus&&texture(focus[0].map),far=focus&&texture(focus[1].map)
   const second=field.second&&storage(field.second,'vec2').toReadOnly()
-  const detail:Record<string,Node>=second&&cells&&near&&far?{
+  const detail:Record<string,Node>=second&&cells&&near&&far&&lace?{
+    lace,filterLace:lace,
     near,far,lightSampler:near,slip,
-    contactDepth:optics!.depth,
+    cycle:tick.mul(60).round().div(48),
+    contactDepth:front!.w.add(optics!.depth.sub(args.s.w).sub(varying(lift!)).mul(.36)),
     sunlight:varying(visible(.64).min(visible(1.36)).min(visible(2.74)).min(visible(5.54))),
     second:varying((refined?.sampleFlow(second)??second.element(i)).mul(fade)),
     blend:field.phase.sub(.5).abs().mul(2).oneMinus().smoothstep(0,1),cells,linear:cells,
@@ -174,23 +186,27 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   const mass=curl?curl.wake.x.smoothstep(.035,.54).mul(.49).max(curl.wake.y.mul(.32)):float(0)
   const frothy=curl?vec4(a.x.max(mass),a.yz,a.w.mul(mass.mul(-1.61).add(1))):a
   const localPoint=(point:Node<'vec3'>)=>options.level===undefined?point:point.sub(offset)
-  const shade=coastShade(high)({...args,...detail,p:localPoint(positionWorld),eye:localPoint(cameraPosition),a:frothy,n:normal,sky:optics?.reflection??sky,sun,
+  const shade=coastShade(high,!!barrel)({...args,...detail,p:localPoint(positionWorld),eye:localPoint(cameraPosition),a:frothy,n:normal,sky:optics?.reflection??sky,sun,
     lip:varying(envelope(p,time) as Node<'vec2'>),travel,...crestMedium(options.lighting),
     bottom:curl&&optics?barrelBed(optics.bed,positionWorld,cameraPosition,curl.section,curl.weight):optics?.bed??vec4(0,0,0,-1),
     bank:varying(bankSlope),
     key:live?.key?.rgb??vec3(1),deep:live?.deep?.rgb??vec3(.004,.057,.091),
     scatter:live?.scatter?.rgb??vec3(.046,.35,.274),absorption:live?.absorption?.rgb??vec3(.86,.41,.24),
-    amount:live?amount.mul(live.foam):amount,rough:(live?.roughness??float(0)).add(cap?.w??0),fog:presetHaze()}) as Node<'vec4'>
+    amount:live?amount.mul(live.foam):amount,rough:(live?.roughness??float(0)).add(cap?.w??0),fog:barrel?presetHaze().mul(.43):presetHaze()}) as Node<'vec4'>
   const lipLight=curl&&barrel&&cells?barrelLight(shade.rgb,normal,curl.weight,curl.section,curl.metric,positionWorld,live?.key?.rgb??vec3(1),sun,
     cameraPosition,time,live?amount.mul(live.foam):amount,barrel.axis,curl.wake,froth,froth,cells,cells) as Node<'vec4'>:undefined
   material.colorNode=lipLight?.rgb??shade.rgb
   material.opacityNode=lipLight?shade.w.mul(lipLight.w):shade.w
   const mesh=new Mesh(geometry,material)
+  const filmEdge=barrel?fallingFilm(field,barrel,map,sun,live?.key?.rgb??vec3(1),live?amount.mul(live.foam):amount):undefined
+  if(filmEdge)mesh.add(filmEdge.mesh)
   mesh.name='Coast'
   // These maps are lighting inputs. Generate them once per draw time,
   // even when several fixed steps precede the frame.
-  if(ripples)mesh.onBeforeRender=renderer=>{
+  if(ripples)mesh.onBeforeRender=(renderer,_scene,camera)=>{
     const gpu=renderer as unknown as WebGPURenderer
+    refined?.prepare(gpu,camera,mesh.matrixWorld)
+    filmEdge?.update(gpu)
     ripples.update(gpu,time.value)
     if(lightPasses)gpu.compute(lightPasses)
   }
@@ -245,8 +261,8 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
       mesh.removeFromParent()
       focus?.forEach(layer=>layer.dispose())
       ripples?.dispose()
-      roller?.dispose();optics?.dispose();tile?.dispose()
-      barrel?.dispose()
+      roller?.dispose();optics?.dispose();tile?.dispose();lace?.value.dispose()
+      filmEdge?.dispose();barrel?.dispose()
       geometry.dispose();material.dispose();map.dispose();spray.dispose();field.dispose()
     },
   }

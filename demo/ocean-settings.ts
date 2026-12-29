@@ -5,6 +5,7 @@ export interface OceanSettings extends OceanGridOptions {
   waveShadows?:boolean
   windSpeed?:number
   crossSwell?:boolean
+  storm?:boolean
 }
 
 // Ignore options for other scenes so switching back restores their settings.

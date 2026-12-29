@@ -30,7 +30,8 @@ export function shoreMeshes(bytes:ArrayBuffer){
     offset+=length
     return geometry
   }
-  return {cliff:read(),farCliff:read(),rock:read(),farRock:read()}
+  return {cliff:read(),farCliff:read(),rock:read(),farRock:read(),
+    talus:offset<data.length?read():undefined}
 }
 export type ShoreMeshes=ReturnType<typeof shoreMeshes>
 
@@ -40,11 +41,55 @@ export function loadShore(apply:(meshes:ShoreMeshes,maps:Texture[])=>()=>void){
   return load(rock,apply)
 }
 
-export function loadPebbles(apply:(maps:Texture[])=>void){
-  return load(pebbles,undefined,apply)
+// Use the same packed reef as the open breaker. Its positions use
+// half-millimetre units and its UV charts fill the unsigned range.
+export function ledgeMesh(bytes:ArrayBuffer){
+  const data=new Uint16Array(bytes),n=data[0],length=data.length-1-5*n
+  if(!n||length<3||length%3)throw Error('Invalid reef')
+  const p=new Float32Array(3*n),uv=new Float32Array(2*n)
+  for(let i=0;i<n;i++){
+    const j=1+i*5
+    for(let k=0;k<3;k++)p[3*i+k]=(data[j+k]-32768)/2048
+    uv[i*2]=data[j+3]/65535
+    uv[i*2+1]=data[j+4]/65535
+  }
+  const geometry=new BufferGeometry()
+  geometry.setAttribute('position',new BufferAttribute(p,3))
+  geometry.setAttribute('uv',new BufferAttribute(uv,2))
+  geometry.setIndex(new BufferAttribute(data.subarray(1+5*n),1))
+  return geometry
 }
 
-function load(urls:URL[],arch?: (meshes:ShoreMeshes,maps:Texture[])=>()=>void,beach?: (maps:Texture[])=>void){
+type Place=(meshes:ShoreMeshes,maps:Texture[],ledge:BufferGeometry)=>()=>void
+export function loadBayRocks(place:Place){
+  return load([...rock.slice(2),new URL('../assets/surf-reef.webp',import.meta.url)],undefined,undefined,place)
+}
+
+const sand=[
+  new URL('../assets/bay-sand.webp',import.meta.url),
+  new URL('../assets/bay-sand-normal.webp',import.meta.url),
+]
+
+export function loadMasonry(apply:(maps:Texture[])=>void){
+  return load([...rock.slice(2),...sand],undefined,apply)
+}
+
+export function loadGrains(apply:(maps:Texture[])=>void){
+  return load(sand,undefined,apply)
+}
+
+export function loadPebbles(apply:(maps:Texture[])=>void,high=false){
+  return load(high?[...pebbles,...sand]:pebbles,undefined,apply)
+}
+
+export function loadSand(apply:(maps:Texture[])=>void){
+  return load([
+    new URL('../assets/cargo-sand.webp',import.meta.url),
+    new URL('../assets/dive-sand.webp',import.meta.url),
+  ],undefined,apply)
+}
+
+function load(urls:URL[],arch?: (meshes:ShoreMeshes,maps:Texture[])=>()=>void,beach?: (maps:Texture[])=>void,place?:Place){
   const controller=new AbortController()
   const {signal}=controller
   const maps:Texture[]=[]
@@ -63,27 +108,31 @@ function load(urls:URL[],arch?: (meshes:ShoreMeshes,maps:Texture[])=>()=>void,be
   }
   async function start(){
     if(typeof window==='undefined')return
-    let meshes:ShoreMeshes|undefined
+    let meshes:ShoreMeshes|undefined,ledge:BufferGeometry|undefined
     try{
-      const [source]=await Promise.all([
-        arch?request(new URL('../assets/bay-shore.bin',import.meta.url)).then(r=>r.arrayBuffer()):undefined,
+      const [source,reef]=await Promise.all([
+        arch||place?request(new URL('../assets/bay-shore.bin',import.meta.url)).then(r=>r.arrayBuffer()):undefined,
+        place?request(new URL('../assets/surf-reef.bin',import.meta.url)).then(r=>r.arrayBuffer()):undefined,
         ...urls.map(async(url,i)=>{
           const bitmap=await createImageBitmap(await (await request(url)).blob(),{colorSpaceConversion:'none'})
           if(signal.aborted){bitmap.close();return}
           const map=maps[i]=new Texture(bitmap)
           map.flipY=false
           if(i%2===0)map.colorSpace=SRGBColorSpace
+          if(beach)map.anisotropy=4
           map.wrapS=map.wrapT=RepeatWrapping
           map.needsUpdate=true
         }),
       ])
       if(signal.aborted)return
       if(source)meshes=shoreMeshes(source)
+      if(reef)ledge=ledgeMesh(reef)
     }catch{
       dispose()
       return
     }
-    if(arch&&meshes)release=arch(meshes,maps)
+    if(place&&meshes&&ledge)release=place(meshes,maps,ledge)
+    else if(arch&&meshes)release=arch(meshes,maps)
     else beach?.(maps)
   }
   return {ready:start(),dispose}

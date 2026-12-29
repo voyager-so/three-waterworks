@@ -59,8 +59,16 @@ Density uses a compact Wendland kernel calibrated on an interior cubic lattice. 
 ```ts
 import { createParticleRenderer } from 'three-waterworks'
 
-const water = createParticleRenderer(field.positions, { spacing: field.spacing, aeration: field.aeration })
+const water = createParticleRenderer(field.positions, {
+  spacing: field.spacing,
+  aeration: field.aeration,
+  ellipsoids: field.ellipsoids,
+  microbubbles: 'spray',
+  tracedRefraction: true,
+  glass: { min: [-3, 0, -2], max: [3, 4, 2], runoff: true, get time(){ return field.time } },
+})
 function draw() {
+  field.updateEllipsoids(renderer)
   water.render(renderer, scene, camera)
 }
 function close() {
@@ -72,6 +80,18 @@ function close() {
 Call this in place of the final scene render. Put opaque geometry including the impactor in the scene. The renderer captures linear colour and depth, intersects spheres for the nearest liquid surface and integrates thickness on a half-width, half-height grid. Four one-dimensional passes compare depth against the local tangent plane. This smooths rows of particles on slopes while preserving discontinuities and the silhouette. It reconstructs the normal from the filtered depth and samples the captured scene for reflections and transmission. Occluded or off-screen geometry cannot be recovered from that image. Thickness from several layers is combined, so light passing through detached droplets and a second sheet is approximate.
 
 Use a standard perspective camera outside the liquid with conventional WebGPU depth. The composite replaces the whole viewport and does not provide a depth buffer for subsequent draws. The internal render size is limited to 4,194,304 pixels and 4,096 pixels along either axis. Render targets belong to the particle renderer. The input storage attribute remains owned by its producer.
+
+## Glass walls
+
+Pass the simulation bounds as `glass` to draw four transparent sides. The top remains open for the camera. Set `time` to the simulation clock in seconds to let beads drain down the panes. A paused or omitted clock keeps the glass still.
+
+Bounds are copied during setup. The renderer flattens normals at wet contact with the near wall and uses an extra channel of the half-resolution thickness target to estimate support just behind the visible surface. This limits distortion from a distant pool seen through a thin sheet. The filter radius shrinks over thin features and the smoothing kernel stops at gaps in the surface. Pane highlights and the default drainage are analytic. With aeration and spray enabled, small bubbles drift up relative to their carrier particles. The pane effects share the final composite and do not model glass thickness.
+
+Enable `glass.runoff` with a live clock to wet the glass where particles hit it. The renderer records the top of the water in 128 strips per pane and tracks two descending fronts for the sheet and the slower trail of beads. It runs two compute dispatches once per changed clock value. A rewind clears the history. This is a visual approximation sampled at render time, so large time jumps skip intermediate splashes. This option leaves simulation boundaries unchanged.
+
+When tracing refraction, pass an opaque scene object or group as `submerged` alongside `tracedRefraction: true` to separate its image from the background. The renderer draws the scene once more with the object hidden and stores a full resolution color and depth target. A refracted ray must hit the nearer layer to see the object. This prevents a second outline where the bent ray misses. A single camera still cannot see around to the back of the object. The renderer borrows the object and restores its visibility after the extra draw.
+
+With glass and `microbubbles: 'spray'`, stretching parcels resolve into narrow threads and satellite drops. At the edges of a splash, curvature and local thickness reduce the diffuse contribution from trapped air. Highlights on the liquid and individual bubbles stay visible. Opaque objects in front of a side pane occlude the glass and the water together.
 
 ## Refraction around submerged objects
 

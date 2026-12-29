@@ -1,4 +1,5 @@
-import {BufferAttribute,Color,DataTexture,DoubleSide,LinearFilter,LinearMipmapLinearFilter,Mesh,MeshBasicMaterial,Vector3 as V} from 'three/webgpu'
+import type {Plant} from './plants'
+import {Color,DoubleSide,Mesh,MeshBasicMaterial,Vector3 as V} from 'three/webgpu'
 import {Batch} from './assets-geometry'
 
 const {sin,cos,min,max,abs}=Math
@@ -30,37 +31,6 @@ function headland(batch:Batch,sun:V,x:number,z:number,width:number,h:number,phas
   }
 }
 
-// Paint small clusters of leaves on a single mip-filtered spray. The
-// overlapping outer clusters break up its silhouette even at beach level.
-function saltLeaves(random:()=>number){
-  const pixels=new Uint8Array(128*128*4)
-  // Give transparent texels the midtone so filtered edges stay green.
-  for(let i=0;i<pixels.length;i+=4)pixels[i]=pixels[i+1]=pixels[i+2]=104
-  for(let i=0;i<52;i++){
-    const a=i*2.4,r=50*Math.sqrt(random())
-    const u=64+r*cos(a),v=64+r*sin(a),light=.22+.77*random()
-    for(let j=0;j<23;j++){
-      const d=14*random(),t=random()*6.28
-      const x=u+d*cos(t),y=v+d*sin(t),l=1.4+1.74*random()
-      const value=min(255,255*light*(.51+.78*random()))
-      for(let z=max(0,Math.ceil(y-l));z<=min(127,y+l);z++){
-        for(let k=max(0,Math.ceil(x-l));k<=min(127,x+l);k++){
-          if((k-x)**2+1.38*(z-y)**2>l*l)continue
-          const offset=4*(128*z+k)
-          pixels[offset]=pixels[offset+1]=pixels[offset+2]=value
-          pixels[offset+3]=255
-        }
-      }
-    }
-  }
-  const map=new DataTexture(pixels,128,128)
-  map.magFilter=LinearFilter
-  map.minFilter=LinearMipmapLinearFilter
-  map.generateMipmaps=true
-  map.needsUpdate=true
-  return map
-}
-
 // Small visual inclusions are embedded in the heightfield, which owns
 // collision and the larger submerged spurs.
 export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Array,size:number){
@@ -82,11 +52,9 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
   }
 
   // Let grass fill the gaps in low drifts of salt-tolerant scrub.
-  const brush=new Batch(60000)
+  const plants:Plant[]=[]
   const root=new V(),side=new V(),tip=new V(),bud=new V(),tint=new Color()
-  const olive=new Color(0x77814c),sage=new Color(0x6c7e68)
-  const base=new V(),top=new V(),dark=new Color()
-  for(let i=0;i<15500;i++){
+  for(let i=0;i<9100;i++){
     const x=random()*50-25,z=random()*33-10
     const y=bed(x,z)
     const cover=.44*sin(1.3*x+.5*z)+.35*cos(.9*z-.7*x)
@@ -110,43 +78,15 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
       }
       continue
     }
-    const radius=(.21+.26*random())*(.96+.24*patch)
-    const height=radius*(.43+.22*random()),angle=6.28*random()
-    const color=olive.clone().lerp(sage,random()).multiplyScalar(.76+.44*random())
+    const exposed=abs(x)>16&&z<15
+    const radius=(.24+.41*random())*(.92+.39*patch)
+    const height=radius*(.49+.82*random())*(exposed?1.17:.81)
+    const kind=random()<.67?'scrub':'sumac'
+    const shadeTint=kind==='scrub'?new Color(.89,1.08,.68):new Color(.69,.91,.66)
     shade(x,z,radius)
-    for(let j=0;j<12;j++){
-      const a=angle+2.4*j,u=cos(a),v=sin(a)
-      const d=Math.sqrt(j/12),reach=radius*d*.72
-      const w=radius*(.32+.28*random()),h=height*(1.55-.86*d*d)*(.85+.32*random())
-      const cx=x+reach*u,cz=z+reach*v
-      const rise=bed(cx,cz)-y
-      if(abs(rise)>radius*.75)continue
-      // Alternate inward and outward lean so the outer sprays turn
-      // back into the crown instead of radiating like palm fronds.
-      const lean=j%2?.76:-.76
-      const turn=a+.87*sin(2.1*j)
-      root.set(cx-lean*w*u,y-.13*radius+.61*rise,cz-lean*w*v)
-      tip.set(cx+lean*w*u+.24*h,y+h+.87*rise,cz+lean*w*v)
-      side.set(-sin(turn)*w,.23*w*sin(3*a),cos(turn)*w)
-      base.copy(root).sub(side)
-      top.copy(tip).add(side)
-      tint.copy(color).multiplyScalar((.73+.77*random())*(.72+.49*max(0,u*sun.x+v*sun.z)))
-      dark.copy(tint).multiplyScalar(.44)
-      brush.vertex(base,dark)
-      brush.vertex(root.add(side),dark)
-      brush.vertex(top,tint)
-      brush.vertex(top,tint)
-      brush.vertex(tip.sub(side),tint)
-      brush.vertex(base,dark)
-    }
+    plants.push({kind,root:new V(x,y-.13*height,z),height,width:1.46,tint:shadeTint,
+      distance:Math.hypot(x,z-6)})
   }
-  const leaves=brush.geometry(false)
-  const uv=new Float32Array(brush.vertexCount*2)
-  for(let i=0;i<uv.length;i+=12)uv.set([0,0,1,0,1,1,1,1,0,1,0,0],i)
-  leaves.setAttribute('uv',new BufferAttribute(uv,2))
-  const map=saltLeaves(random)
-  const foliage=new MeshBasicMaterial({map,side:DoubleSide,vertexColors:true,alphaTest:.33})
-  const scrub=new Mesh(leaves,foliage)
 
   seed=3003255221
   // Follow the last high tide with discontinuous runs of wrack.
@@ -159,11 +99,11 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
       root.set(x,y+.002,z)
       side.copy(root)
       const color=new Color(0x473123).multiplyScalar(.41+.97*random())
-      for(let k=1;k<=4;k++){
-        const t=k*.25,bend=.12*sin(j+5*t)
+      for(let k=1;k<=12;k++){
+        const t=k/12,bend=.12*sin(j+5*t)
         const u=x+t*dx-bend*dz,v=z+t*dz+bend*dx
-        const width=.087*sin(3*t)
-        bud.set(u,bed(u,v)+.004+.025*sin(3*t)*random(),v)
+        const width=.061*sin(3*t)*(.87+.13*cos(2*j+k))
+        bud.set(u,bed(u,v)+.003+.007*sin(3*t)*random(),v)
         tip.set(u-width*dz,bud.y+.006*cos(k+j),v+width*dx)
         batch.quad(root,bud,tip,side,tint.copy(color).multiplyScalar(.5+.76*random()))
         root.copy(bud)
@@ -175,9 +115,7 @@ export function bayScatter(bed:(x:number,z:number)=>number,sun:V,mask:Float32Arr
   const material=new MeshBasicMaterial({vertexColors:true,side:DoubleSide})
   const geometry=batch.geometry(false)
   const mesh=new Mesh(geometry,material)
-  mesh.add(scrub)
-  return {mesh,dispose(){
+  return {mesh,plants,dispose(){
     mesh.removeFromParent();geometry.dispose();material.dispose()
-    leaves.dispose();foliage.dispose();map.dispose()
   }}
 }

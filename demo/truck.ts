@@ -1,11 +1,12 @@
 import { DoubleSide, Float32BufferAttribute, Group, Mesh, MeshBasicNodeMaterial, Vector3 as V,
   type Scene, type Node } from 'three/webgpu'
-import { attribute, positionGeometry, positionWorld, cameraPosition, modelWorldMatrixInverse, vec4, wgsl, wgslFn } from 'three/tsl'
+import { uniform, attribute, positionGeometry, positionWorld, cameraPosition, modelWorldMatrixInverse, vec4, wgsl, wgslFn } from 'three/tsl'
+import { fordBed } from './ford-bed'
 import { Batch } from './assets-geometry'
 
 const v=(x:number,y:number,z:number)=>new V(x,y,z)
 const {sin,cos,PI}=Math
-const enamel=0xe8a321, cream=0xe1d5b9, rubber=0x232529, steel=0x899299, dark=0x363b41, seal=0x13151a
+const enamel=0xa96422, cream=0xe1d5b9, rubber=0x232529, steel=0x899299, dark=0x363b41, seal=0x13151a
 const GLASS=1, METAL=2, MATTE=3, LAMP=4
 
 class Parts extends Batch {
@@ -32,8 +33,8 @@ class Parts extends Batch {
 }
 
 // Axis +X, rolling towards +Z. The same casting doubles as the tailgate spare.
-function wheel(){
-  const b=new Parts(5000)
+function wheel(high:boolean){
+  const b=new Parts(7000)
   b.finish=MATTE
   const wall=[[-.15,.20],[-.15,.34],[-.125,.399],[.125,.399],[.15,.34],[.15,.20]]
   const at=(i:number,j:number)=>v(wall[j][0],wall[j][1]*cos(i*PI/20),wall[j][1]*sin(i*PI/20))
@@ -43,6 +44,11 @@ function wheel(){
       const a=(i+.34*s)*PI/20
       b.box(.079*s,.402*cos(a),.402*sin(a),.136,.034,.046,i%3===0?0x34302c:0x292826,a)
     }
+  }
+  if(high)for(let j=0;j<40;j++){
+    const a=j*PI/20
+    b.box(0,.403*cos(a),.403*sin(a),.091,.031,.036,0x141514,a)
+    for(const s of [-1,1])b.box(.143*s,.361*cos(a),.361*sin(a),.012,.047,.023,0x221e1b,a)
   }
   const disk=(x:number,r:number,d:number,c:number)=>b.rod(v(x,0,0),v(x+d,0,0),r,c,r,32)
   disk(-.15,.201,.257,dark)
@@ -269,12 +275,18 @@ fn trailReflection(r:vec3f,blur:f32)->vec3f{
 }
 fn trailCabin(q:vec3f,eye:vec3f)->vec3f{
   let ray=normalize(q-eye);
+  // Project the view through the front seats and the rear bench.
   let p=q+ray*max(0.,dot(vec3f(-.357,1.56,.23)-q,ray));
-  let head=length((p-vec3f(-.357,1.596,.23))*vec3f(1.,.75,.91));
-  let shoulders=length((p-vec3f(-.357,1.31,.215))*vec3f(.84,1.,1.05));
+  let other=q+ray*max(0.,dot(vec3f(.357,1.56,.23)-q,ray));
+  let aft=q+ray*max(0.,dot(vec3f(0.,1.35,-.88)-q,ray));
+  let head=min(length((p-vec3f(-.357,1.596,.23))*vec3f(1.,.75,.91)),
+    length((other-vec3f(.357,1.596,.23))*vec3f(1.,.75,.91)));
+  let shoulders=min(length((p-vec3f(-.357,1.31,.215))*vec3f(.84,1.,1.05)),
+    length((other-vec3f(.357,1.31,.215))*vec3f(.84,1.,1.05)));
+  let rear=smoothstep(.1,.21,length((aft-vec3f(0.,1.35,-.88))*vec3f(.23,1.,1.)));
   let silhouette=smoothstep(.0,.016,min(head-.102,shoulders-.205));
   let stripe=smoothstep(1.32,1.72,q.y)*(1.-smoothstep(1.76,1.87,q.y));
-  return vec3f(.008,.012,.018)+silhouette*(vec3f(.059,.078,.067)*stripe+.019);
+  return vec3f(.008,.012,.018)+silhouette*rear*(vec3f(.09,.137,.149)*stripe+.008);
 }
 fn trailDrop(uv:vec2f,amount:f32)->f32{
   let h=trailHash(floor(uv));
@@ -282,7 +294,7 @@ fn trailDrop(uv:vec2f,amount:f32)->f32{
   return (1.-smoothstep(.112,.295,d))*smoothstep(1.-amount,1.06-amount,h.z);
 }`)
 
-const paint=wgslFn(`fn trailDust(p:vec3f,q:vec3f,eye:vec3f,localEye:vec3f,c:vec3f,finish:f32)->vec3f{
+const paint=wgslFn(`fn trailDust(p:vec3f,q:vec3f,eye:vec3f,localEye:vec3f,c:vec3f,finish:f32,time:f32,load:f32)->vec3f{
   let v=normalize(eye-p);
   let a=cross(dpdx(p),dpdy(p));
   let n=a*inverseSqrt(max(1e-24,dot(a,a)))*sign(dot(a,v));
@@ -305,6 +317,9 @@ const paint=wgslFn(`fn trailDust(p:vec3f,q:vec3f,eye:vec3f,localEye:vec3f,c:vec3
     return c*(1.7+.49*cos(186.*q.x));
   }
   let uv=vec2f(q.z+.7*q.x,q.y);
+  let rain=trailHash(floor(vec2f(uv.x*86.,1.)));
+  let run=sin(97.*uv.x+rain.x*3.5+.63*sin(17.*uv.y));
+  let trail=load*smoothstep(.74,.99,run)*smoothstep(-.7,.38,sin(time*5.3+9.*uv.y+rain.z*8.));
   let grain=trailHash(floor(uv*108.)).x-.5;
   let breakup=.056*sin(17.*uv.x+9.*uv.y)+.087*cos(8.*uv.x-3.*uv.y)+.022*sin(48.*uv.x);
   if(k==1){
@@ -314,32 +329,37 @@ const paint=wgslFn(`fn trailDust(p:vec3f,q:vec3f,eye:vec3f,localEye:vec3f,c:vec3
     let imageDir=normalize(r+vec3f(.61*ripple,ripple,.83*ripple));
     let reflection=trailReflection(imageDir,clamp(footprint*1.91,.009,.078));
     let cabin=trailCabin(q,localEye);
-    return (cabin+reflection*(.215+.49*f)+sun*pow(h,260.))*(.37+.63*smoothstep(0.,.09,edge))+beads*.28;
+    return (cabin+reflection*(.113+.46*f)+sun*pow(h,260.))*(.37+.63*smoothstep(0.,.09,edge))+beads*.28;
   }
-  let env=trailReflection(r,select(.19,.063,k==2));
+  let bow=.06*sin(2.54*uv.x)+.038*sin(q.y*7.41)+.007*grain;
+  let ray=normalize(r+vec3f(.45*bow,bow+.071*trail,.78*bow));
+  let env=trailReflection(ray,select(.036,.014,k==2));
   let ao=.56+.44*smoothstep(.28,1.,q.y+.24*n.y);
   let light=sky*ao+sun*saturate(dot(n,l));
   let wheel=1.-smoothstep(.42,.91,length(vec2f(abs(q.z)-1.3,q.y-.42)));
   let spread=saturate(1.02+.38*wheel-.95*q.y+breakup+.23*grain);
   let spatter=trailDrop(uv*18.,.68*spread)+.77*trailDrop(uv*47.,.91*spread);
   let film=smoothstep(.0,.51,.87-q.y+.26*wheel+breakup+.37*grain);
-  let mud=saturate(.54*film+.74*spatter);
+  let wet=saturate(trail+.84*load*(1.-smoothstep(.72,1.15,q.y+breakup)));
+  let mud=saturate(.73*film+.87*spatter+.58*trailDrop(uv*92.,spread));
   let pigment=vec3f(.156,.086,.042)*(.78+.61*grain+breakup);
-  let dust=mix(c,pigment,mud);
+  let dust=mix(c,pigment,mud)*(1.-.48*wet);
   if(k==2){return dust*(light*.45+env*.83)+sun*pow(h,112.)*(1.-mud);}
   if(k==3){return dust*light+env*.018;}
-  let coat=env*(.096+.29*f)+sun*.31*pow(h,79.);
-  return dust*light+coat*(1.-mud*.8);
+  let coat=env*(.186+.68*f+.32*wet)+sun*(.69+wet)*pow(h,123.);
+  let edge=smoothstep(.41,.52,abs(q.y-1.08))*.11;
+  return dust*light*(1.-edge)+coat*(1.-mud*.58);
 }`,[valley])
 
 /** +Z is forward. Pose the root externally at the midpoint of the tyre contacts. */
-export function createTruck(scene:Scene){
+export function createTruck(scene:Scene,high=true){
   const root=new Group()
   root.name='Trail wagon'
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
-  material.colorNode=paint({p:positionWorld,q:positionGeometry,eye:cameraPosition,localEye:modelWorldMatrixInverse.mul(vec4(cameraPosition,1)).xyz,
+  const time=uniform(0),load=uniform(0)
+  material.colorNode=paint({time,load,p:positionWorld,q:positionGeometry,eye:cameraPosition,localEye:modelWorldMatrixInverse.mul(vec4(cameraPosition,1)).xyz,
     c:attribute('color','vec3'),finish:attribute('finish','float')}) as Node<'vec3'>
-  const body=new Mesh(coachwork(),material),tyre=wheel()
+  const body=new Mesh(coachwork(),material),tyre=wheel(high)
   const spare=new Mesh(tyre,material)
   spare.position.set(0,1.019,-2.025)
   spare.rotation.y=PI/2
@@ -356,8 +376,33 @@ export function createTruck(scene:Scene){
     wheels.push(m)
   }
   scene.add(root)
-  return {root,update(distanceMeters:number,_timeSeconds:number){
-    for(const m of wheels)m.rotation.x=distanceMeters/.42
+  const contact=new V()
+  let travel=0,velocity=0,previousY=0,roadSpeed=0
+  return {root,update(distanceMeters:number,seconds:number,suspension=false){
+    const dt=Math.max(0,Math.min(1/30,seconds-time.value))
+    time.value=seconds
+    load.value=Math.max(load.value*Math.exp(-dt*.75),Math.min(1,Math.max(0,-root.position.y*3.4)))
+    let compression=0
+    for(const m of wheels){
+      m.rotation.x=distanceMeters/.42
+      if(!suspension)continue
+      contact.set(m.position.x,0,m.position.z).applyQuaternion(root.quaternion).add(root.position)
+      const offset=Math.min(.095,Math.max(-.095,fordBed(contact.x,contact.z)-contact.y))
+      m.position.y=.42+offset
+      compression+=offset*.25
+    }
+    // The chassis lags a change in road speed. The hubs stay on the
+    // contact plane while the sprung mass settles after leaving a bank.
+    if(suspension&&dt>0){
+      const rate=(root.position.y-previousY)/dt
+      velocity+=roadSpeed-rate
+      roadSpeed=rate
+      velocity+=(312*(compression-travel)-17*velocity)*dt
+      travel=Math.max(-.091,Math.min(.091,travel+velocity*dt))
+    }
+    previousY=root.position.y
+    body.position.y=travel
+    spare.position.y=1.019+travel
   },dispose(){
     root.removeFromParent()
     body.geometry.dispose()

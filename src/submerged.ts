@@ -127,25 +127,35 @@ const aperture=`
 // Integrate direct scattering with equal optical mass per interval. The
 // sheared path is constant along a flat-water light ray. Its screen-space
 // projection is not needed, so this works inside a non-uniform wet branch.
-const shafts=(shadow:boolean,calibrated:boolean)=>`
+const shafts=(shadow:boolean,calibrated:boolean,focused:boolean)=>`
   let down=light.xz/(-light.y);
   let startUV=.5+(eye.xz+down*(eye.y+${reefPivot}))/${reefSpan}.;
   let drift=(ray.xz+down*ray.y)/${reefSpan}.;
   let footprint=length(drift)*f32(textureDimensions(fluxMap,0).x);
-  let mass=(1.-exp(-.14*limit))/16.;
+  let steps=${focused?32:16};
+  let mass=(1.-exp(-.14*limit))/f32(steps);
+  ${focused?`// Stagger the quadrature inside each interval across neighbouring
+  // pixels. A fixed phase avoids coherent stripes and temporal shimmer.
+  let tile=fract(dot(floor(pixel*.5),vec2f(.381966,.173205)));
+  let phase=fract(311.7*tile*(tile+.87)+dot(pixel,vec2f(.5,.25)));`:''}
   var beam=${calibrated?'vec3f(0.)':'0.'};
-  for(var i=0;i<16;i++){
-    let transmittance=1.-(f32(i)+.5)*mass;
+  for(var i=0;i<steps;i++){
+    let transmittance=1.-(f32(i)+${focused?'.12+.76*fract(phase+.618034*f32(i))':'.5'})*mass;
     let d=-log(transmittance)/.14;
     let point=eye+ray*d;
     // The support of a sample grows down the path and collapses looking
     // into the sun, keeping aligned folds sharp and filtering across them.
     let spanPixels=footprint*mass/(.14*transmittance);
-    let lod=log2(max(1.,.26*spanPixels));
+    let lod=log2(max(1.,${focused?'.42':'.26'}*spanPixels));
     let layers=textureSampleLevel(fluxMap,smp,startUV+d*drift,lod);
     let irradiance=reefIrradiance(point,layers);
     // Broad diffuse scattering already supplies most of the background.
-    let focus=max(0.,irradiance-.72);
+    ${focused?`// A fold persists through neighbouring depth planes. Use its
+    // peak for the narrow, forward-scattered lobe. The broad lobe
+    // remains in the analytic integral below.
+    let peak=max(layers.y,max(layers.z,layers.w));
+    let excess=max(0.,mix(irradiance,min(peak,5.),.62)-1.18);
+    let focus=excess*excess/(.36+excess);`:'let focus=max(0.,irradiance-.72);'}
     ${shadow?`let relative=point.xz+down*point.y-blocker.xy;
     let r=length(relative-blocker.zw*clamp(dot(relative,blocker.zw)/max(.0001,dot(blocker.zw,blocker.zw)),-1.,1.));
     let shade=smoothstep(.54,1.23-.11*min(0.,point.y),r);`:'let shade=1.;'}
@@ -154,13 +164,13 @@ const shafts=(shadow:boolean,calibrated:boolean)=>`
     let loss=${downwelling}*min(0.,point.y)-d*(extinction-.14);
     beam+=shade*focus*exp(loss);`:'beam+=shade*focus*exp(.058*min(0.,point.y));'}
   }
-  let sunbeams=beam*(mass/.14)*(.022+.21*pow(along,6.))*scatter*key;
+  let sunbeams=beam*(mass/.14)*${focused?'(.021+.048*pow(1.09-along,-.91))':'(.022+.21*pow(along,6.))'}*scatter*key;
 `
 
 // Signed clearance in lens space. Bend both colour and depth together
 // before reconstructing the water column, preserving hull silhouettes.
-function interfaceRay(cut:boolean,meniscus:boolean){
-  return wgslFn(`fn interfaceRay(st:vec2f,world:mat4x4f,eye:vec3f,level:vec3f,t:f32
+function interfaceRay(cut:boolean,meniscus:boolean,dome:boolean){
+  return wgslFn(`fn interfaceRay(st:vec2f,world:mat4x4f,eye:vec3f,level:vec3f,t:f32${dome?',textureSizePx:vec2f':''}
     ${cut?',origin:vec2f,heights:mat4x4f':''})->vec3f{
   let ndc=vec2f(st.x,1.-st.y)*2.-1.;
   // Classify the near-plane sample against the local tangent. During
@@ -177,8 +187,19 @@ function interfaceRay(cut:boolean,meniscus:boolean){
   let lane=st.x*23.+sin(st.x*12.+1.3*t)+1.64*t;
   let swell=sin(8.7*st.x-1.8*t)+.52*sin(lane);
   let ripple=sin(lane*2.36-5.1*t)+.44*cos(103.*st.x+3.6*t);
-  let width=max(.00101,2.*length(gradient))*(1.+.17*swell+.09*ripple);
+  ${dome?`// Project the contact line around a circular port. A travelling
+  // crest climbs one side while the opposite rim drains. Sample
+  // back toward the true interface so both depth and colour bend.
+  let side=2.*st.x-1.;
+  let climb=.0032*side*side+.0019*sin(st.x*6.6+t*1.29)+.0014*swell+.00029*ripple;
+  let gapPort=gap+climb;
+  let width=max(.00162,2.*length(gradient))*(1.+.19*swell+.11*ripple);
+  let q=gapPort/width;
+  let portBend=climb*gradient/max(1.e-12,dot(gradient,gradient));
+  let pull=portBend/textureSizePx*exp(-.013*q*q);`:
+  `let width=max(.00101,2.*length(gradient))*(1.+.17*swell+.09*ripple);
   let q=(gap+.00063*swell+.00016*ripple)/width;
+  let pull=vec2f(0.);`}
   // Steep wet rays clear the grazing underside of the nearest
   // wave. Return smoothly to the dome projection below the lip.
   let bend=.052*q*exp(-.94*q*q)+.024*smoothstep(0.,1.,q)*exp(-.067*q*q);
@@ -190,7 +211,7 @@ function interfaceRay(cut:boolean,meniscus:boolean){
   let cosine=dot(normalize(stepToNear),axis);
   let cos2=cosine*cosine;
   let scale=sqrt(cos2/(1.333*1.333-1.+cos2));
-  let offset=bend*(normal+vec2f(.13*ripple,0.))-.18*(1.-scale)*(st-.5)*wet*smoothstep(.0008,.005,gap);
+  let offset=pull+bend*(normal+vec2f(.13*ripple,0.))-.18*(1.-scale)*(st-.5)*wet*smoothstep(.0008,.005,gap);
   let room=select(st,1.-st,offset>vec2f(0.));
   return vec3f(st+offset*smoothstep(vec2f(0.),abs(offset)*1.5+.001,room),q);`
     :'return vec3f(st,gap);'}
@@ -229,10 +250,12 @@ const defocus=wgslFn(`fn defocus(st:vec2f,port:vec2f,gap:f32,t:f32,c:vec3f,image
   return mix(mix(c,blur/9.,weight),facet,.86*fold);
 }`)
 
-function volume(projected:boolean,meniscus:boolean,lens:boolean,depthLighting:boolean,shadow:boolean){
+function volume(projected:boolean,meniscus:boolean,dome:boolean,lens:boolean,depthLighting:boolean,shadow:boolean,focused:boolean){
   return wgslFn(`fn diveVolume(
   st:vec2f,rgb:vec3f,depth:f32,world:mat4x4f,eye:vec3f,gap:f32,sun:vec3f,key:vec3f,deep:vec3f,extinction:vec3f,scatter:vec3f,
   ${shadow?'blocker:vec4f,':''}
+  ${focused?'pixel:vec2f,':''}
+  ${dome&&lens?'clock:f32,':''}
   ${lens?'age:f32,image:texture_2d<f32>,lensSampler:sampler,':''}
   ${projected?'fluxMap:texture_2d<f32>,smp:sampler':'t:f32'}
 )->vec3f{
@@ -243,6 +266,14 @@ function volume(projected:boolean,meniscus:boolean,lens:boolean,depthLighting:bo
   let ray=normalize(delta);
   ${meniscus?'let wet=smoothstep(-.84,.7,gap);':'let wet=smoothstep(-.002,.002,gap);'}
   if(wet==0.){
+    ${dome&&lens?`// Spray keeps a few beads pinned above a held waterline.
+    // Use the draining film instead on emergence.
+    if(age<0.&&gap> -47.){
+      let beadAge=1.34+.136*sin(.71*clock)+.042*sin(.47*clock);
+      let beads=lensColor(st,rgb,beadAge,image,lensSampler);
+      let pin=smoothstep(2.,5.,-gap)*(1.-smoothstep(14.,37.,-gap));
+      return mix(rgb,beads,.79*pin);
+    }`:''}
     return ${lens?(meniscus?
       'mix(rgb,lensColor(st,rgb,age,image,lensSampler),smoothstep(.0,.11,age)*smoothstep(2.,5.,-gap))'
       :'lensColor(st,rgb,age,image,lensSampler)'):'rgb'};
@@ -251,10 +282,13 @@ function volume(projected:boolean,meniscus:boolean,lens:boolean,depthLighting:bo
   let along=saturate(dot(ray,-light));
   ${depthLighting?`// Integrate c L_inf exp(-c s) exp(-Kd z(s)) along the ray.
   // Interpolate optical depth between the two submerged endpoints.
-  let receiver=min(0.,eye.y+ray.y*distance);
+  ${focused?`// Once direct visibility has gone, integrate the same far
+  // column on both sides of distant geometry silhouettes.
+  let path=mix(distance,40.,smoothstep(12.,24.,distance));`:'let path=distance;'}
+  let receiver=min(0.,eye.y+ray.y*path);
   let eyeLight=exp(${downwelling}*min(0.,eye.y));
   let diffuse=exp(${downwelling}*receiver);
-  let optical=extinction*distance;
+  let optical=extinction*path;
   let beer=exp(-optical);
   let rate=optical-${downwelling}*(receiver-min(0.,eye.y));
   let nearZero=abs(rate)<vec3f(.001);
@@ -265,12 +299,18 @@ function volume(projected:boolean,meniscus:boolean,lens:boolean,depthLighting:bo
   `:`let fog=deep*(.62+.39*ray.y+.48*along);
   let beer=exp(-extinction*distance)*(1.-smoothstep(32.,55.,distance));`}
   let limit=min(28.,distance);
-  ${projected?shafts(shadow,depthLighting):aperture}
+  ${projected?shafts(shadow,depthLighting,focused):aperture}
   ${depthLighting?`// Meter the camera at the eye, never separately across the split.
   // Compensate for green irradiance loss over the first five metres
   // and open approximately one stop once the whole lens is wet.
   let adaptation=exp(${downwelling}.y*clamp(-eye.y,0.,5.));
-  let color=(rgb*diffuse*beer+fog+sunbeams)*adaptation*mix(1.,2.05,smoothstep(.12,3.,-eye.y));`
+  ${focused?`// Particles scatter the direct image out of the viewing cone
+  // on long oblique paths, leaving only the water column.
+  let direct=rgb*diffuse*beer*(1.-smoothstep(12.,27.,distance));
+  let balance=mix(vec3f(2.24,1.23,1.),vec3f(1.),smoothstep(3.,12.,distance));
+  let submerged=adaptation*mix(1.54,1.77,smoothstep(.12,3.,-eye.y));
+  let color=(direct*balance+fog+sunbeams)*submerged;`:
+    'let color=(rgb*diffuse*beer+fog+sunbeams)*adaptation*mix(1.,2.05,smoothstep(.12,3.,-eye.y));'}`
     :'let color=rgb*beer*vec3f(1.24,1.05,1.)+fog*(1.-beer)+sunbeams;'}
   ${meniscus?`// Sky reflected from the upper curve, then the darker
   // internally reflecting fold. Keep the scene visible across both.
@@ -291,10 +331,12 @@ export interface DivePassOptions {
   /** Attenuate downwelling light by receiver depth as well as viewing distance. */
   depthLighting?:boolean
   /** Refract across a curved meniscus at the near-plane waterline. */
-  meniscus?:boolean
+  meniscus?:boolean|'dome'
   /** Optional surface shadow for projected shafts. XZ centre followed by
    * the XZ half-axis of a capsule with a one-metre radius. */
   shaftBlocker?:Vector4
+  /** Resolve narrow forward-scattered beams from the caustic projector. */
+  focusedShafts?:boolean
   wetLens?:boolean
   lighting?:WaterLightingOptions
 }
@@ -302,7 +344,7 @@ export interface DivePassOptions {
 /** Composite in linear light using the depth at each pixel. With a reef
  * projector, integrate sunlight from its four depths. The caller retains
  * ownership of the inputs. */
-export function createDivePass({caustics,field,elevation=()=>0,wetLens=false,meniscus=false,depthLighting=false,shaftBlocker,lighting}:DivePassOptions={}){
+export function createDivePass({caustics,field,elevation=()=>0,wetLens=false,meniscus=false,depthLighting=false,shaftBlocker,focusedShafts=false,lighting}:DivePassOptions={}){
   const live=bindLighting(lighting)
   const stencil=field&&createDiveStencil(field)
   const world=uniform(new Matrix4()),eye=uniform(new Vector3()),level=uniform(new Vector3())
@@ -313,19 +355,23 @@ export function createDivePass({caustics,field,elevation=()=>0,wetLens=false,men
   function createPipeline(renderer:WebGPURenderer,scene:Scene,camera:PerspectiveCamera){
     const scenePass=pass(scene,camera)
     const image=scenePass.getTextureNode()
-    const ray=interfaceRay(!!stencil,meniscus)({...stencil?.args,st:uv(),world,eye,level,t}) as Node<'vec3'>
+    const dome=meniscus==='dome'
+    const size=vec2(textureSize(image))
+    const ray=interfaceRay(!!stencil,!!meniscus,dome)({...stencil?.args,st:uv(),world,eye,level,t,
+      ...(dome?{textureSizePx:size}:{})}) as Node<'vec3'>
     const st=meniscus?ray.xy:uv()
     // At depth discontinuities pair colour with its own depth texel.
     // A neighbourhood maximum erodes thin fins, stems and rigging.
     const buffer=scenePass.getTextureNode('depth')
     const depth=buffer.sample(st).r
-    const size=vec2(textureSize(image))
     const nearest=st.mul(size).floor().add(.5).div(size)
     const center=meniscus?depth.fwidth().greaterThan(.0005).select(image.sample(nearest).rgb,image.sample(st).rgb):image.sample(st).rgb
     const rgb=meniscus?defocus(st,uv(),ray.z,t,center,image,image) as Node<'vec3'>:center
     const blocker=shaftBlocker&&map?uniform(shaftBlocker):null
-    const pixel=volume(!!map,meniscus,!!clock,depthLighting,!!blocker)({st,gap:ray.z,rgb,
-      ...(blocker?{blocker}:{}),...(clock?{age,image,lensSampler:image}:{}),
+    const focused=!!map&&focusedShafts
+    const pixel=volume(!!map,!!meniscus,dome,!!clock,depthLighting,!!blocker,focused)({st,gap:ray.z,rgb,
+      ...(focused?{pixel:uv().mul(size).floor()}:{}),
+      ...(blocker?{blocker}:{}),...(clock?{age,image,lensSampler:image}:{}),...(dome&&clock?{clock:t}:{}),
       sun:live?.sun??vec3(...SUN.reef).normalize(),key:live?.key??vec3(1),
       deep:live?.deep??(depthLighting?vec3(.003,.105,.231):vec3(.006,.143,.233)),
       extinction:live?.absorption??(depthLighting?vec3(.185,.106,.085):vec3(.181,.083,.062)),

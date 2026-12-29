@@ -3,17 +3,19 @@ import { DoubleSide, Mesh, MeshBasicNodeMaterial, type Node, type Scene,
 import { attribute, cameraPosition, positionGeometry, positionWorld, storage, uint, uniform,
   varying, vec3, wgslFn } from 'three/tsl'
 import { createRiverDebris } from '../src/river-debris'
-import { townSun } from './town'
+import { marketSun,townSun } from './town-light'
 import { cargoManifest, marketGoods } from './flotsam-model'
 
 // Roll only after lifting off the street. Preserve a rigid hull during
 // oscillation. Below the threshold the object follows the paving grade.
-const transform=wgslFn(`fn cratePose(p:vec3f,id:f32,pose:vec4f,motion:vec4f,time:f32)->vec3f{
+const transform=wgslFn(`fn cratePose(p:vec3f,id:f32,kind:f32,pose:vec4f,motion:vec4f,time:f32)->vec3f{
   let wet=saturate(motion.w);
   let rocking=wet*(.037+.039*saturate(abs(motion.z))+.036*saturate(length(motion.xy)*.29));
   let pitch=rocking*sin(3.47*time+id*2.75);
   let roll=rocking*sin(4.63*time+id*1.841);
-  let xy=mat2x2f(cos(roll),sin(roll),-sin(roll),cos(roll))*p.xy;
+  let sail=select(0.,wet*smoothstep(-.24,.28,p.z),kind>4.5);
+  let height=p.y+sail*(.093+.12*sin(8.1*p.x-9.*time+id)+.09*cos(17.*p.z-13.*time));
+  let xy=mat2x2f(cos(roll),sin(roll),-sin(roll),cos(roll))*vec2f(p.x,height);
   let yz=mat2x2f(cos(pitch),sin(pitch),-sin(pitch),cos(pitch))*vec2f(xy.y,p.z);
   let xz=mat2x2f(cos(pose.w),-sin(pose.w),sin(pose.w),cos(pose.w))*vec2f(xy.x,yz.y);
   return pose.xyz+vec3f(xz.x,yz.x-.04*xz.y*(1.-wet),xz.y);
@@ -54,8 +56,8 @@ const falloff=wgslFn(`fn crateShade(p:vec2f,extent:vec2f,wet:f32,roundness:f32)-
 
 type Options=Omit<Parameters<typeof createRiverDebris>[1],'props'>
 export function createFlotsam(scene:Scene,state:StorageBufferAttribute,
-  sunAt:(p:Node<'vec3'>)=>Node<'float'>,options:Options){
-  const manifest=cargoManifest()
+  sunAt:(p:Node<'vec3'>)=>Node<'float'>,options:Options,market=false){
+  const manifest=cargoManifest(market)
   const flow=createRiverDebris(state,{...options,props:manifest})
   const geometry=marketGoods(manifest)
   const poses=storage(flow.poses,'vec4').toReadOnly()
@@ -66,9 +68,9 @@ export function createFlotsam(scene:Scene,state:StorageBufferAttribute,
   const pose=poses.element(slot),motion=velocities.element(slot)
   const wet=varying(motion.w)
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
-  paint.positionNode=transform({p:positionGeometry,id:tag.x,pose,motion,time}) as Node<'vec3'>
+  paint.positionNode=transform({p:positionGeometry,id:tag.x,kind:tag.y,pose,motion,time}) as Node<'vec3'>
   paint.colorNode=surface({p:positionWorld,q:varying(positionGeometry),v:cameraPosition,c:attribute('color','vec3'),
-    tag,wet,sun:uniform(townSun),light:sunAt(positionWorld)}) as Node<'vec3'>
+    tag,wet,sun:uniform(market?marketSun:townSun),light:sunAt(positionWorld)}) as Node<'vec3'>
   const goods=new Mesh(geometry.cargo,paint)
   goods.name='Floating cargo'
 

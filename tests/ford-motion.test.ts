@@ -48,3 +48,14 @@ test('collision mesh includes exposed boulders and no gaps or extra obstacles al
   assert.ok(riverTimeStep(state,fordGrid)>1/120)
   geometry.dispose();rocks.dispose()
 })
+
+test('the returning truck is in the channel at seven and seventeen seconds',()=>{
+  const drive=createFordMotion()
+  for(let tick=1;tick<=1020;tick++){
+    const p=drive.advance(1)
+    if(tick===420||tick===1020){
+      assert.ok(Math.abs(p.x)<1.5&&p.y<0)
+      assert.ok(p.speed< -7)
+    }
+  }
+})

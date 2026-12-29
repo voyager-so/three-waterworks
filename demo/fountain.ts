@@ -273,7 +273,8 @@ const ringColor=wgslFn(`fn fountRingColor(q:vec3f,t:f32,flow:f32,foam:f32)->vec4
   let mask=smoothstep(.81,1.16,1.28*density+texture+filaments*.26);
   let edge=1.-smoothstep(.62,1.,r);
   let opacity=saturate(edge*foam*sqrt(flow)*(.97*mask+.29*density));
-  let dye=mix(vec3f(.068,.61,.56),vec3f(1.26,1.47,1.54),mask);
+  let shade=.47+.61*foamlet+.22*boil;
+  let dye=mix(vec3f(.062,.38,.36),vec3f(.82,1.09,1.17)*shade,mask);
   return vec4f(dye*(.61+.69*fine),opacity);
 }`,[grain])
 
@@ -303,9 +304,24 @@ const throwDrops=wgslFn(`fn fountThrow(
     v=vec3f(${nozzle.vx},.48-9.81*u,0.);
     fade=smoothstep(.17,.7,phase)*(1.-smoothstep(.95,1.,phase));
   }
-  let r=(.007+.026*s.x*s.y)*gain;
+  let r=(.003+.014*s.x*s.y)*gain;
   let pos=center+r*(q.x*cam[0].xyz+q.y*cam[1].xyz)+v*q.y*.003;
   return vec4f(pos,saturate(fade*(.53+.51*s.w)*keep));
+}`)
+
+// Resolve a bright upper glint and a transmitted pool-coloured core.
+// Keep only the glint on drops too small to resolve both sides.
+const bead=wgslFn(`fn jetBead(uv:vec2f,cam:mat4x4f)->vec4f{
+  let q=2.*uv-1.;
+  let r2=dot(q,q);
+  let n=cam[0].xyz*q.x+cam[1].xyz*q.y+cam[2].xyz*sqrt(max(0.,1.-r2));
+  let ray=reflect(-cam[2].xyz,n);
+  let glint=pow(saturate(dot(ray,normalize(vec3f(-.42,.86,-.29)))),8.);
+  let rim=smoothstep(.34,.86,r2);
+  let sky=smoothstep(.07,.89,ray.y);
+  let light=mix(vec3f(.066,.29,.26),vec3f(1.,1.2,1.22),sky)+rim*.53;
+  let alpha=(.28+.49*rim+.38*sky+glint)*(1.-smoothstep(.63,1.,r2));
+  return vec4f(light+vec3f(3.6,3.2,2.4)*glint,saturate(alpha));
 }`)
 
 function droplets(){
@@ -370,9 +386,9 @@ export function createFountain(scene:Scene){
   const motion=throwDrops({q:positionGeometry,s:attribute('dropSeed','vec4'),z:attribute('station','float'),
     cam:cameraWorldMatrix,t:time,flow:gain}) as Node<'vec4'>
   particle.positionNode=motion.xyz
-  const profile=uv().sub(.5).length().mul(2)
-  particle.opacityNode=profile.oneMinus().mul(2.8).saturate().mul(varying(motion.w))
-  particle.color.setRGB(1.75,2.04,2.14)
+  const drop=bead({uv:uv(),cam:cameraWorldMatrix}) as Node<'vec4'>
+  particle.opacityNode=drop.a.mul(varying(motion.w))
+  particle.colorNode=drop.rgb
   const drops=new Mesh(droplets(),particle)
   drops.renderOrder=4
   drops.frustumCulled=false

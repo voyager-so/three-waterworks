@@ -15,8 +15,10 @@ test('the optional submerged projector stays owned by the caller',()=>{
   const scene=new Scene(),camera=new PerspectiveCamera()
   const legacy=createDivePass()
   const coupled=createDivePass({caustics:light})
+  const clear=createDivePass({caustics:light,depthLighting:true,focusedShafts:true,meniscus:'dome'})
   legacy.dispose()
   coupled.dispose();coupled.dispose()
+  clear.dispose();clear.dispose()
   assert.throws(()=>coupled.render(renderer,scene,camera),/disposed/)
   assert.equal(releases,0)
   light.dispose()
@@ -44,11 +46,11 @@ test('sun-aligned samples agree with the receiver UV at all four depths',()=>{
 })
 
 test('optical quadrature integrates constant irradiance exactly over a clipped path',()=>{
-  for(const length of [0,.001,.5,7,28]){
-    const mass=(1-Math.exp(-.14*length))/16
+  for(const steps of [16,32])for(const phase of [0,.5,.99])for(const length of [0,.001,.5,7,28]){
+    const mass=(1-Math.exp(-.14*length))/steps
     let total=0
-    for(let i=0;i<16;i++){
-      const tr=1-(i+.5)*mass
+    for(let i=0;i<steps;i++){
+      const tr=1-(i+(steps===16?.5:.12+.76*((phase+.618034*i)%1)))*mass
       const d=-Math.log(tr)/.14
       assert.ok(d>=0 && d<=length)
       total+=Math.exp(-.14*d)*mass/(.14*tr)

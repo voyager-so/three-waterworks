@@ -1,8 +1,9 @@
-import { Color, FrontSide, DoubleSide, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicNodeMaterial, Object3D, Vector3, type Node, type Scene } from 'three/webgpu'
+import {panorama} from './panorama'
+import { BufferGeometry, Float32BufferAttribute, Color, FrontSide, DoubleSide, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicNodeMaterial, Object3D, Vector3, type Node, type Scene } from 'three/webgpu'
 import { attribute, cameraPosition, positionGeometry, positionWorld, uniform, wgsl, wgslFn } from 'three/tsl'
 import { createBluewater, createFloat, createHullContact, createHydrostatics, createInteractionField, createSpectralProbe,
   type BoatState, type BuoyancyWater } from '../src'
-import { barrel, container, crate, plank, ring, rope, skiff } from './cargo-assets'
+import { barrel, container, crate, lashedCrate, plank, ring, rope, skiff } from './cargo-assets'
 import { cargoModels } from './cargo-models'
 import { cargoOptics } from './cargo-optics'
 import { cargoCollider, cargoCollisions } from './cargo-motion'
@@ -29,20 +30,26 @@ const shade=wgslFn(`fn cargoPaint(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,tag:f32,s
   let metal=tag>2.5&&tag<3.5;
   let rubber=tag>3.5;
   let tone=select(board,weather,tag>2.5);
-  let dome=mix(vec3f(.47,.47,.40),vec3f(.82,.87,.91),.5+.5*n.y);
+  let dome=mix(vec3f(.18,.18,.19),vec3f(.58,.63,.72),.5+.5*n.y);
   let sunlit=key*(.38*max(0.,dot(n,sun)));
   let fresnel=pow(1.-saturate(dot(n,view)),3.);
   let sheen=pow(saturate(dot(reflect(-view,n),sun)),select(32.,52.,metal));
   let shine=select(.075,.22,metal)+select(0.,.10,rubber);
   var pigment=tint*tone;
+  if(tag>4.5){
+    let twist=sin(531.*(q.x+q.y+q.z)+1.71*sin(97.*(q.x-q.z)));
+    pigment*=.47+.16*twist+.31*corrosion(q.xz*203.);
+  }
   if(metal){
     let st=vec2f(q.x+.83*q.z,q.y-.32*q.x);
     let pits=corrosion(st*104.);
     let stain=corrosion(st*vec2f(15.,2.4))*.64+corrosion(st*5.)*.36;
     let scuff=corrosion(st*vec2f(6.,88.));
     let rim=smoothstep(.86,1.,abs(q.y));
-    let rust=smoothstep(.59,.79,stain+.13*(pits-.5)+.13*rim);
-    pigment=mix(pigment*(.56+.58*stain+.19*pits),vec3f(.14,.048,.016)*(.42+pits),rust);
+    let leach=corrosion(vec2f(34.*st.x,1.36*q.y)+stain*.47);
+    let streak=leach*smoothstep(.25,.99,q.y+stain*.42);
+    let rust=smoothstep(.61,.83,stain+.18*(pits-.5)+.095*rim+.12*streak);
+    pigment=mix(pigment*(.56+.58*stain+.19*pits),vec3f(.163,.056,.019)*(.19+1.13*pits),rust);
     pigment+=vec3f(.18,.15,.12)*smoothstep(.93,1.18,scuff+.23*pits);
   }
   let color=pigment*(dome+sunlit)+vec3f(.45,.57,.60)*(sheen*shine+fresnel*.047);
@@ -51,42 +58,29 @@ const shade=wgslFn(`fn cargoPaint(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,tag:f32,s
 }`,[noise])
 
 function manifest(){
-  let state=21913
-  const random=()=> (state=Math.imul(state,1664525)+1013904223>>>0)/4294967296
-  const woods=Array.from({length:6},(_,i)=>crate(1.24+i*.13,i))
-  const casks=Array.from({length:7},(_,i)=>barrel(.87+i*.075,i))
+  const woods=[crate(2.1,2),lashedCrate(2.53),crate(1.8,0)]
+  const casks=Array.from({length:4},(_,i)=>barrel(1.18+i*.131,i))
   const floats=Array.from({length:3},(_,i)=>ring(.99+i*.10,i))
   const boards=Array.from({length:4},(_,i)=>plank(.24+i*.052,.085+i*.014,1.27+i*.27,i))
   const line=rope(),box=container()
   const assets=[...woods,...casks,...floats,...boards,line,box]
   const placements=[
-    {asset:casks[5],x:2.10,z:5.02,roll:1.39,yaw:.48},
-    {asset:floats[2],x:-4.65,z:4.92,roll:.05,yaw:.42},
-    {asset:woods[4],x:-1.82,z:4.43,roll:.06,yaw:-.33},
-    {asset:floats[1],x:-.55,z:3.69,roll:.05,yaw:2.52},
-    {asset:woods[3],x:2.77,z:2.81,roll:-.21,yaw:1.02},
-    {asset:casks[6],x:4.31,z:.95,roll:1.42,yaw:.46},
-    {asset:floats[2],x:2.81,z:-1.22,roll:.02,yaw:.42},
-    {asset:line,x:-5.49,z:1.35,roll:.08,yaw:-.51},
-    {asset:casks[3],x:-2.74,z:2.71,roll:1.28,yaw:-1.14},
-    {asset:boards[3],x:-5.27,z:-2.56,roll:.12,yaw:.7},
-    {asset:woods[1],x:-2.94,z:-.81,roll:.44,yaw:-.71},
-    {asset:box,x:6.42,z:-5.62,roll:.29,yaw:-.63},
+    {asset:woods[1],x:-.96,z:4.2,roll:.12,yaw:-.41},
+    {asset:casks[3],x:1.44,z:3.5,roll:1.39,yaw:.67},
+    {asset:floats[2],x:.73,z:4.99,roll:.05,yaw:.49},
+    {asset:boards[2],x:-2.98,z:3.1,roll:.03,yaw:.74},
+    {asset:line,x:-2.67,z:4.65,roll:.06,yaw:-.51},
+    {asset:box,x:3.72,z:-2.39,roll:.36,yaw:-1.08},
+    {asset:casks[0],x:-3.48,z:.48,roll:.46,yaw:1.23},
+    {asset:woods[0],x:.91,z:-.81,roll:.31,yaw:.53},
+    {asset:casks[2],x:-6.14,z:-5.48,roll:.17,yaw:-.92},
+    {asset:boards[3],x:-4.1,z:-8.6,roll:.02,yaw:1.91},
+    {asset:floats[0],x:-8.1,z:-10.71,roll:.09,yaw:.22},
+    {asset:woods[2],x:2.94,z:-14.01,roll:.32,yaw:-.31},
+    {asset:casks[1],x:4.4,z:-14.94,roll:1.44,yaw:.62},
+    {asset:boards[1],x:9.64,z:-9.12,roll:-.09,yaw:-.78},
+    {asset:casks[2],x:-2.16,z:-21.05,roll:1.35,yaw:.24},
   ]
-  for(let j=0;j<10;j++){
-    const width=7+2*j
-    const count=5+Math.floor(j*.85)
-    for(let i=0;i<count;i++){
-      const x=width*(2*(i+.02+random()*.96)/count-1)
-      const z=-2-j*4.08+4.18*random()
-      if(placements.some(p=>Math.hypot(p.x-x,p.z-z)<(p.asset===box?3.2:1.28)))continue
-      const pick=random()
-      const kind=pick<.40?woods:pick<.75?casks:pick<.90?floats:boards
-      const asset=kind[Math.floor(random()*kind.length)]
-      const roll=kind===casks?(random()>.42?1.57:.10)+.20*(random()-.5):.38*(random()-.5)
-      placements.push({asset,x,z,roll,yaw:6.28*random()})
-    }
-  }
   return {assets,placements}
 }
 
@@ -95,11 +89,14 @@ const tick=1/120
 export function createCargo(scene:Scene,reflections:boolean,high:boolean,contactEnabled:boolean,transmission:boolean):Runtime{
   const pool=createInteractionField({size:257,style:'storm',swellScale:0})
   pool.setHullScale(.68)
-  const depth=new URLSearchParams(location.search).get('cargo')==='deep'?undefined:3.2
-  const sea=createBluewater(scene,{depth,interaction:pool,sky:'day',windSpeed:depth?12.5:9.1,fetch:depth?7700:56000,direction:bearing,
+  const depth=new URLSearchParams(location.search).get('cargo')==='shoal'?3.2:undefined
+  const sun=new Vector3(-.46,.17,-.94)
+  const sky=panorama('evening',sun,[.91,.75,.57],high)
+  const sea=createBluewater(scene,{depth,interaction:pool,sky:'sunset',windSpeed:depth?11.3:9.1,fetch:depth?7700:56000,direction:bearing,
     size:high?256:128,meshDensity:high?8:4,ripples:false,waveShadows:false,reflections,
-    choppiness:depth?1.62:1.22,lighting:{sun:{direction:new Vector3(-.42,.85,-.64),color:new Color(1.,.962,.89),intensity:.74},
+    choppiness:depth?1.62:1.22,lighting:{environment:sky?.environment,sun:{direction:sun,color:new Color(1.18,.67,.33),intensity:.94},
       deepColor:depth?new Color(.041,.058,.042):new Color(.029,.059,.056),scattering:new Color(.149,.195,.171),foam:.73,roughness:.037}})
+  sky?.install(sea.sky.mesh.material)
   // The camera stays above the waves. The first intersection of
   // the continuous sea is front-facing, including beside the hull.
   sea.mesh.material.side=FrontSide
@@ -108,7 +105,7 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
   const contact=contactEnabled?createHullContact({capacity:128}):undefined
   contact?.apply(sea.mesh.material,{sun:sea.sky.sun})
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
-  const key=uniform(new Color(.82,.81,.78))
+  const key=uniform(new Color(1.32,.91,.53))
   const color=shade(positionWorld,positionGeometry,cameraPosition,attribute('color','vec3'),
     attribute('cargoFinish','float'),sea.sky.sun,key) as Node<'vec3'>
   paint.colorNode=contact?.paint(color,attribute('contactSlot','float').round())??color
@@ -118,7 +115,7 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
   const wave=(x:number,z:number,t=physics,modeLimit=128)=>probe.sample(x,z,t+waterTime,{modeLimit})
   const elevation=(x:number,z:number)=>wave(x,z,time,256).height
   const clock=uniform(0)
-  const drips=contactEnabled?createSpray(clock,{capacity:512,elevation,style:'storm',drainage:true}):undefined
+  const drips=contactEnabled?createSpray(clock,{capacity:1024,elevation,style:'storm',drainage:true}):undefined
   if(drips)scene.add(drips.mesh)
   const bodies=placements.map(({asset,x,z,roll,yaw})=>{
     const root=new Object3D()
@@ -134,6 +131,9 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
     return {asset,root,body:floated,line,collider:cargoCollider(root,asset.half,floated,asset.shape),modes:high&&z>0?1024:asset===assets.at(-1)?256:128,
       plane:{x,z,h:0,dx:0,dz:0}}
   })
+  const door=bodies.find(b=>b.asset===assets.at(-1))!
+  const spill=high&&drips?doorFlow(scene,door.root):undefined
+  const focus=new Vector3(-.96,0,4.2)
   // Physics keeps an independent transform per body. Draw all copies of
   // one asset together in both the main view and the planar reflection.
   const batches=assets.flatMap(({geometry,proxy})=>{
@@ -175,7 +175,7 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
     const heading=Math.atan2(pose.vx,pose.vz)
     const bank=.095*Math.sin(t*.83)-.064
     const {normal}=sample
-    boat.position.set(pose.x,sample.height+.044,pose.z)
+    boat.position.set(pose.x,sample.height-.057,pose.z)
     boat.rotation.set(Math.atan((normal.x*Math.sin(heading)+normal.z*Math.cos(heading))/normal.y)-.03,
       heading,Math.atan((normal.z*Math.sin(heading)-normal.x*Math.cos(heading))/normal.y)+bank,'YXZ')
     skiffBody.velocity.set(pose.vx,sample.velocity.y,pose.vz)
@@ -208,6 +208,9 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
       }
     }
     resolve(colliders,hit)
+    spill?.step(physics,door.body.velocity,door.body.angularVelocity,door.plane.h)
+    focus.lerp(bodies[0].root.position,1-Math.exp(-tick*1.65))
+    focus.y=0
     physics+=tick
   }
   for(let i=0;i<31;i++)integrate()
@@ -219,7 +222,7 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
     pool.splash(x,z,Math.min(.43,.07*speed))
   }
   return {
-    get time(){return time},
+    ready:Promise.all([models.ready,sky?.ready]).then(()=>{}),focus:()=>focus,get time(){return time},
     boat:()=>pose,
     step(renderer,dt,wake){
       dt=Math.min(.05,dt)
@@ -235,6 +238,8 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
       drips?.step(renderer,dt)
     },
     prepare(renderer,_camera,spray){
+      sky?.update(time)
+      spill?.draw(spray)
       sea.update(renderer,time+waterTime,{spray,foam})
       contact?.update(time,contactHeight,spray?drips?.drip:undefined)
       for(const {mesh,copies} of batches){
@@ -257,6 +262,7 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
     splash(x,z,strength){pool.splash(x,z,strength)},
     grid:pool.size,transmission:!!through,reflections,
     dispose(){
+      spill?.dispose()
       boat.removeFromParent()
       launch.geometry.dispose()
       for(const {mesh} of batches){mesh.removeFromParent();mesh.dispose()}
@@ -266,8 +272,71 @@ export function createCargo(scene:Scene,reflections:boolean,high:boolean,contact
       paint.dispose()
       through?.dispose()
       contact?.dispose()
+      sky?.dispose()
       sea.dispose()
       pool.dispose()
     },
+  }
+}
+
+// A sprung door gasket releases narrow ribbons. Keep the launch pose
+// of each cross section so the falling water never rotates with the box.
+function doorFlow(scene:Scene,root:Object3D){
+  const count=88,streams=9
+  const geometry=new BufferGeometry()
+  const coords=new Float32BufferAttribute(new Float32Array(count*streams*6),3)
+  const index:number[]=[],alpha:number[]=[]
+  const history=Array.from({length:streams},(_,j)=>Array.from({length:count},(_,k)=>{
+    const i=2*(j*count+k)
+    if(k)index.push(i-2,i-1,i,i,i-1,i+1)
+    const a=.21+.16*Math.sin(3.7*j)
+    alpha.push(a,a)
+    return {p:new Vector3(),v:new Vector3(),width:new Vector3()}
+  }))
+  geometry.setIndex(index)
+  geometry.setAttribute('position',coords)
+  geometry.setAttribute('density',new Float32BufferAttribute(alpha,1))
+  const material=new MeshBasicNodeMaterial({color:0xd3e8f3,transparent:true,side:DoubleSide,depthWrite:false})
+  material.opacityNode=attribute('density','float')
+  const mesh=new Mesh(geometry,material)
+  mesh.frustumCulled=false
+  mesh.name='Door runoff'
+  scene.add(mesh)
+  let cursor=0,n=0
+  const out=new Vector3(),q=new Vector3()
+  return {
+    step(t:number,velocity:Vector3,spin:Vector3,h:number){
+      cursor=(cursor+count-1)%count
+      n=Math.min(count,n+1)
+      out.set(0,0,1).applyQuaternion(root.quaternion)
+      const surge=.63+.22*Math.sin(t*3.7)+.15*Math.cos(t*11.)
+      for(let j=0;j<streams;j++){
+        const {p,v,width}=history[j][cursor]
+        const pulse=.5+.5*Math.sin(t*31+j*11+Math.sin(84*t+j))
+        p.set(.038+.02*(j-4)*surge,.55+.007*pulse,2.49).applyQuaternion(root.quaternion)
+        v.crossVectors(spin,p).add(velocity).addScaledVector(out,.43+.68*surge+.18*pulse)
+        v.y-=.35+.18*pulse
+        p.add(root.position)
+        const r=.027*surge*(.24+1.14*pulse)*Math.max(0,Math.min(1,(p.y-h)*4))
+        width.set(r,0,.36*r).applyQuaternion(root.quaternion)
+      }
+    },
+    draw(enabled:boolean){
+      mesh.visible=enabled
+      if(!enabled)return
+      for(let j=0;j<streams;j++)for(let k=0;k<count;k++){
+        const age=k*tick
+        const {p,v,width}=history[j][(cursor+Math.min(k,n-1))%count]
+        q.copy(p).addScaledVector(v,age)
+        q.y-=4.905*age*age
+        const w=k<n?1/(1+age*1.65):0,i=2*(j*count+k)
+        q.addScaledVector(width,w)
+        coords.setXYZ(i,q.x,q.y,q.z)
+        q.addScaledVector(width,-2*w)
+        coords.setXYZ(i+1,q.x,q.y,q.z)
+      }
+      coords.needsUpdate=true
+    },
+    dispose(){mesh.removeFromParent();geometry.dispose();material.dispose()},
   }
 }

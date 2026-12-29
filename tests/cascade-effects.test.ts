@@ -1,7 +1,7 @@
 import { testRenderer as renderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Mesh, Scene } from 'three/webgpu'
+import { Mesh, Scene, Texture, type Node } from 'three/webgpu'
 import { cascadeConfig, impactZ } from '../src/cascade-config'
 import { createCascadeEffects } from '../src/cascade-effects'
 
@@ -77,4 +77,38 @@ test('low cascade quality preserves soft underwater plumes with less geometry',(
   assert.equal(low.length,8)
   assert.ok(low.every((count,i)=>count>0&&count<high[i]))
   assert.throws(()=>cascadeConfig({quality:'invalid' as 'low'}),RangeError)
+})
+
+test('high cascade owns the cellular raft and airborne volume through disposal',()=>{
+  for(const quality of ['low','high'] as const){
+    const scene=new Scene()
+    const effects=createCascadeEffects(scene,{quality})
+    const textures=new Set<Texture>()
+    for(const object of scene.children){
+      assert.ok(object instanceof Mesh)
+      object.material.colorNode?.traverse((node:Node)=>{
+        if('value' in node&&node.value instanceof Texture)textures.add(node.value)
+      })
+    }
+    assert.equal(textures.size,quality==='high'?2:0)
+    let disposed=0
+    for(const map of textures)map.addEventListener('dispose',()=>disposed++)
+    effects.update(2,false,0)
+    assert.equal(disposed,0)
+    effects.dispose()
+    effects.dispose()
+    assert.equal(disposed,textures.size)
+  }
+})
+
+test('the high plume samples the full depth once in order before the ejected tufts',()=>{
+  const scene=new Scene()
+  const fx=createCascadeEffects(scene,{quality:'high'})
+  const mist=scene.getObjectByName('Cascade • rolling mist') as Mesh
+  const seed=mist.geometry.getAttribute('cascadeRandom')
+  for(let i=0;i<seed.count;i++){
+    assert.equal(seed.getW(i)>0,i<18)
+    if(i<18)assert.equal(seed.getX(i),Math.fround((i+.5)/18))
+  }
+  fx.dispose()
 })

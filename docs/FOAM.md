@@ -76,6 +76,14 @@ same pool forcing. The default is `'high'`. The turbulent sheets follow launch
 time, and foam spreads downstream. Submerged plumes render before the water.
 Enable transmission on the pool to see them through its surface.
 
+The lip stretches as gravity accelerates the sheet. Air enters the thinner
+lanes first. High quality resolves the foam rafts with a cellular texture
+and integrates three samples through each dense spray pocket. The high setting also samples
+a continuous windblown plume on 18 planes facing the camera. Mist scatters
+light around the anti-solar cone, so a faint bow can appear with the sun
+behind the viewer. Set `spray: false` to hide the airborne impact effects or
+`foam: 0` to hide the surface rafts and submerged plume independently.
+
 For an independent emitter, use the `impactSpray` vertex node on an instanced
 2 × 2 plane with identity world transform. Pass TSL nodes for each drop's
 birth sample. Keep the same seed, wind, position, velocity and energy during

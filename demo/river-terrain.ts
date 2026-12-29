@@ -1,8 +1,14 @@
+import {weatherFirs} from './inland-firs'
+import { streamBed } from './stream-bed'
+import { loadShore } from './materials/bay-maps'
+import { rockBatch,shape } from './materials/bay-rock'
+import { fullResolution } from './dive-quality'
+import { createPlants, shadePlants, type Plant } from './plants'
 import {
-  BackSide, BufferAttribute, type BufferGeometry, Color, DataTexture, DoubleSide, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, MeshBasicNodeMaterial, PlaneGeometry,
+  BackSide, BufferAttribute, type BufferGeometry, Color, DoubleSide, Mesh, MeshBasicMaterial, MeshBasicNodeMaterial, PlaneGeometry,
   SphereGeometry, Vector3 as V, type Node, type Scene,
 } from 'three/webgpu'
-import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, texture, uv, wgsl, wgslFn } from 'three/tsl'
+import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, texture, wgsl, wgslFn } from 'three/tsl'
 import { frothTexture } from '../src/spectral/froth'
 import { outcrop } from './outcrop'
 import { Batch } from './assets-geometry'
@@ -132,7 +138,11 @@ const canopy=wgslFn(`fn valleyLand(p:vec3f,eye:vec3f,tint:vec3f,map:texture_2d<f
   let wet=1.-smoothstep(.95,1.26,level);
   let stone=(1.-smoothstep(.028,.084,abs(tint.r-tint.g)))*smoothstep(.19,.46,tint.b/max(.001,tint.r));
   let rock=(tint+.017)*bedding(p,a,b,c)*mix(vec3f(1.),vec3f(.68,1.09,.39),moss);
-  let shaded=mix(tint*(.44+.61*b.r),rock*(1.-.58*wet),stone);
+  let reflected=reflect(normalize(p-eye),n);
+  let bankLight=pow(saturate(dot(reflected,normalize(vec3f(-.45,.34,-.83)))),57.);
+  let slick=wet*smoothstep(.77,1.02,level+.07*a.g);
+  let mirror=vec3f(.066,.09,.123)*smoothstep(-.02,.54,reflected.y)+vec3f(1.32,.78,.28)*bankLight;
+  let shaded=mix(tint*(.44+.61*b.r),rock*(1.-.58*wet)+slick*mirror,stone);
   return valleyHaze(p,eye,shaded);
 }`,[textureNoise,outcrop])
 
@@ -171,22 +181,7 @@ function valleyBed(map:ReturnType<typeof texture>,shade:Float32Array) {
 
 const sun=new V(-.45,.34,-.83).normalize()
 function scenery(){
-  const foliage:{start:number,end:number}[]=[]
-  // Two fans per spruce branch and four per aspen spray.
-  const capacity=246*72*2+32*13*4
-  const trees=new Batch(Math.ceil(capacity*4/3))
-  const coords=new Float32Array(capacity*8),indices=new Uint32Array(capacity*6)
-  const left=new V(),right=new V(),lo=new V(),hi=new V()
-  function spray(a:V,b:V,span:V,tint:Color,fir:boolean){
-    const i=trees.vertexCount
-    const u=fir?.506:.006,v=u+.488
-    coords.set([u,0,u,1,v,1,v,0],i*2)
-    indices.set([i,i+1,i+2,i+2,i+3,i],i/4*6)
-    trees.vertex(left.copy(a).sub(span),tint)
-    trees.vertex(right.copy(a).add(span),tint)
-    trees.vertex(hi.copy(b).add(span),tint)
-    trees.vertex(lo.copy(b).sub(span),tint)
-  }
+  const plants:Plant[]=[]
   const shadow=new Float32Array(241*577).fill(1)
   function contact(p:V,r:number,h:number){
     const x=120+8*p.x-3*h*sun.x,z=288+8*p.z-3*h*sun.z
@@ -201,96 +196,22 @@ function scenery(){
   }
   let state=74111
   const rand=()=> (state=Math.imul(state,1664525)+1013904223>>>0)/4294967296
-  const b=new Batch(245000)
+  const gravel=new Batch(48000),outcrops=new Batch(4200)
+  const ledges:{p:V,r:number,height:number,angle:number}[]=[]
   const warm=new Color(1,.74,.37)
   const shade=new Color(.35,.41,.57)
 
-  // Spruce boughs fan out in whorls. The narrow tops let the distant peaks
-  // show between trees even at water level.
-  function spruce(p:V,h:number){
-    const tip=p.clone().add(new V(h*(rand()-.5)*.09,h,0))
-    b.rod(p,tip,h*.016,0x422c22,.01,5)
-    const tint=new Color(rand()<.5?0x415435:0x283e35)
-    const width=h*(.11+.12*rand())
-    const n=h>6?72:40
-    const first=b.vertexCount
-    contact(p,width,.4*h)
-    for(let i=0;i<n;i++){
-      const u=.19+.8*i/n,a=i*2.4+rand()*.96
-      const reach=width*(.45+rand()*.69)*(1-u)**.64
-      const dir=new V(cos(a),0,sin(a)),side=new V(-dir.z,0,dir.x)
-      const stem=p.clone().lerp(tip,u)
-      const bud=stem.clone().addScaledVector(dir,reach)
-      bud.y-=reach*(.21+rand()*.38)
-      const top=p.clone().lerp(tip,min(1,u+.1))
-      const lit=shade.clone().add(warm.clone().multiplyScalar(max(0,dir.dot(sun))*2.4))
-      const color=tint.clone().multiply(lit).multiplyScalar(.51+u)
-      const run=stem.clone().lerp(bud,1.24)
-      const span=side.clone().multiplyScalar(.56*reach)
-      spray(stem,run,span,color,true)
-      span.set(0,.59*reach,0)
-      spray(stem,run,span,color,true)
-      for(const s of [-1,1]){
-        const point=stem.clone().lerp(bud,.56).addScaledVector(side,s*reach*.32)
-        point.y-=.27*reach
-        b.tri(top,point,bud,color)
-        b.tri(stem,top,point,color)
-      }
-    }
-    foliage.push({start:first,end:b.vertexCount})
-  }
-
-  // Warm backlit aspen crowns. Clustered sprays leave small openings
-  // around the tips to break the silhouette against the sky.
-  function aspen(p:V,h:number){
-    const tip=p.clone().add(new V(h*(rand()-.5)*.29,h,0))
-    contact(p,.19*h,.33*h)
-    const bark=0x90765b
-    b.rod(p,tip,.017*h,bark,.009,5)
-    // Vary crown width and the height of the fullest boughs without
-    // consuming layout randomness or changing the clearance envelope.
-    const phase=3.27*p.x+.83*p.z
-    const width=1.12+.27*sin(phase)
-    const full=.68+.17*cos(phase*2.7)
-    const autumn=new Color([0xf2a616,0xe48312,0xc8430c,0xedc02c][Math.floor(rand()*4)])
-    for(let i=0;i<13;i++){
-      const u=.29+.68*i/13,a=i*2.4+rand()*.73
-      const reach=h*(.11+.22*rand())*(1-u)**.53
-      const start=p.clone().lerp(tip,u)
-      const end=start.clone().add(new V(reach*cos(a),h*.146,reach*sin(a)))
-      b.rod(start,end,h*.005,bark,.003,3)
-      const r=h*(.076+.068*rand())
-      const gap=sin(phase+i*1.73)
-      const spread=r*width*(1.16-.94*abs(u-full)+.19*gap)
-      const rise=r*(.93+.29*cos(phase-a))
-      for(let k=0;k<(gap<-.65?2:4);k++){
-        const turn=a+k*2.4+phase
-        const span=new V(-sin(turn),.29*cos(3*turn),cos(turn)).multiplyScalar(1.32*spread)
-        const base=end.clone().add(new V(.41*spread*cos(turn),-1.13*rise,.41*spread*sin(turn)))
-        const high=base.clone().add(new V(.68*spread*cos(turn),2.44*rise,.68*spread*sin(turn)))
-        const lit=.27+.79*u+.39*cos(a+turn)
-        spray(base,high,span,autumn.clone().multiplyScalar(lit),false)
-      }
-      const first=b.vertexCount
-      for(let k=0;k<36;k++) {
-        const angle=k*2.4
-        const rise=rand()*2-1
-        const spread=r*(1-rise*rise)**.5
-        const q=end.clone().add(new V(spread*cos(angle),rise*r,spread*sin(angle)))
-        const center=end.clone().lerp(q,.45)
-        const tint=autumn.clone().multiplyScalar((.57+.42*rise+u*.43)*(.49+rand()*1.44))
-        const left=q.clone().add(new V(-.41*r,.43*r*cos(angle),.19*r))
-        const right=q.clone().add(new V(.37*r,.28*r*sin(angle),-.29*r))
-        b.tri(center,left,right,tint)
-        b.tri(left,q,right,tint)
-        if(k%2===0){
-          const sprig=q.clone().add(new V(.42*r*cos(angle),.43*r*rise,.47*r*sin(angle)))
-          b.tri(left,sprig,q,tint.clone().multiplyScalar(.86))
-          b.tri(right,sprig,q,tint)
-        }
-      }
-      foliage.push({start:first,end:b.vertexCount})
-    }
+  function tree(root:V,height:number,gold=false){
+    const distance=Math.hypot(root.x,Math.max(0,abs(root.z)-13))
+    const sapling=gold&&sin(root.z*3.2+root.x)<-.39
+    const width=gold?.44+rand()*.19:.76+rand()*.45
+    const radius=height*width*(gold?.57:.26)
+    contact(root,.72*radius,0)
+    contact(root,radius,.73*height)
+    const tint=gold?new Color(3.48+rand()*1.94,.66+rand()*1.24,.29):new Color(.84,1,1.14)
+    root.y-=.32
+    plants.push({root,height,width,tint,kind:sapling?'sumac':gold?'island':'fir',distance,
+      minLevel:distance>38?2:distance>17?1:undefined})
   }
 
   // Flat broken plates tilted together along the bedding plane.
@@ -298,6 +219,8 @@ function scenery(){
     contact(p,1.42*r,height)
     const stone=new Color(rand()<.5?0x756861:0x4f4b48)
     const az=rand()*6.28,n=7
+    const b=r>1.35?outcrops:gravel
+    if(b===outcrops)ledges.push({p,r,height,angle:az})
     const ring=Array.from({length:n},(_,i)=>{
       const a=az+(i+rand()*.39)*6.283/n
       const w=r*(.68+rand()*.47)
@@ -346,12 +269,12 @@ function scenery(){
     for(let i=0;i<87;i++){
       const z=rand()*98-49
       const p=bank(z,8+rand()*18)
-      spruce(p,4+8*rand())
+      tree(p,4+8*rand())
     }
     for(let j=0;j<16;j++){
       const z=rand()*79-39.5
       const p=bank(z,6.9+rand()*3.4)
-      aspen(p,3.6+rand()*4.2)
+      tree(p,3.2+rand()*4.15,true)
     }
     for(let i=0;i<26;i++){
       const z=rand()*84-42
@@ -368,48 +291,63 @@ function scenery(){
       const r=.03+rand()**2*.19
       slate(bank(z,4.4+rand()*1.34),r,.45*r)
     }
-    for(let i=0;i<1850;i++){
+    // Damp bracken low on the bank, taller deciduous thickets above
+    // the high-water line. Leave the middle of the meanders clear.
+    for(let i=0;i<520;i++){
       const z=rand()*72-36
-      const p=bank(z,5.92+rand()*3)
-      const h=.09+rand()**2*.39
-      const gold=new Color(rand()<.45?0xba7119:0xb99138).multiplyScalar(.36+rand())
-      for(let j=0;j<9;j++){
-        const a=j*2.4,dir=new V(cos(a),0,sin(a))
-        const tip=p.clone().addScaledVector(dir,h*rand())
-        tip.y+=h*rand()
-        const root=p.clone().addScaledVector(dir,.12*h)
-        b.tri(p,root,tip,gold)
-      }
+      const d=6.18+rand()*3.69
+      if(.46*sin(1.51*z)+.53*cos(1.7*d+z)+rand()<.21)continue
+      const root=bank(z,d)
+      const low=d<7.13||rand()<.47
+      const height=low?.16+rand()*.49:.47+rand()**2*1.74
+      const tint=rand()<.51?new Color(2.16,1.17,.58):new Color(1.15,1.24,.84)
+      root.y-=.044
+      plants.push({kind:low?'fern':'sumac',root,height,tint,
+        distance:Math.hypot(d,max(0,abs(z)-14))})
+      contact(root,height*(low?.92:.39),.22*height)
     }
   }
   // The shallow-water patch continues as far as the next forested bend.
   for(const side of [-1,1])for(let i=0;i<36;i++){
     const x=rand()*32-16,z=side*(50+8*rand())
     const base=new V(x,elevation(x,z)-.8,z)
-    spruce(base,3+8*rand())
+    tree(base,3+8*rand())
     if(i%2===0)slate(base,3+2*rand(),2+rand()*3)
   }
-  // Keep the original envelopes for camera clearance. Split off the
-  // foliage afterwards so only leaves need coverage testing.
-  const land=b.geometry(false)
-  const floor=clearanceMap(land,2.5)
-  const pos=land.attributes.position,rgb=land.attributes.color
-  let cursor=0,read=0
-  function retain(end:number){
-    for(const a of [pos,rgb])a.array.copyWithin(cursor*3,read*3,end*3)
-    cursor+=end-read
+  // Break up the dark strip at the toe with loose, low ground cover.
+  for(let i=0;i<450;i++){
+    const z=rand()*58-29,side=i%2?1:-1
+    const x=riverCenter(z)+side*(5.86+rand()*1.71)
+    const root=new V(x,elevation(x,z)-.035,z)
+    const height=.11+.39*rand()
+    if(root.y-grade(z)<1.13||cos(1.13*z+side)+sin(3.56*x)<-.58)continue
+    plants.push({kind:rand()>.5?'scrub':'fern',height,width:1.19,root,
+      tint:new Color(1.6,.93,.58),distance:Math.hypot(6,max(0,abs(z)-14))})
+    contact(root,.78*height,.21*height)
   }
-  for(const {start,end} of foliage){
-    retain(start)
-    read=end
+  // Clusters of smaller plants follow the edge of the shade rather
+  // than the shoreline, rooting on the downhill side of each outcrop.
+  for(const {p,r} of ledges){
+    if(abs(p.z)>30)continue
+    const side=Math.sign(p.x-riverCenter(p.z))
+    for(let i=0;i<12;i++){
+      const z=p.z+(rand()-.5)*r*2.1
+      const x=p.x-side*r*(.64+rand()*.43)
+      if(side*(x-riverCenter(z))<6.25)continue
+      const root=new V(x,elevation(x,z)-.06,z)
+      const height=.27+.61*rand()
+      plants.push({kind:i%3?'fern':'sumac',root,height,width:1.32,
+        tint:new Color(1.47,1.37,.67),distance:Math.hypot(x,max(0,abs(z)-14))})
+      contact(root,.8*height,height*.3)
+    }
   }
-  retain(pos.count)
-  for(const key of ['position','color'])
-    land.setAttribute(key,new BufferAttribute(land.attributes[key].array.subarray(0,cursor*3),3))
-  const leaves=trees.geometry(false)
-  leaves.setIndex(new BufferAttribute(indices.subarray(0,trees.vertexCount/4*6),1))
-  leaves.setAttribute('uv',new BufferAttribute(coords.subarray(0,trees.vertexCount*2),2))
-  return {land,leaves,shadow,floor}
+  if(fullResolution(true))weatherFirs(plants,gravel)
+  const land=gravel.geometry(false),walls=outcrops.geometry(false)
+  shadePlants(land,plants,sun)
+  shadePlants(walls,plants,sun)
+  const ground=clearanceMap(land,2.5,48,plants),ridge=clearanceMap(walls,2.5)
+  const floor=(x:number,z:number)=>max(ground(x,z),ridge(x,z))
+  return {land,walls,ledges,plants,shadow,floor}
 }
 
 // Angular ridges, cool in shadow and peach on the sun-facing slopes.
@@ -471,45 +409,6 @@ export function indexCanopy(g:BufferGeometry){
   g.setIndex(new BufferAttribute(ids,1))
 }
 
-// One branch at a time, with coverage averaged over subpixel leaves.
-function twigs(){
-  let seed=571
-  const rand=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
-  const data=new Uint8Array(256*128*4)
-  function spot(x:number,y:number,r:number,tone:number){
-    for(let j=max(0,Math.ceil(y-r));j<=min(127,y+r);j++)for(let i=Math.ceil(x-r);i<=x+r;i++){
-      if(i<0||i>=256||(i-x)**2+(j-y)**2>r*r)continue
-      const k=(j*256+i)*4
-      data[k]=tone*255
-      data[k+3]=255
-    }
-  }
-  for(let j=0;j<29;j++){
-    const angle=j*2.4,r=Math.sqrt(rand())*46
-    const x=64+r*cos(angle),y=64+r*sin(angle),tone=.23+.54*rand()+.17*y/128
-    for(let i=0;i<19;i++){
-      const a=rand()*6.28,d=rand()*16
-      spot(x+d*cos(a),y+d*sin(a),1.3+2.92*rand(),tone*(.51+.52*rand()))
-    }
-  }
-  for(let j=0;j<118;j++){
-    const x=129+j,length=(.16+.84*rand())*(60-.38*j)
-    const tone=.33+.62*rand()
-    for(let k=-length;k<=length;k++)spot(x+.21*abs(k),64+k,.55+rand()*1.4,tone)
-  }
-  const atlas=new DataTexture(data,256,128)
-  atlas.generateMipmaps=true
-  atlas.minFilter=LinearMipmapLinearFilter
-  atlas.magFilter=LinearFilter
-  atlas.needsUpdate=true
-  return atlas
-}
-
-const branch=wgslFn(`fn branch(p:vec3f,eye:vec3f,tint:vec3f,leaf:vec4f)->vec3f{
-  let value=leaf.r/max(.08,leaf.a);
-  return valleyHaze(p,eye,tint*(.09+2.04*value));
-}`,[textureNoise])
-
 export function createRiverTerrain(scene:Scene){
   const skyMat=new MeshBasicNodeMaterial({side:BackSide,depthWrite:false})
   skyMat.positionNode=positionGeometry.add(cameraPosition)
@@ -519,24 +418,49 @@ export function createRiverTerrain(scene:Scene){
   sky.renderOrder=-1000
   const tile=frothTexture(),map=texture(tile)
   tile.anisotropy=1
-  const atlas=twigs(),sprig=texture(atlas,uv())
-  const {land:terrain,leaves,shadow,floor}=scenery()
+  const {land:terrain,walls,ledges,plants,shadow,floor}=scenery()
+  const trees=createPlants(scene,plants,{sun,key:new Color(2.41,1.57,.71),fill:new Color(.39,.41,.56),
+    haze:new Color(.82,.52,.31),density:.014,clear:10})
   const landMat=new MeshBasicNodeMaterial({side:DoubleSide})
   landMat.colorNode=canopy({p:positionWorld,eye:cameraPosition,tint:attribute('color','vec3'),map,smp:map}) as Node<'vec3'>
-  const treeMat=new MeshBasicNodeMaterial({side:DoubleSide,alphaTest:.31})
-  treeMat.colorNode=branch({p:positionWorld,eye:cameraPosition,tint:attribute('color','vec3'),leaf:sprig}) as Node<'vec3'>
-  treeMat.opacityNode=sprig.a
-  const trees=new Mesh(leaves,treeMat)
   const land=new Mesh(terrain,landMat)
+  const plates=new Mesh(walls,landMat)
+  land.add(plates)
+  // Keep the same dry-bank envelopes and clearance on the compact tier.
+  // The outer apron is buried in the sloping bank on every side.
+  const scans=fullResolution(true)?loadShore(({rock,farRock},maps)=>{
+    const chunks=ledges.map(({p,r,height,angle})=>shape(abs(p.z)<16?rock:farRock,q=>{
+      const u=q.x-.18,v=q.z+.19
+      const x=p.x+r*.76*(cos(angle)*u-sin(angle)*v)
+      const z=p.z+r*.66*(sin(angle)*u+cos(angle)*v)
+      const local=elevation(x,z)
+      // A scan of a rounded boulder can look balanced on a point
+      // when stretched upright. Bury its shoulder on the downhill side.
+      const thickness=min(.71*r,height)
+      const crest=p.y+thickness*(1.45*q.y-.67)
+      q.set(x,min(crest,local+thickness*(q.y*1.56-.69)),z)
+    }))
+    const rocks=rockBatch(chunks,maps,2)
+    land.add(rocks)
+    plates.visible=false
+    return ()=>{
+      rocks.removeFromParent()
+      rocks.geometry.dispose()
+      rocks.material.dispose()
+    }
+  }):undefined
   const bed=valleyBed(map,shadow)
+  const gravel=fullResolution(true)?streamBed(bed.material,2.45,3/64):undefined
   const range=new Mesh(mountains(),new MeshBasicMaterial({vertexColors:true,side:DoubleSide}))
-  const objects=[sky,bed,land,range,trees]
+  const objects=[sky,bed,land,range]
   scene.add(...objects)
   indexCanopy(land.geometry)
   return {
+    ready:Promise.all([trees.ready,scans?.ready,gravel?.ready]).then(()=>{}),
+    update(t:number){trees.update(t);gravel?.update(t)},
     cameraFloor:(x:number,z:number)=>max(grade(z)+1.18,elevation(x,z)+.47,floor(x,z)),
     dispose(){
-      tile.dispose();atlas.dispose()
+      gravel?.dispose();tile.dispose();trees.dispose();scans?.dispose();walls.dispose()
       for(const mesh of objects){
         mesh.removeFromParent()
         mesh.material.dispose()

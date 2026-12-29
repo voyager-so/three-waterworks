@@ -1,3 +1,4 @@
+import {addRanges} from './ranges'
 import { Color, DoubleSide, Mesh, MeshBasicNodeMaterial, Vector3 as V, type Node } from 'three/webgpu'
 import { attribute, cameraPosition, positionWorld, vec2, wgsl, wgslFn } from 'three/tsl'
 import { Batch } from './assets-geometry'
@@ -73,28 +74,31 @@ const weather=wgslFn(`fn raceCoast(p:vec3f,c:vec3f,eye:vec2f)->vec3f{
   let salt=1.-smoothstep(.016,.081+pixel,abs(p.y-.94-.28*joint-.13*beds));
   let wet=1.-smoothstep(.29,1.2,p.y+.36*joint);
   let stain=1.-smoothstep(28.,108.,length(p.xz-eye));
-  let stone=c*max(.25,1.+rough-.51*cleft+.28*ledge)*mix(1.,.39,wet);
+  let shrubs=smoothstep(-.16,.28,.58*joint+.52*mass+.47*beds+.53*grit)*smoothstep(1.4,5.,p.y);
+  let albedo=mix(c,c*vec3f(.21,.33,.38),shrubs);
+  let stone=albedo*max(.19,1.+rough-.51*cleft+.28*ledge)*mix(1.,.39,wet);
   let crust=vec3f(.136,.10,.074)*salt*(.32+.62*grit);
-  return mix(c,stone+crust,stain);
+  let mist=1.-exp(-.0012*length(p.xz-eye)*(.5+exp(-.41*max(p.y,0.))));
+  return mix(mix(c,stone+crust,stain),vec3f(.44,.176,.113),mist);
 }`,[shale])
 
-// Two radial layers frame the sun. Bake broad-scale lighting per vertex,
+// Bake broad-scale lighting on the inner shelf per vertex,
 // leaving short-scale grain and the dark intertidal zone to the shader.
-export function buildHeadlands(wide=false){
+export function buildHeadlands(wide=false,detailed=false){
   const b=new Batch(12800)
   const sun=new V(...SUN.sunset).normalize()
   const haze=new Color(0xed9975)
   let seed=215
   const rand=()=> (seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296
   const normal=new V(),temp=new V(),tint=new Color()
-  function granite(p:V,n:V,far=false){
+  function granite(p:V,n:V){
     const key=Math.max(0,n.dot(sun))
     const light=(.82+.31*rand())*(.86+.36*n.y)
     tint.setRGB(.027,.044,.082).multiplyScalar(light)
     tint.r+=.44*key*key
     tint.g+=.17*key*key
     tint.b+=.062*key*key
-    tint.lerp(haze,far?.34:.032+.047*Math.max(0,n.y))
+    tint.lerp(haze,.022+.029*Math.max(0,n.y))
     b.vertex(p,tint)
   }
   function rock(a:V,c:V,d:V){
@@ -121,28 +125,32 @@ export function buildHeadlands(wide=false){
     // A broken skirt of windward boughs and a narrower leader.
     const axis=(u:number)=>base.clone().add(v(h*lean*u,h*u,0))
     const phase=base.x+base.z
-    for(let k=0;k<12;k++){
-      const a=phase+2.4*k,t=k/13
+    const branches=detailed?28:12
+    for(let k=0;k<branches;k++){
+      const a=phase+2.4*k,t=k/(branches+1)
       const reach=h*slope*(1-t)**.6*(.91+.37*Math.cos(3*a))
       const tip=axis(t).add(v(Math.cos(a)*reach,-.46*reach,Math.sin(a)*reach))
-      b.tri(axis(t-.12),tip,axis(Math.min(1,t+.34)),k%3?0x1b2433:0x303744)
+      b.tri(axis(t-.12),tip,axis(Math.min(1,t+.34)),k%3?0x32242c:0x513637)
     }
   }
 
-  for(const far of [true,false]){
-    const n=wide?(far?307:563):far?213:296
-    const levels=far?[-.25,.47,.77,1]:[-.34,.015,.079,.15,.33,.40,.64,.72,.90,1]
+  function shelf(){
+    const n=detailed?(wide?803:618):(wide?563:296)
+    const levels=[-.34,.015,.079,.15,.33,.40,.64,.72,.90,1]
     const rows:V[][]=[]
     for(let i=0;i<n;i++){
       const a=tau*i/n
       const c=Math.cos(a),s=Math.sin(a)
       const facing=c*sun.x+s*sun.z
       const gap=Math.max(0,Math.min(1,(.963-facing)*6))
-      const radius=(wide?(far?205:128):far?129:43)+4*Math.sin(6*a)+2.7*Math.sin(13*a)+rand()*1.32
-      const terrain=.52+.23*Math.cos(5*a)+.107*Math.sin(17*a)+.122*rand()+.06*Math.sin(42*a)
-      const high=(wide?(far?66:26):far?48:16)*terrain*gap+(far?2.1:-.65)
+      const radius=(wide?128:43)+4*Math.sin(6*a)+2.7*Math.sin(13*a)+rand()*.55
+      const terrain=.52+.23*Math.cos(5*a)+.107*Math.sin(17*a)+.057*rand()+.052*Math.sin(42*a)+.028*Math.cos(97*a)
+      // The chase camera looks past the inside of the turn. Offset the
+      // rocky sill from the sun bearing to keep its reflection in view.
+      const sill=detailed&&!wide?(1-gap)*Math.max(0,Math.min(1,(.987-Math.cos(a+2.145))*37)):0
+      const high=(wide?24:13.7)*terrain*gap-.65+sill*(1.1+2.4*terrain+.28*Math.sin(53*a))
       rows.push(levels.map(y=>{
-        const r=radius+Math.max(0,y)*9+rand()*1.28+1.32*Math.sin(y*20+2*a)
+        const r=radius+Math.max(0,y)*9+rand()*.53+1.32*Math.sin(y*20+2*a)
         return v(c*r,y<0?-4:high*y+(rand()-.18)*.48,s*r)
       }))
     }
@@ -155,25 +163,26 @@ export function buildHeadlands(wide=false){
     }))
     for(let i=0;i<n;i++){
       const next=(i+1)%n,a=rows[i],c=rows[next]
-      const emit=(i:number,j:number)=>granite(rows[i][j],normals[i][j],far)
+      const emit=(i:number,j:number)=>granite(rows[i][j],normals[i][j])
       for(let j=1;j<a.length;j++){
         emit(i,j-1);emit(i,j);emit(next,j)
         emit(i,j-1);emit(next,j);emit(next,j-1)
       }
-      if(far||a[last].y<1)continue
-      if(i%3===0){
+      if(a[last].y<1)continue
+      if(rand()<.27){
         const base=a[1].clone().lerp(c[1],rand())
         base.multiplyScalar(.934+.056*rand()).y=-.34
-        talus(base,.64+1.45*rand())
+        talus(base,.22+1.32*rand()**1.8)
       }
-      if(i%3===1&&rand()>.13)for(let j=0;j<5;j++){
-        const row=j===0?last-2:last
+      if(rand()<.39+.46*Math.sin(i*.152))for(let j=0;j<(detailed?8:4);j++){
+        const row=j<3?last-1-j:last
         const base=a[row].clone().lerp(c[row],rand())
-        const h=.47+rand()**1.45*2.58
-        fir(base,h)
+        const h=.28+rand()**1.65*1.16
+        fir(base.setY(base.y-.11),h)
       }
     }
   }
+  shelf()
   if(wide)for(const {x,z,radius} of skerries){
     talus(v(x,-.36,z),radius)
     for(let j=0;j<10;j++){
@@ -184,6 +193,7 @@ export function buildHeadlands(wide=false){
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
   material.colorNode=weather({p:positionWorld,c:attribute('color','vec3'),eye:wide?cameraPosition.xz:vec2(0)}) as Node<'vec3'>
   const mesh=new Mesh(b.geometry(false),material)
+  material.addEventListener('dispose',addRanges(mesh,'race',wide,detailed))
   mesh.name='Race headlands'
   return mesh
 }

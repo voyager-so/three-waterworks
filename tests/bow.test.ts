@@ -90,3 +90,20 @@ test('legacy rescue motion, idle, disabled spray and disposal leave the borrowed
   assert.throws(()=>spray.update(0,forward(4)),/disposed/)
   sea.dispose()
 })
+
+test('the gale carries a slam sheet and runoff on each rail and respects the spray control',()=>{
+  const scene=new Scene()
+  const sea=createBluewater(scene,{size:128})
+  const n=scene.children.length
+  const spray=createBowSpray(scene,new Object3D(),sea.waves,sea.sky,undefined,true)
+  try{
+    for(const enabled of [true,false,true]){
+      spray.update(.1,forward(8),enabled)
+      for(const name of ['Cutter slam sheet','Cutter deck runoff']){
+        const sheets=scene.children.filter(mesh=>mesh.name===name)
+        assert.equal(sheets.length,2)
+        assert.ok(sheets.every(mesh=>mesh.visible===enabled))
+      }
+    }
+  }finally{spray.dispose();assert.equal(scene.children.length,n);sea.dispose()}
+})

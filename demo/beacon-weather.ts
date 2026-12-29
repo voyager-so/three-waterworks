@@ -1,10 +1,14 @@
+import {weatherSkies} from './panorama'
+import {makeOceanSky} from '../src/spectral/sky'
+import {frontLight} from '../src/spectral/front'
+import {waveBands} from '../src/spectral/bands'
 import {spindriftPattern} from '../src/spindrift'
 import {
-  BackSide, DoubleSide, Mesh, MeshBasicNodeMaterial, SphereGeometry,
-  type Node, type Scene, type StorageBufferAttribute, Vector3,
+  BackSide, Color, DoubleSide, Mesh, MeshBasicNodeMaterial, SphereGeometry,
+  type Node, type Scene, type StorageBufferAttribute, type WebGPURenderer, Vector3,
 } from 'three/webgpu'
 import { cameraPosition, normalWorld, positionWorld, positionGeometry, storage, uniform, varying,
-  wgsl, wgslFn, uint, vec3, attribute } from 'three/tsl'
+  wgsl, wgslFn, uint, vec3, vec4, float, texture, attribute } from 'three/tsl'
 import { BufferAttribute,BufferGeometry } from 'three/webgpu'
 import {headland,platformRadius,skerryRock,towerX} from './beacon-bed'
 
@@ -100,7 +104,15 @@ fn galeSwell(q:vec2f,t:f32)->vec4f{
 const seaWave=wgslFn(`fn outerSwell(p:vec3f,t:f32,cell:vec4f)->f32{
   return mix(cell.x+cell.w,galeSwell(p.xz,t).x,ringWeight(p.xz));
 }`,[swell])
-const whitecaps=wgslFn(`fn galeWater(p:vec3f,eye:vec3f,t:f32,sun:vec3f,amount:f32)->vec3f{
+const crossSea=wgslFn(`fn outerSea(p:vec3f,cell:vec4f,offset:vec3f)->vec3f{
+  let h=vec3f(0.,cell.x+cell.w,0.);
+  return p+mix(h,offset,ringWeight(p.xz));
+}`,[swell])
+const air=wgsl(frontLight)
+const skylight=wgslFn(`fn galeReflection(ray:vec3f,sun:vec3f)->vec3f{
+  return frontAir(ray,sun,.12);
+}`,[air])
+const whitecaps=wgslFn(`fn galeWater(p:vec3f,eye:vec3f,t:f32,sun:vec3f,amount:f32,band:vec4f,high:f32)->vec3f{
   let v=normalize(eye-p);
   let l=length(eye-p);
   let wave=galeSwell(p.xz,t);
@@ -113,7 +125,7 @@ const whitecaps=wgslFn(`fn galeWater(p:vec3f,eye:vec3f,t:f32,sun:vec3f,amount:f3
   // actual surface tangents, then hand off to smooth open-sea normals.
   let plane=cross(dpdx(p),dpdy(p));
   let geometric=plane.xz*sign(plane.y)/max(abs(plane.y),1.e-10);
-  let slope=mix(clamp(geometric,vec2f(-1.),vec2f(1.)),-wave.yz,ringWeight(p.xz));
+  let slope=mix(clamp(geometric,vec2f(-1.),vec2f(1.)),mix(-wave.yz,band.xy,high),ringWeight(p.xz));
   let ripple=vec2f(.29*(fine-.5),.33*scale*(noise-.5));
   let n=normalize(vec3f(slope.x+ripple.x,1.,slope.y+ripple.y));
   let r=reflect(-v,n);
@@ -123,14 +135,23 @@ const whitecaps=wgslFn(`fn galeWater(p:vec3f,eye:vec3f,t:f32,sun:vec3f,amount:f3
   // would otherwise paint a straight white stripe on the horizon.
   let crest=wave.x;
   let leading=wave.w;
-  let cap=smoothstep(.38,.94,crest)*smoothstep(.035,.36,leading);
-  let tail=smoothstep(.29,1.03,crest+.18*(fine-.5));
+  let cap=mix(smoothstep(.38,.94,crest)*smoothstep(.035,.36,leading),smoothstep(.15,.44,band.z),high);
+  let tail=mix(smoothstep(.29,1.03,crest+.18*(fine-.5)),band.w,high);
   let air=sprayLace(q,vec2f(.74*cap,.64*tail)*ringWeight(p.xz),vec2f(.21,.48));
   let f=.024+.78*pow(1.-saturate(length(vec2f(.079,max(0.,dot(v,n))))),5.);
+  if(high>.5){
+    let mist=frontAir(normalize(vec3f(-v.x,.01,-v.z)),sun,0.);
+    let sky=frontAir(r,sun,.12);
+    let foam=saturate(amount*(air.x+.26*cap*noise*ringWeight(p.xz)));
+    let water=vec3f(.014,.062,.078)*(.57+.64*fine)+vec3f(.031,.138,.132)*foam;
+    let surface=mix(water,sky,f)+glint*vec3f(.52,.63,.75);
+    let color=mix(surface,vec3f(.72,.88,.95)*air.y,foam);
+    return mix(color,mist,smoothstep(24.,174.,l));
+  }
   let horizon=squallSky(vec3f(normalize(-v.xz).x,.02,normalize(-v.xz).y),t,sun);
   let surface=mix(vec3f(.014,.069,.093)*(.78+.51*fine),squallSky(r,t,sun),f)+glint*vec3f(7.,4.2,2.);
   return mix(mix(surface,vec3f(.77,.91,1.07)*air.y,saturate(amount*air.x*scale)),horizon,smoothstep(35.,218.,l));
-}`,[weather,spindriftPattern,swell])
+}`,[weather,spindriftPattern,swell,air])
 
 // Four expanding strips share the exact first row of physical vertices.
 // Only those cells seed the outer swell. The horizon never injects flux.
@@ -161,9 +182,10 @@ export function offshoreRing(){
 // Keep the numerical surface intact up to the perimeter. Blend only
 // outgoing radiance to match the horizon, even for oblique views.
 const combine=wgslFn(`fn galeTransition(p:vec3f,inner:vec3f,outer:vec3f,
-  eye:vec3f,t:f32,sun:vec3f)->vec3f{
+  eye:vec3f,t:f32,sun:vec3f,high:f32)->vec3f{
   let edge=max(abs(p.x),abs(p.z));
-  let blue=inner*vec3f(.81,.67,.87)+vec3f(.008,.009,.015);
+  let base=inner*vec3f(.81,.67,.87)+vec3f(.008,.009,.015);
+  let blue=mix(base,inner*vec3f(.86,.91,.94),high);
   // A sea-level mirror cannot project the tower onto a film 2.6 m
   // above it. Recover the wet coping as the overtopping bore drains.
   let depth=p.y-2.6;
@@ -214,7 +236,7 @@ function foundation(){
   return g
 }
 
-export function createStormWeather(scene:Scene,state:StorageBufferAttribute,wet:StorageBufferAttribute){
+export function createStormWeather(scene:Scene,state:StorageBufferAttribute,wet:StorageBufferAttribute,full=false){
   const t=uniform(0),sun=uniform(stormSun)
   const sunAt=(p:Node<'vec3'>)=>shade({p,sun}) as Node<'float'>
   const lighting={p:positionWorld,eye:cameraPosition,t,sun}
@@ -224,27 +246,65 @@ export function createStormWeather(scene:Scene,state:StorageBufferAttribute,wet:
   terrain.colorNode=rock({...lighting,n:normalWorld,wet:varying(storage(wet,'float').toReadOnly().element(source))}) as Node<'vec3'>
   const ground=new Mesh(geometry,terrain)
   ground.name='Storm platform'
-  const dome=new MeshBasicNodeMaterial({side:BackSide,depthWrite:false})
-  dome.colorNode=sky(lighting) as Node<'vec3'>
-  const vault=new Mesh(new SphereGeometry(510,48,24),dome)
-  vault.renderOrder=-2000
+  const front=full?makeOceanSky({stormFront:true,direction:stormSun}):null
+  const skies=weatherSkies(full)
+  if(front)skies?.install(front)
+  function simpleSky(){
+    const dome=new MeshBasicNodeMaterial({side:BackSide,depthWrite:false})
+    dome.colorNode=sky(lighting) as Node<'vec3'>
+    return new Mesh(new SphereGeometry(510,48,24),dome)
+  }
+  const vault=front?.mesh??simpleSky()
+  if(full)vault.geometry.scale(17,17,17)
+  vault.renderOrder=full?1000:-2000
   vault.name='Squall'
   const sea=new MeshBasicNodeMaterial({side:DoubleSide})
   const cell=storage(state,'vec4').toReadOnly().element(uint(attribute('sourceCell','uint')))
-  const y=seaWave({p:positionGeometry,t,cell}) as Node<'float'>
-  sea.positionNode=vec3(positionGeometry.x,y,positionGeometry.z)
-  const amount=uniform(1)
-  const ocean=whitecaps({...lighting,amount}) as Node<'vec3'>
-  sea.colorNode=ocean
-  const edgeShade=(p:Node<'vec3'>,inner:Node<'vec3'>)=>combine({...lighting,p,inner,outer:ocean}) as Node<'vec3'>
+  // The open shelf has its own finite-depth spectrum. Displacement
+  // vanishes on the numerical boundary, including its horizontal part.
+  const seaState=full?waveBands({windSpeed:22,direction:1.19,depth:25,fetch:42000,choppiness:1.22},true):null
+  const high=float(Number(full)),amount=uniform(1)
+  const ocean=whitecaps({...lighting,amount,band:vec4(0),high}) as Node<'vec3'>
+  if(seaState){
+    const [long,chop,short]=seaState.bands.map(({shape,slope,length,size})=>{
+      const uv=positionGeometry.xz.div(length).add(.5/size)
+      return {d:texture(shape,uv).level(float(0)).xyz,n:texture(slope,varying(uv))}
+    })
+    const offset=long.d.add(chop.d)
+    sea.positionNode=crossSea({p:positionGeometry,cell,offset}) as Node<'vec3'>
+    const normal=long.n.xy.add(chop.n.xy).add(short.n.xy)
+    const band=vec4(normal,long.n.z.add(chop.n.z).negate().add(2),long.n.w.max(chop.n.w.mul(.56)))
+    sea.colorNode=whitecaps({...lighting,amount,band,high}) as Node<'vec3'>
+  }else{
+    const y=seaWave({p:positionGeometry,t,cell}) as Node<'float'>
+    sea.positionNode=vec3(positionGeometry.x,y,positionGeometry.z)
+    sea.colorNode=ocean
+  }
+  const edgeShade=(p:Node<'vec3'>,inner:Node<'vec3'>)=>combine({...lighting,p,inner,outer:ocean,high}) as Node<'vec3'>
   const outer=new Mesh(offshoreRing(),sea)
   outer.name='Outer swell'
   scene.add(vault,ground,outer)
   return {
-    sunAt,shade:edgeShade,
-    update(time:number,foam=1){t.value=time;amount.value=foam},
+    ready:skies?.ready,sunAt,shade:edgeShade,
+    lighting:full?{
+      sun:{direction:stormSun,color:new Color(.46,.53,.61)},
+      environment:(ray:Node<'vec3'>)=>skylight({ray,sun}) as Node<'vec3'>,
+      scattering:new Color(.015,.072,.082),roughness:.17,
+    }:undefined,
+    update(time:number,foam=1,renderer?:WebGPURenderer){
+      t.value=time
+      amount.value=foam
+      if(renderer){
+        front?.update(renderer,time)
+        skies?.update(renderer,time,'storm')
+        seaState?.update(renderer,time)
+      }
+    },
     dispose(){
-      for(const mesh of [ground,vault,outer]){
+      skies?.dispose()
+      front?.dispose()
+      seaState?.dispose()
+      for(const mesh of front?[ground,outer]:[ground,vault,outer]){
         mesh.removeFromParent()
         mesh.material.dispose()
         mesh.geometry.dispose()

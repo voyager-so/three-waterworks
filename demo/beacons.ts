@@ -1,3 +1,4 @@
+import {createRanges} from './ranges'
 import {
   AdditiveBlending, DoubleSide, Float32BufferAttribute, InstancedBufferAttribute,
   InstancedBufferGeometry, InstancedMesh, Mesh, MeshBasicNodeMaterial,
@@ -145,37 +146,6 @@ function flares(){
   return {mesh,anchors,clock}
 }
 
-// Distant low volcanic shoulders, leaving the route and setting sun clear.
-// Move with the floating origin as part of the horizon, outside play space.
-const landLight=wgslFn(`fn headlandLight(p:vec3f,eye:vec3f,air:vec3f,key:vec3f)->vec3f{
-  // The farther ridge recedes into the same aerosol as the ocean horizon.
-  let distant=smoothstep(535.,590.,distance(p,eye));
-  let fog=.31+.26*distant+.14*(1.-smoothstep(0.,13.,p.y));
-  let rock=vec3f(.028,.041,.057)*(.56+.7*key);
-  return mix(rock,min(air,vec3f(1.4)),fog);
-}`)
-function headlands(light:Light,air:Node<'vec3'>){
-  const b=new Batch(1600)
-  for(const [heading,span,height] of [[.73,.49,34],[-.9,.54,46],[1.78,.42,54],[-2.17,.28,28],[2.83,.39,38]]){
-    for(const far of [true,false]){
-      const ridge=(i:number,base=false)=>{
-        const u=i/72
-        const a=heading+span*(2*u-1)+(far?.06:-.077)
-        const d=far?623:507
-        const fold=.51+.25*sin(19*u+heading)+.115*sin(37*u)+.06*cos(87*u+heading)+.047*sin(267*u)
-        const h=base?-8:height*(far?1:.48)*fold*Math.pow(sin(PI*u),.45)
-        return v(d*sin(a),h,d*cos(a))
-      }
-      for(let i=0;i<72;i++)b.quad(ridge(i,true),ridge(i),ridge(i+1),ridge(i+1,true),0xffffff)
-    }
-  }
-  const paint=new MeshBasicNodeMaterial({side:DoubleSide})
-  paint.colorNode=landLight({p:positionWorld,eye:cameraPosition,air,key:light.sunColor}) as Node<'vec3'>
-  const mesh=new Mesh(b.geometry(false),paint)
-  mesh.name='Distant headlands'
-  return mesh
-}
-
 const rate=8
 type Pose={height:number,x:number,z:number}
 interface Slot {gate:number,tick:number,a:Pose,b:Pose}
@@ -194,9 +164,9 @@ function sample(probe:Probe,p:Pose,x:number,z:number,t:number){
 /** Positive-Z course with red to port (+X) and green to starboard (-X).
  * Slot identities wrap in both directions. Every pose is seekable, including
  * when a boat reverses course or a cached gate reappears from over the horizon. */
-export function createBeacons(scene:Scene,probe:Probe,light:Light){
+export function createBeacons(scene:Scene,probe:Probe,light:Light,high=true){
   const air=light.haze(positionWorld.sub(cameraPosition))
-  const glow=flares(),land=headlands(light,air)
+  const glow=flares(),land=createRanges('passage',false,{sun:light.sun,key:light.sunColor,air},high)
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
   paint.colorNode=shade({p:positionWorld,eye:cameraPosition,tint:attribute('color','vec3'),
     coating:attribute('coating','float'),t:glow.clock,air,sun:light.sun,key:light.sunColor}) as Node<'vec3'>

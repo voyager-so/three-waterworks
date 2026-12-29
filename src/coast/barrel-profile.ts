@@ -1,7 +1,7 @@
 import {wgsl,wgslFn} from 'three/tsl'
 
 // In a moving vertical plane, x points shoreward and y is measured from
-// the trough. Both sides of the tip share the same downward tangent.
+// the trough. A rounded rim joins the falling sheet to the rising inner wall.
 const profile=wgsl(`
 struct CurlSection {
   shoulder:vec2f, crown:vec2f, tip:vec2f, inner:vec2f, wall:vec2f, foot:vec2f,
@@ -26,12 +26,12 @@ fn curlSection(p:vec2f,q:vec4f,h:vec4f,axis:vec2f)->CurlSection{
   let fall=smoothstep(.425,.748,age);
   let height=clamp(h.x-h.y+.26+.017*wave,.4,1.65);
   let finger=smoothstep(-.73,1.32,tuft+.47*thread+.17*wave);
-  let tear=(.047+.145*smoothstep(.29,.57,age))*finger+.024*thread;
+  let tear=(.022+.055*smoothstep(.29,.57,age))*finger+.007*thread;
   let lip=vec2f(.31+.72*pitch+.014*wave,.985-.85*fall+.012*wave);
-  let tip=lip+vec2f(.16,-1.)*tear;
-  let thick=.132+.021*wave-.081*finger;
-  return CurlSection(vec2f(-1.72,.77),vec2f(tip.x,lip.y+.132+.45*fall),tip,
-    tip-vec2f(0.,thick*.74),vec2f(.06,.48),vec2f(1.62,0.),age,height,wave);
+  let tip=lip+vec2f(.09,-1.)*tear;
+  let radius=.092-.037*fall-.023*finger;
+  return CurlSection(vec2f(-1.72,.77),vec2f(tip.x,lip.y+.18+.39*fall),tip,
+    vec2f(radius,.084+.23*fall),vec2f(.06,.48),vec2f(1.62,0.),age,height,wave);
 }
 fn curlCubic(a:vec2f,b:vec2f,c:vec2f,d:vec2f,t:f32)->vec2f{
   let r=1.-t;
@@ -39,10 +39,15 @@ fn curlCubic(a:vec2f,b:vec2f,c:vec2f,d:vec2f,t:f32)->vec2f{
 }
 fn curlPoint(f:CurlSection,u:f32)->vec2f{
   var v=vec2f(0.);
-  if(u<-.44){
-    v=curlCubic(f.shoulder,vec2f(-.76,1.02),f.crown,f.tip,saturate((u+1.72)/1.28));
+  let r=f.inner.x;
+  let inner=f.tip-vec2f(2.*r,0.);
+  if(u<-.56){
+    v=curlCubic(f.shoulder,vec2f(-.76,1.02),f.crown,f.tip,saturate((u+1.72)/1.16));
+  }else if(u<-.32){
+    let angle=(u+.56)*(3.14159265/.24);
+    v=f.tip+r*vec2f(cos(angle)-1.,-sin(angle));
   }else if(u<.64){
-    v=curlCubic(f.tip,f.inner,vec2f(.12,.92),f.wall,(u+.44)/1.08);
+    v=curlCubic(inner,inner+vec2f(0.,f.inner.y),vec2f(.12,.92),f.wall,(u+.32)/.96);
   }else{
     v=curlCubic(f.wall,vec2f(.02,.16),vec2f(.43,0.),f.foot,saturate((u-.64)/.98));
   }
@@ -77,7 +82,7 @@ export const metrics=wgslFn(`fn barrelMetrics(p:vec2f,q:vec4f,h:vec4f,w:f32,axis
   let tangent=curlPoint(f,u+.012)-curlPoint(f,u-.012);
   let n=vec2f(-tangent.y,tangent.x)/max(.0001,length(tangent));
   var path=1.6;
-  if(u> -1.24 && u<.62 && v.x>f.wall.x){
+  if(abs(u+.44)>.13 && u> -1.24 && u<.62 && v.x>f.wall.x){
     var lo=0.;
     var hi=select(1.08,1.28,u>=-.44);
     let signU=select(1.,-1.,u>=-.44);
@@ -89,6 +94,10 @@ export const metrics=wgslFn(`fn barrelMetrics(p:vec2f,q:vec4f,h:vec4f,w:f32,axis
     let chord=curlPoint(f,-.44+signU*(lo+hi)*.5)-v;
     path=max(.012,abs(dot(chord,n)));
   }
+  // At the turn the two branches no longer share an x-coordinate.
+  // Blend from the local diameter to the opposing chord out on the roof.
+  let thickness=f.inner.x*(1.+abs(n.x));
+  path=mix(thickness,path,smoothstep(.13,.31,abs(u+.44)));
   var dist=0.;
   var last=curlPoint(f,-.44);
   for(var j=1;j<=5;j++){

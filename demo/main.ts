@@ -1,3 +1,4 @@
+import {createFinish} from './finish'
 import {viewerQuality} from './viewer-quality'
 import {flumeLayouts} from './flume-plan'
 import { bindGrab } from './tank-controls'
@@ -35,7 +36,6 @@ const launch=el<HTMLButtonElement>('#launch')
 const experiment=el<HTMLSelectElement>('#experiment')
 const fit=el<HTMLSelectElement>('#fit')
 experiment.value=params.get('bounce')==='gpu'?'gpu':params.get('bounce')==='1'?'drop':'dam'
-fit.value=(params.get('anisotropy')??(initialStudy==='flume'?'1':'0'))==='1'?'sheet':'round'
 const menu=el<HTMLSelectElement>('#study')
 for(const {id,name} of studies)menu.add(new Option(name,id))
 let current=0
@@ -71,7 +71,7 @@ function saveSettings(){
   else if(id==='tank'&&experiment.value==='drop')params.set('bounce','1')
   else params.delete('bounce')
   if((id==='tank'||id==='flume')&&fit.value==='sheet')params.set('anisotropy','1')
-  else if(id==='flume')params.set('anisotropy','0')
+  else if(id==='flume'||id==='tank')params.set('anisotropy','0')
   else params.delete('anisotropy')
   if(id==='reef'&&shoaling.checked)params.set('shoaling','1')
   else params.delete('shoaling')
@@ -142,6 +142,7 @@ async function init(){
   panel.addEventListener('input',invalidate)
   panel.addEventListener('change',invalidate)
   const quality=viewerQuality(params,!!explore,gpu.adapterInfo?.vendor??'')
+  const finish=createFinish(renderer)
   const rig=createRig(camera,orbit,controls)
   function reset(){
     invalidate()
@@ -167,6 +168,7 @@ async function init(){
     controls.dispose()
     detachGrab?.()
     runtime?.dispose()
+    finish.dispose()
     renderer.dispose()
   }
   const manual=import.meta.env.DEV && params.has('manual')
@@ -218,16 +220,20 @@ async function init(){
   let interacted=false
   const interact=()=>{interacted=true}
   for(const event of ['pointerdown','wheel','keydown'])window.addEventListener(event,interact,true)
-  function load(index:number){
+  function load(index:number,mode='orbit'){
     interacted=false
     const previous=studies[current]?.id
     current=(index+studies.length)%studies.length
     const {id,name,follow,controls:available}=studies[current]
-    phaseOffset=0
+    // Open on the ray crossing the sun and the launch between the piers.
+    // Seek only the actors. A camera cut keeps their current positions.
+    phaseOffset=mode!=='orbit'?0:id==='dive'?2.5:id==='port'?24:0
     phase.valueAsNumber=breakerProfile(0,0).phase
     el('#phase-row').hidden=!available.phase
     menu.value=id
-    cameraMode.options[3].textContent=id==='dive'?'Coral shelf':'Waterline'
+    cameraMode.querySelector('[value="deckside"]')?.remove()
+    if(id==='galleon')cameraMode.add(new Option('Alongside bow','deckside'))
+    cameraMode.options[3].textContent=id==='galleon'?'On deck':id==='dive'?'Coral shelf':'Waterline'
     cameraMode.options[6].textContent=params.get('split')==='swim'?'Surface swim':'Trawler waterline'
     cameraMode.options[1].textContent=follow
     jets.parentElement!.hidden=!available.jets
@@ -236,7 +242,11 @@ async function init(){
     cameraMode.options[6].hidden=cameraMode.options[7].hidden=id!=='dive'
     shoaling.parentElement!.hidden=id!=='reef'
     experiment.parentElement!.hidden=id!=='tank'
-    if(runtime&&previous!==id)fit.value=id==='flume'?'sheet':'round'
+    if(!runtime||previous!==id){
+      const sheet=id==='flume'||(id==='tank'&&quality.level==='high')
+      const override=runtime?null:params.get('anisotropy')
+      fit.value=(override??(sheet?'1':'0'))==='1'?'sheet':'round'
+    }
     fit.parentElement!.hidden=id!=='tank'&&id!=='flume'
     const game=id==='tank'&&experiment.value!=='dam'
     launch.hidden=!game
@@ -256,6 +266,7 @@ async function init(){
     runtime?.dispose()
     quality.reset()
     const {water,spacing,reflections,transmission}=quality.options(id)
+    if(available.sky)water.storm=sky.value==='storm'&&quality.level==='high'
     runtime=createRuntime(scene,id,transmission,reflections,{
       highQuality:quality.level==='high',
       hullContact:quality.level==='high'&&!(import.meta.env.DEV&&params.get('contact')==='off'),
@@ -268,7 +279,8 @@ async function init(){
     loaded.ready?.then(()=>{
       if(runtime!==loaded)return
       invalidate()
-      if(manual&&canvas.dataset.ready)draw()
+      // A manual caller may own the renderer across an async readback.
+      if(manual&&canvas.dataset.ready&&!renderer.getRenderTarget())draw()
     },fail)
     detachGrab=runtime.grab?bindGrab(canvas,camera,runtime.grab):undefined
     helm?.attach(runtime)
@@ -281,13 +293,14 @@ async function init(){
     else{
       rig.resize(id,innerWidth,innerHeight)
       reset()
+      if(id==='galleon'||id==='storm'||id==='ford'||id==='sail')cameraMode.value='follow'
     }
     el('#count').textContent='WATER STUDY   /   '+String(current+1).padStart(2,'0')
   }
-  load(Math.max(0,studies.findIndex(s=>s.id===initialStudy)))
+  load(Math.max(0,studies.findIndex(s=>s.id===initialStudy)),initialPreset.camera)
   function rebuildQuality(){
     const mode=cameraMode.value
-    load(current)
+    load(current,mode)
     cameraMode.value=mode
     draw()
   }
@@ -303,6 +316,11 @@ async function init(){
     phaseOffset=(phase.valueAsNumber-breakerProfile(0,0).phase)*BREAKER_PERIOD
   }
   panel.addEventListener('change',saveSettings)
+  function present(draw:()=>void){
+    if(quality.level==='high'&&!(import.meta.env.DEV&&params.get('finish')==='off')){
+      finish.render(camera,studies[current].id,sky.value,draw,runtime.sunDepth)
+    }else draw()
+  }
   function draw(){
     const foam=el<HTMLInputElement>('#foam').valueAsNumber
     const sceneTime=runtime.time+phaseOffset
@@ -317,8 +335,10 @@ async function init(){
     helm?.display()
     if(explorer)explorer.place(camera)
     else rig.place(studies[current].id,cameraMode.value,runtime,phaseOffset)
-    if(runtime.render)runtime.render(renderer,camera)
-    else renderer.render(scene,camera)
+    present(()=>{
+      if(runtime.render)runtime.render(renderer,camera)
+      else renderer.render(scene,camera)
+    })
     dirty=false
   }
   function advance(dt:number){
@@ -436,7 +456,7 @@ async function init(){
     captureSpheres(){
       if(!manual||measuring||!runtime.renderSpheres)throw Error('Expected a manual ellipsoid capture')
       // Reuse the last draw's camera, lighting and buffers without advancing the solver.
-      runtime.renderSpheres(renderer,camera)
+      present(()=>runtime.renderSpheres!(renderer,camera))
       return gpu.queue.onSubmittedWorkDone()
     },
     ticks(n:number){for(let i=0;i<n;i++)advance(1/60);draw()},

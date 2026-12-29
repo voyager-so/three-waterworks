@@ -74,3 +74,25 @@ test('alternating terraces keep both draw counts and the sparse pass bounded',()
   state.dispose()
   foam.dispose()
 })
+
+test('wind-torn spray tracks the same wall cells with both sheets and droplets',()=>{
+  const scene=new Scene(),state=new StorageBufferAttribute(480,4),foam=new StorageBufferAttribute(480,4)
+  for(let i=240;i<480;i++)state.setW(i,2.6)
+  const calls:ComputeNode[]=[]
+  const renderer={hasInitialized:()=>true,compute(node:ComputeNode){calls.push(node)}} as unknown as WebGPURenderer
+  const spray=createImpactPlumes(scene,{state,foam},{...layout,windTorn:true})
+  for(const t of [0,.1,.1]){
+    spray.update(renderer,t)
+    spray.prepare(renderer,camera)
+  }
+  assert.deepEqual(calls.map(pass=>pass.count),[20,20])
+  assert.deepEqual(spray.objects.map(mesh=>mesh.geometry.instanceCount),[20,2560])
+  // The column shares the original grid budget and draws each side together.
+  assert.deepEqual(spray.objects.map(mesh=>mesh.geometry.index!.count/3),[240,2])
+  let disposed=0
+  for(const mesh of spray.objects)mesh.geometry.addEventListener('dispose',()=>disposed++)
+  spray.dispose()
+  assert.equal(disposed,2)
+  assert.equal(scene.children.length,0)
+  state.dispose();foam.dispose()
+})

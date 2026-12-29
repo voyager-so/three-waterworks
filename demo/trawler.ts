@@ -1,8 +1,11 @@
+import {wheelhouseCrew} from './sloop-crew'
+import {gelcoat,grain} from './vessel-paint'
+import {bevel} from './boat-fittings'
 import {
   AdditiveBlending, Color, DoubleSide, Group, Mesh, MeshBasicNodeMaterial,
   PlaneGeometry, Vector3 as V, type Node, type Scene,
 } from 'three/webgpu'
-import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, uv, wgslFn } from 'three/tsl'
+import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, uniform, uv, wgslFn } from 'three/tsl'
 import { ShellBatch, type Tint } from './assets-geometry'
 
 const v=(x:number,y:number,z:number)=>new V(x,y,z)
@@ -16,14 +19,7 @@ const lights=[new Color(.13,6,.88),new Color(8,.12,.035)]
 
 class Shop extends ShellBatch {
   box(x:number,y:number,z:number,w:number,h:number,d:number,color:Tint){
-    const row=(s:number)=>[-1,1].flatMap(i=>[-i,i].map(j=>v(x+i*w/2,y+s*h/2,z+j*d/2)))
-    const a=row(-1),b=row(1)
-    this.quad(a[0],a[1],a[2],a[3],color)
-    this.quad(b[0],b[1],b[2],b[3],color)
-    for(let i=0;i<4;i++){
-      const j=(i+1)%4
-      this.quad(a[i],b[i],b[j],a[j],color)
-    }
+    bevel(this,v(x,y,z),w,h,d,color)
   }
   cable(a:V,b:V,r:number,tint:Tint,sag=0){
     let p=a
@@ -269,7 +265,7 @@ function equipment(b:Shop){
   b.rod(v(0,2.397,1.012),v(0,2.506,1.012),.108,rail)
 }
 
-const enamel=wgslFn(`fn trawlerFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,face:vec3f)->vec3f{
+const enamel=wgslFn(`fn trawlerFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,face:vec3f,t:f32)->vec3f{
   let view=normalize(eye-p);
   let n=select(-face,face,dot(view,face)>0.);
   if(max(tint.x,max(tint.y,tint.z))>1.){return tint;}
@@ -290,8 +286,13 @@ const enamel=wgslFn(`fn trawlerFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,face:
   let offset=vec3f(x-.65,q.y-1.67,q.z-.75);
   let spill=1./(1.+6.*offset.y*offset.y+3.*offset.z*offset.z+6.*offset.x*offset.x);
   let gold=vec3f(1.,.488,.132);
-  let warmth=gold*(inside*2.9+work*1.46+spill*.87);
-  let scuff=sin(q.z*71.+2.1*sin(q.y*181.))*sin(q.x*48.+q.y*91.);
+  let overhead=(.21+1.91*saturate(n.y+.13))/(.4+dot(q-vec3f(0.,2.1,.63),q-vec3f(0.,2.1,.63)));
+  let warmth=gold*(inside*overhead+work*1.46+spill*.87);
+  let uv=vec2f(q.z+q.x*.57,q.y);
+  let scuff=chalk(uv*61.);
+  let runs=chalk(uv*vec2f(51.,3.5)+.29*scuff);
+  let rust=smoothstep(.57,.85,runs)*smoothstep(.28,.76,chalk(uv*4.));
+  let salt=smoothstep(.34,.71,scuff)*(1.-smoothstep(.17,.36,q.y+.17*runs));
   let dry=smoothstep(-.05,.19,q.y);
   let sole=smoothstep(.33,.405,q.y)*(1.-smoothstep(.43,.67,q.y));
   let drum=length(max(abs(q.xz-vec2f(0.,-2.08))-vec2f(.43,.22),vec2f(0.)));
@@ -299,12 +300,17 @@ const enamel=wgslFn(`fn trawlerFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,face:
   let shade=1.-smoothstep(0.,.21,min(crates,drum));
   let base=smoothstep(-.34,.015,q.z)*(1.-smoothstep(1.32,1.63,q.z))*(1.-smoothstep(.57,.87,x));
   let ao=1.-.69*sole*max(shade,base);
-  let paint=tint*(.88+.12*dry+.035*scuff)*(1.-.52*eave)*ao;
+  let rubbed=tint*(.71+.105*dry+.24*scuff)+salt*vec3f(.018,.03,.045);
+  let paint=mix(rubbed,vec3f(.167,.052,.016),rust*.45)*(1.-.61*eave)*ao;
   let sky=vec3f(.37,.48,.7);
-  let color=paint*(ambient+sky*top*.61+warmth)+gold*(inside*.23+work*.045+spill*.046)
+  let color=paint*(ambient+sky*top*.61+warmth)+gold*(inside*.037+work*.045+spill*.046)
     +sky*(.22*glint+fres*(.044+.061*(1.-dry)));
-  return mix(color,sky,.12*smoothstep(15.,64.,length(eye-p)));
-}`)
+  let wet=1.-smoothstep(.07,.31,p.y+.07*runs);
+  let shine=mix(vec3f(.017,.032,.061),sky,smoothstep(-.1,.11,reflect(-view,n).y));
+  let coated=color*(1.-.31*wet)+shine*(.017+.15*wet);
+  let shell=topsides(coated,q,p,n,view,t,mix(q.y,p.y,.44),.58,sky*.51,vec3f(.013,.031,.064));
+  return mix(mix(shell,coated,smoothstep(.38,.61,q.y)),sky,.12*smoothstep(15.,64.,length(eye-p)));
+}`,[grain,gelcoat])
 
 // Warm spill below the lintel, cool sky reflected above the horizon.
 // The interior gear stays visible through the centre of each pane.
@@ -317,7 +323,7 @@ const glazing=wgslFn(`fn harborGlass(p:vec3f,q:vec3f,eye:vec3f)->vec3f{
   let sky=mix(vec3f(.04,.09,.16),vec3f(.46,.68,1.08),smoothstep(-.15,.24,ray.y));
   let lamp=1.-smoothstep(.04,.86,length((q-vec3f(0.,2.04,.69))*vec3f(.76,1.55,.81)));
   let glow=vec3f(1.,.44,.125)*(.13+1.52*lamp+.42*smoothstep(1.57,2.04,q.y));
-  return mix(glow,sky,.28+.63*edge);
+  return mix(.56*glow,sky,.39+.56*edge);
 }`)
 
 const halo=wgslFn(`fn trawlerHalo(st:vec2f)->f32{
@@ -333,9 +339,11 @@ export function createTrawler(scene:Scene){
   const b=new Shop(13000),glass=new Shop(24),scanner=new Shop(60)
   buildHull(b)
   wheelhouse(b,glass)
+  wheelhouseCrew(b)
   equipment(b)
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
-  paint.colorNode=enamel({face:normalWorld,p:positionWorld,q:positionGeometry,eye:cameraPosition,tint:attribute('color','vec3')}) as Node<'vec3'>
+  const clock=uniform(0)
+  paint.colorNode=enamel({t:clock,face:normalWorld,p:positionWorld,q:positionGeometry,eye:cameraPosition,tint:attribute('color','vec3')}) as Node<'vec3'>
   const boat=new Mesh(b.build(),paint)
   boat.name='Trawler hull and gear'
   root.add(boat)
@@ -378,6 +386,7 @@ export function createTrawler(scene:Scene){
     update(seconds:number){
       if(disposed)throw Error('Trawler has been disposed')
       if(!Number.isFinite(seconds))throw RangeError('Invalid trawler time')
+      clock.value=seconds
       radar.rotation.y=seconds*tau*.386
     },
     dispose(){

@@ -21,18 +21,35 @@ function windowBay(w:Wall,u:number,y:number,paint:number,balcony:boolean){
   w.panel(u,mid,.022,1.19,h+.23,ledge)
   w.panel(u,mid,.038,.99,h,shadow)
   w.panel(u,mid,.059,.84,h-.13,b.random()<.11?0xeba762:night,6)
-  w.panel(u,mid,.072,.043,h,wood)
-  w.panel(u,mid+.09,.074,.9,.051,wood)
+  if(b.market){
+    w.box(u,mid,.103,.046,h,.091,wood)
+    w.box(u,mid+.09,.104,.9,.051,.093,wood)
+    for(const s of [-1,1]){
+      w.box(u+s*.427,mid,.107,.043,h,.098,shadow)
+      w.box(u,mid+s*(h/2-.058),.105,.889,.047,.089,wood)
+    }
+  }else{
+    w.panel(u,mid,.072,.043,h,wood)
+    w.panel(u,mid+.09,.074,.9,.051,wood)
+  }
   w.box(u,base-.075,.062,1.34,.136,.252,stone)
   w.box(u,base+h+.14,.074,1.26,.125,.205,lime)
   const closed=!balcony&&b.random()<.24
   for(const s of [-1,1]){
+    w.box(u+s*.489,mid,.118,.097,h+.04,.222,ledge,2)
     const center=u+s*(closed?.249:.81)
-    w.box(center,mid,.093,.472,h,.083,paint,4)
+    w.box(center,mid,.155,.472,h,.083,paint,4)
     for(const offset of [-.46,.0,.46]){
-      w.panel(center,mid+offset*h,.138,.478,.058,paint)
+      w.panel(center,mid+offset*h,.201,.478,.058,paint)
     }
-    w.panel(center+s*.199,mid,.14,.059,h,paint)
+    w.panel(center+s*.199,mid,.206,.059,h,paint)
+    if(b.market&&w.anchor.z<0&&y<6.2){
+      for(let j=0;j<16;j++){
+        const a=mid+(j/16-.5)*h*.82
+        b.quad(w.at(center-.18,a,.222),w.at(center+.18,a,.222),
+          w.at(center+.18,a+.047,.199),w.at(center-.18,a+.047,.199),paint)
+      }
+    }
   }
   if(!balcony){
     if(!closed&&Math.cos(u*6.71+w.anchor.z+y)>.46){
@@ -69,9 +86,12 @@ function awning(w:Wall,width:number,paint:number){
   for(let i=0;i<count;i++){
     const color=i%2&&!plain?0xf5e6c2:paint
     const p=(j:number,t:number,drop=0)=>w.at(width*(j/count-.5),2.96-.66*t-.136*Math.sin(Math.PI*t)-drop,.04+length*t)
-    for(let j=0;j<4;j++)b.quad(p(i,j/4),p(i+1,j/4),p(i+1,(j+1)/4),p(i,(j+1)/4),color)
+    const panels=b.market?12:4
+    if(b.market)b.kind=9
+    for(let j=0;j<panels;j++)b.quad(p(i,j/panels),p(i+1,j/panels),p(i+1,(j+1)/panels),p(i,(j+1)/panels),color)
     b.quad(p(i,1),p(i+1,1),p(i+1,1,.154),p(i,1,.154),color)
     b.tri(p(i,1,.154),p(i+1,1,.154),p(i+.5,1,.224),color)
+    b.kind=0
   }
   for(const s of [-1,1]){
     const x=s*(width*.5-.1)
@@ -151,5 +171,36 @@ export function house(b:TownBatch,s:number,start:number,end:number,x:number,firs
     const p=v(center+s*1.09,ridge+.31,z-.91)
     b.box(p,.614,1.61,.67,lime,1)
     b.box(p.clone().add(v(0,.84,0)),.781,.172,.792,roof,3)
+  }
+}
+
+// Service lines sag from iron hooks under the upper storey. The signs
+// carry only a brass silhouette, legible from either side of the bracket.
+export function streetFittings(b:TownBatch){
+  for(const [start,end,height,sag] of [[-12.35,-14.66,6.29,1.21],[-12.28,-14.61,6.17,1.48],
+    [-16.92,-16.23,6.55,1.05]]){
+    const span=(t:number)=>v(12.22*t-6.11,height-.24*t-4*sag*t*(1-t),start+t*(end-start))
+    for(let i=0;i<24;i++)b.wire(span(i/24),span((i+1)/24),.012,0x262526)
+    for(const t of [0,1])b.box(span(t),.21,.09,.14,iron)
+  }
+  for(const [s,z,y] of [[-1,-11.82,3.71],[1,-13.82,3.81]]){
+    const p=(u:number,h:number,d=0)=>v(s*(3.97-u),y+h,z+d)
+    b.wire(p(-2.21,.51),p(.54,.51),.026)
+    b.wire(p(-2.21,1.04),p(-.31,.51),.021)
+    for(const k of [-1,1])b.wire(p(.207*k,.51),p(.207*k,.21),.011)
+    b.rod(p(0,0,-.037),p(0,0,.037),.343,0x926439,.343,28)
+    b.rod(p(0,0,-.042),p(0,0,.042),.311,s>0?0x782e1d:0x153b39,.311,28)
+    for(const side of [-1,1]){
+      const badge=(u:number,h:number)=>p(u,h,side*.046)
+      const brass=0xe6ad55
+      if(s<0){
+        const rim=(a:number)=>badge(.052+.162*Math.cos(a),.081*Math.sin(a))
+        for(let i=0;i<16;i++)b.tri(badge(.05,0),rim(i*Math.PI/8),rim((i+1)*Math.PI/8),brass)
+        b.tri(badge(-.21,-.109),badge(-.21,.109),badge(-.064,0),brass)
+      }else{
+        for(let i=-2;i<=2;i++)b.wire(badge(.069*i,-.157),badge(.09*i,.145-.02*i*i),.018,brass)
+        b.wire(badge(-.13,-.157),badge(.13,-.157),.022,brass)
+      }
+    }
   }
 }

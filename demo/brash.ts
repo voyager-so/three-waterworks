@@ -41,7 +41,7 @@ function fragments(granular:boolean){
     chip(.06,.59,.32,4,.05)
     chip(.77,.58,.18,3,.6)
   }else chip(0,0,1,6,.36)
-  const geometry=batch.geometry(false),p=geometry.attributes.position
+  const geometry=batch.geometry(),p=geometry.attributes.position
   const grain=new Float32Array(p.array),ridge=new Float32Array(p.count*3)
   for(let i=0;i<p.count;i++){
     for(let k=0;k<3;k++)grain[i*3+k]*=.21
@@ -214,8 +214,24 @@ export function createBrash(scene:Scene,material:Material,pack:readonly Plate[])
     }
     for(const m of meshes)m.instanceMatrix.needsUpdate=true
   }
+  // Reuse the small clear splinter batch for glints of meltwater.
+  // Additional taps and fractures always take priority in the buffer.
+  function drip(p:Vector3,t:number,phase:number){
+    const mesh=meshes[0]
+    if(mesh.count>=capacity)return
+    const age=(t+phase*4.7)%(1.13+.52*phase)
+    if(age>.44)return
+    const fall=Math.max(0,age-.13)
+    const r=.009*Math.min(1,age*11)
+    body.position.copy(p)
+    body.position.y-=4.905*fall*fall
+    body.rotation.set(0,phase*12,0)
+    body.scale.set(r,r*(1.8+12*fall),r)
+    body.updateMatrix()
+    mesh.setMatrixAt(mesh.count++,body.matrix)
+  }
   present(0,()=>0)
-  return {split,grind,disturb,tick,present,dispose(){
+  return {split,grind,disturb,tick,present,drip,dispose(){
     for(const m of meshes){
       m.removeFromParent()
       m.geometry.dispose()

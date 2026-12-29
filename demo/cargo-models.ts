@@ -96,15 +96,17 @@ const finish=wgslFn(`fn cargoFinish(p:vec3f,q:vec3f,n:vec3f,eye:vec3f,sun:vec3f,
   // Same instantaneous water plane as the float. The contact layer adds
   // its time-dependent wet film and beads above this saturated region.
   let height=dot(plane,vec4f(p,1.));
-  let wet=1.-smoothstep(-.018,.105+.13*wear,height+.012*marks);
+  let streak=sin(119.*(q.x+.53*q.z)+1.26*sin(215.*q.z)+sin(11.*q.y+seed));
+  let wet=.34+.66*(1.-smoothstep(-.018,.21+.19*wear,height+.069*streak+.02*marks));
   let ray=reflect(-view,n);
-  let sky=mix(vec3f(.13,.20,.19),vec3f(.73,.86,1.),smoothstep(-.3,.5,ray.y));
+  let sky=mix(vec3f(.054,.096,.097),vec3f(.72,.83,1.),smoothstep(-.18,.23,ray.y))
+    +vec3f(2.3,1.19,.41)*pow(saturate(dot(ray,sun)),13.);
   let fresnel=pow(1.-saturate(abs(dot(view,n))),5.);
-  let gloss=mix(.14+.16*hoop,.82,wet)*(1.15-.6*rough);
+  let gloss=mix(.33+.22*hoop,1.31,wet)*(1.15-.6*rough);
   let shine=pow(saturate(dot(ray,sun)),mix(86.,18.,rough));
-  let dome=mix(vec3f(.22,.28,.25),vec3f(.97,1.,1.03),.5+.5*n.y);
-  let key=vec3f(.54,.515,.475)*saturate(dot(n,sun));
-  let color=albedo*(dome+key)*(1.-.44*wet)+gloss*(.95*shine+sky*(.038+.45*fresnel));
+  let dome=mix(vec3f(.11,.14,.16),vec3f(.66,.7,.83),.5+.5*n.y);
+  let key=vec3f(1.51,.91,.43)*saturate(dot(n,sun));
+  let color=albedo*(dome+key)*(1.-.44*wet)+gloss*(2.2*shine*vec3f(1.,.68,.41)+sky*(.046+.73*fresnel));
   return mix(color,vec3f(.31,.38,.42),1.-exp(-.003*max(0.,distance(p,eye)-5.)));
 }`)
 
@@ -144,7 +146,7 @@ export function cargoModels(scene:Scene,bodies:Body[],sun:Node<'vec3'>,contact?:
       }
     }
     let textures:Texture[]=[]
-    void load(kind).then(maps=>{
+    const ready=load(kind).then(maps=>{
       if(disposed)return
       dispose()
       textures=[maps.color,maps.surface]
@@ -152,7 +154,7 @@ export function cargoModels(scene:Scene,bodies:Body[],sun:Node<'vec3'>,contact?:
       batches=maps.levels.map(level=>batch(level,material))
     },()=>{ /* Retain this group's procedural fallback. */ })
     return {
-      update(eye:Vector3){
+      ready,update(eye:Vector3){
         for(const {mesh} of batches)mesh.count=0
         for(let i=0;i<copies.length;i++){
           const {root,line,asset,plane:p}=copies[i],scale=asset.model!.scale
@@ -177,6 +179,7 @@ export function cargoModels(scene:Scene,bodies:Body[],sun:Node<'vec3'>,contact?:
     group('ring',new TorusGeometry(.304,.076,10,32).rotateX(-Math.PI/2),[.45,.03,.016]),
   ]
   return {
+    ready:Promise.all(groups.map(g=>g.ready)),
     update(eye:Vector3){for(const g of groups)g.update(eye)},
     dispose(){disposed=true;for(const g of groups)g.dispose()},
   }

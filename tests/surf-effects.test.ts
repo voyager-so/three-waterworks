@@ -35,3 +35,37 @@ test('spray births align with the overturning lip and clear the scene on disposa
   overlay.dispose()
   assert.equal(scene.children.length,0)
 })
+
+test('high quality sheets carry time-ordered samples of the same lip into free fall',()=>{
+  for(const high of [false,true]){
+    const scene=new Scene(),effects=createSurfEffects(scene,undefined,high)
+    const film=scene.getObjectByName('Falling sheet')
+    const wind=scene.getObjectByName('Offshore wind and barrel mist')
+    const trail=scene.getObjectByName('Trailing foam')
+    if(high){
+      assert.ok(film instanceof Mesh&&wind instanceof Mesh&&trail instanceof Mesh)
+      const points=film.geometry.getAttribute('position')
+      const shed=film.geometry.getAttribute('shed')
+      for(let i=0;i<points.count;i+=97){
+        const tip=breakerLip(points.getX(i),-shed.getX(i)*BREAKER_PERIOD)
+        assert.ok(Math.hypot(points.getZ(i)-tip.z,points.getY(i)-tip.y)<.00002)
+        assert.ok(shed.getZ(i)<=0&&shed.getW(i)>0)
+      }
+      const row=film.geometry.parameters.widthSegments+1
+      for(let i=row;i<points.count;i+=row){
+        assert.equal(points.getX(i),points.getX(i-row))
+        assert.ok(shed.getY(i)>shed.getY(i-row))
+        assert.ok(shed.getX(i)<shed.getX(i-row))
+      }
+      effects.update(8.1,false)
+      assert.equal(film.visible||wind.visible,false)
+      assert.equal(trail.visible,true)
+      effects.update(-.2,true,0)
+      assert.equal(trail.visible,false)
+      assert.equal(film.visible&&wind.visible,true)
+      assert.equal(shed.version,0)
+    }else assert.equal(film??wind??trail,undefined)
+    effects.dispose()
+    assert.equal(scene.children.length,0)
+  }
+})

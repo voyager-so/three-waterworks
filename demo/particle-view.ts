@@ -1,6 +1,27 @@
-import type { PerspectiveCamera, Scene, Vector3, WebGPURenderer } from 'three/webgpu'
+import {wgslFn} from 'three/tsl'
+import type { Node, PerspectiveCamera, Scene, Vector3, WebGPURenderer } from 'three/webgpu'
 import type { createParticleField } from '../src/particles/field'
 import { createParticleRenderer } from '../src/particles/renderer'
+
+// Off-screen reflections of the high side windows and roof trusses.
+// Sun glints and visible instruments come from the particle compositor.
+const windows=wgslFn(`fn laboratoryReflection(r:vec3f,roof:f32)->vec3f{
+  let side=r.yz/max(.09,-r.x);
+  let height=smoothstep(.03,.14,side.x)*(1.-smoothstep(.91,1.06,side.x));
+  let slots=smoothstep(.18,.29,abs(fract(side.y*2.92+.5)-.5))*height*smoothstep(.13,.38,-r.x);
+  let u=r.xz/max(.08,r.y);
+  let ribs=abs(fract(u*vec2f(3.12,2.1)+.5)-.5);
+  let lights=smoothstep(.12,.18,ribs.x)*smoothstep(.012,.06,ribs.y)*smoothstep(.31,.89,r.y);
+  let mullions=smoothstep(.027,.11,abs(fract(3.85*r.x/max(.51,-r.z)+.5)-.5));
+  let port=smoothstep(.51,.73,-r.z)*(1.-smoothstep(.039,.127,abs(r.y-.063)))*mullions;
+  let wall=mix(vec3f(.029,.051,.053),vec3f(.16,.21,.256),smoothstep(-.28,.66,r.y));
+  let warm=slots*vec3f(6.1,4.94,3.64)+port*vec3f(1.85,1.63,1.34);
+  return wall+mix(warm,vec3f(5.1,5.71,6.1)*lights,roof);
+}`)
+
+export function laboratorySky(roof:boolean){
+  return (r:Node<'vec3'>)=>windows({r,roof:Number(roof)}) as Node<'vec3'>
+}
 
 type Field=Pick<ReturnType<typeof createParticleField>,'positions'|'spacing'|'aeration'|'ellipsoids'>
 

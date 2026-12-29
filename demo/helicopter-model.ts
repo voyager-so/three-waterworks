@@ -20,7 +20,27 @@ class Tooling extends Batch{
     this.ids.push(typeof c==='number'?coatings.get(c)??0:0)
   }
   build(){
-    const g=this.geometry(false)
+    // Weld the shading of neighbouring loft facets, even across paint
+    // boundaries. Keep sharp changes of normal on door edges and fittings.
+    const g=this.geometry()
+    const {position,normal}=g.attributes
+    const seams=new Map<string,number[]>()
+    for(let i=0;i<position.count;i++){
+      const key=position.getX(i)+','+position.getY(i)+','+position.getZ(i)
+      const row=seams.get(key)
+      if(row)row.push(i)
+      else seams.set(key,[i])
+    }
+    const sum=v(0,0,0)
+    for(const row of seams.values()){
+      const faces=row.map(i=>new Vector3().fromBufferAttribute(normal,i))
+      for(let i=0;i<row.length;i++){
+        sum.set(0,0,0)
+        for(const face of faces)if(face.dot(faces[i])>.61)sum.add(face)
+        sum.normalize()
+        normal.setXYZ(row[i],sum.x,sum.y,sum.z)
+      }
+    }
     g.setAttribute('coating',new Float32BufferAttribute(this.ids,1))
     return g
   }
@@ -67,7 +87,7 @@ const cabin=[
 ]
 const section=[[0,0],[.59,.014],[.875,.099],[.982,.214],[1,.414],[1,.56],
   [.993,.62],[.979,.663],[.956,.746],[.87,.842],[.654,.946],[.34,.99],[0,1]]
-function body(b:Tooling,s:number){
+function body(b:Tooling,s:number,canopy?:Tooling){
   const rings=cabin.map(([z,w,top,base])=>
     section.map(([u,t])=>v(w*s*u,top+(base-top)*t,z)))
   for(let i=1;i<rings.length;i++){
@@ -81,7 +101,9 @@ function body(b:Tooling,s:number){
       if(i===4&&j<9)paint=ink
       if(i===9&&j<5)paint=orange
       if(window||overhead)paint=glass
-      b.quad(a[j],a[j+1],q[j+1],q[j],paint)
+      if(s>0&&i===8&&j>=2&&j<=7)continue
+      const panel=canopy&&paint===glass&&cockpit?canopy:b
+      panel.quad(a[j],a[j+1],q[j+1],q[j],paint)
     }
   }
   b.cap(rings[0],orange)
@@ -179,10 +201,76 @@ function tail(b:Tooling){
   }
 }
 
-export function airframe(){
+// Hook coordinates have their origin at the top of the block. The
+// swimmer's weight is on the strop under the arms, knees slightly bent.
+function rescueSuit(b:Tooling,door:boolean){
+  const at=(x:number,y:number,z:number)=>door?v(1.1+.73*x,-1.93+.78*y,.04+.84*z):v(x,y-.72,z)
+  const suit=door?0xb3360e:0x172c38
+  const limb=(a:Vector3,c:Vector3,r:number,color:number,r2=r)=>b.rod(a,c,r,color,r2,7)
+  limb(at(0,-.49,0),at(.024,.015,0),.146,suit,.213)
+  limb(at(.013,-.21,0),at(.025,.047,0),.204,orange,.215)
+  limb(at(.013,-.156,0),at(.014,-.1,0),.221,gold,.222)
+  limb(at(.02,.017,0),at(.12,.21,0),.096,rubber,.118)
+  limb(at(.089,.141,0),at(.137,.325,0),.144,gold,.125)
+  limb(at(.133,.321,0),at(.144,.359,0),.128,gold,.076)
+  limb(at(.198,.165,0),at(.231,.244,0),.089,glass,.107)
+  for(const side of [-1,1]){
+    const shoulder=at(.042,.019,side*.205)
+    const wrist=door?at(.42,side*.34,side*.34):at(.11,.224,side*.064)
+    const elbow=at(.219,-.16,side*.315)
+    limb(shoulder,elbow,.091,suit,.075)
+    limb(elbow,wrist,.073,suit,.056)
+    limb(wrist,add(wrist,.044,.032,0),.064,rubber)
+    const leg=at(0,-.446,side*.092)
+    const knee=door?at(.235,-.694,side*.171):at(.084*side,-.847,.133*side)
+    const foot=door?at(.21,-1.094,side*.194):at(-.127,-1.24,.171*side)
+    limb(leg,knee,.099,suit,.082)
+    limb(knee,foot,.084,rubber,.064)
+    limb(foot,add(foot,door?.117:.065,-.048,0),.073,ink,.058)
+    if(!door)limb(at(0,.287,0),at(0,-.204,.213*side),.021,gold)
+  }
+}
+
+function flightDeck(b:Tooling){
+  b.box(v(0,-1.91,1.092),1.95,1.72,.042,ink)
+  b.box(v(0,-2.61,1.91),1.66,.078,1.52,rubber)
+  b.box(v(0,-2.24,2.66),1.59,.46,.25,ink)
+  b.rod(v(-.78,-2.,2.55),v(.78,-2.,2.55),.052,rubber)
+  for(const s of [-1,1]){
+    const x=.474*s
+    b.box(v(x,-2.19,2.524),.42,.25,.017,0x126774)
+    b.box(v(x,-1.996,1.55),.51,.84,.135,ink)
+    b.box(v(x,-1.54,1.54),.323,.24,.16,rubber)
+    // Flight suit, harness, helmet, dark visor and intercom.
+    b.rod(v(x,-2.31,1.77),v(x,-1.76,1.82),.18,0x974721,.224)
+    for(const side of [-1,1]){
+      const shoulder=v(x+side*.192,-1.797,1.84)
+      const elbow=v(x+side*.232,-2.073,1.986)
+      b.rod(shoulder,elbow,.089,0xb95327,.074)
+      b.rod(elbow,v(x+side*.11,-1.98,2.233),.073,0x633221,.044)
+      b.rod(v(x+side*.14,-1.738,1.761),v(x+side*.087,-2.187,1.946),.031,ink)
+    }
+    b.loft(x,[[1.681,-1.54,.11,.112],[1.828,-1.536,.166,.18],
+      [1.924,-1.525,.161,.164],[1.99,-1.504,.14,.118],[2.037,-1.521,.095,.063]],
+      [0xd1cbb8,white,ink,rubber])
+    b.rod(v(x-.17,-1.573,1.862),v(x+.17,-1.573,1.862),.078,alloy)
+    b.line([v(x+.164*s,-1.573,1.862),v(x+.125*s,-1.679,2.),v(x,-1.655,2.023)],.013,rubber)
+  }
+}
+
+export function airframe(detailed=false){
   const b=new Tooling(6250)
-  for(const s of [-1,1]){body(b,s);equipment(b,s)}
+  const canopy=detailed?new Tooling(128):undefined
+  for(const s of [-1,1]){body(b,s,canopy);equipment(b,s)}
+  if(detailed)flightDeck(b)
   tail(b)
+  // Recessed cabin behind the open starboard door.
+  b.box(v(.73,-1.928,.193),.036,1.76,1.49,rubber)
+  b.box(v(.906,-2.63,.193),.48,.058,1.45,metal)
+  for(const z of [-.442,.836])b.box(v(.895,-1.88,z),.43,1.56,.042,alloy)
+  b.box(v(1.085,-1.125,.18),.045,.035,.52,lamp)
+  rescueSuit(b,true)
+  b.rod(v(0,-3.089,2.954),v(0,-3.192,2.954),.174,lamp,.151,12)
   // Turret camera and hoist sheave on the port rescue door.
   b.rod(v(0,-2.593,2.954),v(0,-3.097,2.954),.235,white,.238,12)
   b.rod(v(0,-2.98,3.061),v(0,-2.98,3.186),.14,ink,.126)
@@ -192,12 +280,12 @@ export function airframe(){
   b.rod(v(1.882,-.947,.137),v(1.882,-.947,.583),.182,gold,.182,12)
   b.box(add(hoist,0,.068,0),.128,.136,.157,rubber)
   b.rod(v(0,-.93,0),v(0,-.027,0),.167,alloy,.101,16)
-  return b.build()
+  return {body:b.build(),canopy:canopy?.build()}
 }
 
 // A shallow coning angle, pitch twist, swept tips and pitch links to
 // the rotating swashplate. Tail blades use the same local +Y shaft.
-export function rotor(main:boolean){
+export function rotor(main:boolean,blur=false){
   const b=new Tooling()
   const n=main?5:4,k=main?1:1.2/6.7
   b.rod(v(0,-.12*k,0),v(0,.116*k,0),.33*k,ink,.258*k,16)
@@ -208,6 +296,7 @@ export function rotor(main:boolean){
     b.rod(at(.112,0,0),at(1.02,0,0),.114*k,metal,.076*k)
     b.rod(at(.245,-.263,.139),at(.805,.028,.132),.023*k,metal,.023*k,5)
     b.rod(at(.655,-.074,0),at(.655,.103,0),.078*k,rubber,.078*k,8)
+    if(blur)continue
     const chord=(x:number,w:number,d:number)=>{
       const y=.047*(x-.9)
       const a=at(x,y+.041,-w*.58+d),c=at(x,y-.024,w*.42+d)
@@ -229,6 +318,7 @@ export function cable(){
 }
 export function hook(){
   const b=new Tooling(500)
+  rescueSuit(b,false)
   b.rod(v(0,0,0),v(0,-.133,0),.041,rubber,.078)
   b.rod(v(0,-.127,0),v(0,-.267,0),.088,gold,.071)
   b.rod(v(0,-.261,0),v(0,-.344,0),.057,ink,.035)

@@ -9,6 +9,9 @@ import { townFootprints } from '../demo/town-layout'
 test('cargo starts clear of the floodgate, walking route, curbs, and other items',()=>{
   const items=cargoManifest()
   assert.deepEqual(items,cargoManifest())
+  assert.equal(items.filter(x=>x.kind==='chair').length,8)
+  assert.equal(items.filter(x=>x.kind==='cloth').length,4)
+  assert.deepEqual(cargoManifest(false),items.slice(0,-12))
   assert.equal(items.filter(x=>x.kind==='fruit').length,40)
   for(const [i,{x,z,radius}] of items.entries()){
     assert.ok(Math.abs(x)-radius>2.25&&z-radius> -17)

@@ -1,33 +1,41 @@
+import {grain} from './vessel-paint'
 import {
   AdditiveBlending,DoubleSide,Group,Mesh,MeshBasicNodeMaterial,Object3D,PlaneGeometry,
   Vector3 as V,type BufferGeometry,type Node,type Scene,
 } from 'three/webgpu'
-import {attribute,cameraPosition,normalWorld,positionWorld,uniform,uv,wgslFn} from 'three/tsl'
+import {attribute,cameraPosition,normalWorld,positionGeometry,positionWorld,uniform,uv,wgslFn} from 'three/tsl'
 import {
   bladeCentre,bowLight,grip,kayakHead,kayakHull,kayakJacket,kayakPaddle,kayakSleeve,
 } from './kayak-geometry'
 
-const light=wgslFn(`fn runningLight(p:vec3f,eye:vec3f,n:vec3f,base:vec3f,kind:f32,lantern:vec3f)->vec3f{
+const light=wgslFn(`fn runningLight(p:vec3f,eye:vec3f,n:vec3f,base:vec3f,kind:f32,lantern:vec3f,q:vec3f)->vec3f{
   let v=normalize(eye-p);
   let face=n*select(-1.,1.,dot(n,v)>0.);
   let moon=normalize(vec3f(-.55,.36,-.74));
   let warm=lantern-p;
   let dist=max(.0001,dot(warm,warm));
   let sun=warm*inverseSqrt(dist);
-  let bright=vec3f(1.,.394,.084)*(.92/(.045+dist));
+  let bright=vec3f(1.,.394,.084)*(1.68/(.12+dist));
   let key=vec3f(.31,.82,2.04);
   let sky=vec3f(.132,.238,.526)*(.72+.35*face.y);
   let deck=vec3f(0.,.85,1.09)*exp(-2.6*abs(p.y))*(.51-.37*face.y);
-  let diffuse=sky+key*saturate(dot(moon,face))+deck+bright*(.14+.91*saturate(dot(sun,face)));
+  let diffuse=sky+key*saturate(dot(moon,face))+deck+bright*(.25+.97*saturate(dot(sun,face)));
   let fresnel=pow(1.-saturate(dot(face,v)),3.);
   let clear=select(.14,.78,kind>.5);
   let r=reflect(-v,face);
   let shine=pow(saturate(dot(r,moon)),76.)*key+pow(saturate(dot(r,sun)),86.)*bright;
   let edge=vec3f(.21,.57,1.)*fresnel*(.22+.77*saturate(dot(moon,face)+.47));
-  let pigment=base*diffuse+shine*clear+edge;
+  let salt=chalk(vec2f(q.z+.42*q.x,q.y)*143.);
+  let wet=1.-smoothstep(.018,.116,p.y+.043*salt);
+  let coast=1.-smoothstep(.01,.11,r.y+.021*(salt-.5));
+  let image=mix(vec3f(.019,.053,.14),vec3f(.002,.008,.017),coast);
+  let cockpit=length((q.xz+vec2f(0.,.11))*vec2f(3.6,1.97));
+  let ao=1.-.69*(1.-smoothstep(.51,1.36,cockpit))*smoothstep(.12,.18,q.y);
+  let paint=base*(.88+.17*salt)*diffuse*ao*(.81-.46*wet);
+  let pigment=paint+shine*clear+edge*.69+image*(.09+fresnel+.48*wet);
   let body=select(pigment,pigment+vec3f(12.,4.87,.72),kind>1.5&&kind<2.5);
-  return select(body,pigment+vec3f(.07,.37,.51),kind>2.5);
-}`)
+  return select(body,pigment+vec3f(.021,.104,.128),kind>2.5);
+}`,[grain])
 const halo=wgslFn(`fn lanternGlass(uv:vec2f)->f32{
   let d=length(uv-.5)*2.;
   return (exp(-9.*d)*1.24+.11*exp(-4.6*d*d))*(1.-smoothstep(.75,1.,d));
@@ -51,7 +59,7 @@ export function createKayak(scene:Scene){
   const lantern=uniform(lampWorld).onRenderUpdate(()=>lamp.getWorldPosition(lampWorld))
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
   paint.colorNode=light(positionWorld,cameraPosition,normalWorld,attribute('color','vec3'),
-    attribute('coating','float'),lantern) as Node<'vec3'>
+    attribute('coating','float'),lantern,positionGeometry) as Node<'vec3'>
   const geometry=new Set<BufferGeometry>()
   function part(name:string,g:BufferGeometry,parent:Object3D=root){
     const mesh=new Mesh(g,paint)

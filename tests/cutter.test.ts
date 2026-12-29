@@ -45,3 +45,19 @@ test('rescue cutter has a stable local waterline and leaves buoyancy transforms 
   assert.equal(released,resources.size)
   assert.throws(()=>vessel.update(3,dir,key),/disposed/)
 })
+
+test('storm wipers sweep three panes in the hull batch and seek back to rest',()=>{
+  const vessel=createCutter(new Scene(),true)
+  const hull=vessel.root.getObjectByName('Cutter hull and fittings') as Mesh
+  const positions=hull.geometry.getAttribute('position')
+  const at=(t:number)=>{
+    vessel.update(t,new Vector3(0,1,0),new Color())
+    return positions.array.slice()
+  }
+  try{
+    const initial=at(0)
+    assert.notDeepEqual(at(.31),initial)
+    assert.deepEqual(at(0),initial)
+    assert.ok('updateRanges' in positions&&positions.updateRanges.length===3)
+  }finally{vessel.dispose()}
+})

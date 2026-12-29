@@ -1,14 +1,15 @@
 import {
-  BackSide,BufferAttribute,BufferGeometry,DoubleSide,Mesh,MeshBasicNodeMaterial,
+  BackSide,BufferAttribute,BufferGeometry,Color,DoubleSide,Mesh,MeshBasicNodeMaterial,
   type Node,type Scene,SphereGeometry,type StorageBufferAttribute,Vector3,Vector4,
 } from 'three/webgpu'
 import {
   attribute,cameraPosition,float,normalWorld,positionGeometry,positionWorld,storage,
-  texture,uint,uniform,uv,varying,vec3,vec4,wgsl,wgslFn,
+  texture,uint,uniform,varying,vec3,vec4,wgsl,wgslFn,
 } from 'three/tsl'
 import {riverLevelWGSL} from '../src/river-surface'
 import {fordBed,fordGrade,fordGrid,ramp} from './ford-bed'
-import {foliageAtlas,timberline} from './valley-woods'
+import {createPlants,type Plant} from './plants'
+import {timberline} from './valley-woods'
 
 export const valleySun=new Vector3(-.52,.56,-.65).normalize()
 const {abs,sin,cos,max}=Math
@@ -149,18 +150,6 @@ const granite=wgslFn(`fn fordStones(p:vec3f,eye:vec3f,base:vec3f,sun:vec3f)->vec
   let lit=vec3f(.31,.41,.5)+vec3f(1.94,1.42,.93)*saturate(dot(face,sun));
   return larchAir(p,eye,tint*lit);
 }`,[common])
-const autumn=wgslFn(`fn larches(p:vec3f,eye:vec3f,leaves:vec4f,tone:vec3f,sun:vec3f)->vec3f{
-  let s=pow(saturate(dot(normalize(p-eye),sun)),4.);
-  let glow=s*tone.z*(.67+.81*max(0.,tone.y));
-  let painted=leaves.rgb/max(.25,leaves.a);
-  let sum=painted.r*.75+painted.g*.25;
-  let tint=mix(painted,sum*vec3f(.42,.46,.112),saturate(-tone.y));
-  let gap=gorgeGrain(p.xz*.63+p.y*vec2f(.29,.12));
-  let dapple=.64+.49*gap+.34*gorgeGrain(p.xz*2.8+p.y);
-  let light=vec3f(.27,.39,.59)+vec3f(1.33,1.05,.67)*(tone.x+glow)*dapple;
-  return larchAir(p,eye,tint*light);
-}`,[common])
-
 // Continue the first and last wet rows, borrowing their exact solver
 // stencil when available. All remaining vertices are visual only.
 export function streamEnds(){
@@ -213,11 +202,10 @@ const crossfade=wgslFn(`fn fordEnd(p:vec3f,c:vec3f,outer:vec3f)->vec3f{
   return mix(c,outer,smoothstep(11.43,13.93,abs(p.z)));
 }`)
 
-export function createValley(scene:Scene,state?:StorageBufferAttribute){
+export function createValley(scene:Scene,state?:StorageBufferAttribute,ferns:Plant[]=[]){
   if(state&&(state.itemSize!==4||state.count!==width*height||!(state.array instanceof Float32Array)))
     throw RangeError('Expected a matching ford state')
-  const {map,forest,rocks}=timberline(valleyBed,centre,road)
-  const atlas=foliageAtlas()
+  const {map,forest,rocks}=timberline(valleyBed,centre,road,ferns)
   const t=uniform(0),sun=uniform(valleySun.clone()),eye=cameraPosition,p=positionWorld
   const sunAt=(point:Node<'vec3'>)=>texture(map,point.xz.div(128).add(.5)).x
   const meshes:Mesh<BufferGeometry,MeshBasicNodeMaterial>[]=[]
@@ -238,11 +226,8 @@ export function createValley(scene:Scene,state?:StorageBufferAttribute){
   add('Snowfields',skyline(),massif(p,eye,sun) as Node<'vec3'>)
   add('Gravel banks',valleyApron(),soil(p,eye,normalWorld,sun,sunAt(p)) as Node<'vec3'>)
   add('Talus',rocks,granite(p,eye,attribute('color','vec3'),sun) as Node<'vec3'>)
-  const leaves=texture(atlas,uv())
-  const trees=add('Timberline',forest,autumn(p,eye,leaves,attribute('tone','vec3'),sun) as Node<'vec3'>)
-  trees.material.alphaTest=.31
-  trees.material.alphaToCoverage=true
-  trees.material.opacityNode=leaves.a
+  const trees=createPlants(scene,forest.concat(ferns),{sun:valleySun,key:new Color(2.1,1.56,1.06),
+    fill:new Color(.38,.5,.68),haze:new Color(.49,.57,.72),density:.0056,clear:16})
   const outer=current(p,eye,t,sun,sunAt(p)) as Node<'vec3'>
   const water=add('Distant current',streamEnds(),outer)
   const g=positionGeometry
@@ -263,7 +248,8 @@ export function createValley(scene:Scene,state?:StorageBufferAttribute){
   return {
     shade:(point:Node<'vec3'>,inner:Node<'vec3'>)=>crossfade(point,inner,outer) as Node<'vec3'>,
     sunAt,
-    update(seconds:number){t.value=seconds},
+    ready:trees.ready,
+    update(seconds:number){t.value=seconds;trees.update(seconds)},
     dispose(){
       if(disposed)return
       disposed=true
@@ -272,7 +258,7 @@ export function createValley(scene:Scene,state?:StorageBufferAttribute){
         mesh.geometry.dispose()
         mesh.material.dispose()
       }
-      map.dispose();atlas.dispose()
+      map.dispose();trees.dispose()
     },
   }
 }

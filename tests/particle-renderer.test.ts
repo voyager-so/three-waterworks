@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  Color, Mesh, PerspectiveCamera, RenderTarget, Scene, StorageBufferAttribute,
+  Color, Mesh, PerspectiveCamera, RenderTarget, RGBAFormat, Scene, StorageBufferAttribute,
   Vector2, Vector3, WebGPUCoordinateSystem, type ComputeNode, type WebGPURenderer,
 } from 'three/webgpu'
 import { createParticleRenderer } from '../src/particles/renderer'
@@ -212,4 +212,72 @@ test('traced particle refraction reuses the composite and all render targets',()
   }
   air.dispose()
   src.dispose()
+})
+
+test('glass uses ordered world bounds and shares the fluid composite',()=>{
+  const src=new StorageBufferAttribute(40,4)
+  const min=[2,0,-2] as const,max=[6,3,1] as const
+  for(const bad of [min,[4,3,NaN] as const,[4,-1,2] as const])
+    assert.throws(()=>createParticleRenderer(src,{glass:{min,max:bad}}),RangeError)
+  const glass={min,max,time:0}
+  const water=createParticleRenderer(src,{glass,tracedRefraction:true})
+  const {renderer,calls,dispatches,restored}=stub()
+  const camera=new PerspectiveCamera()
+  for(const t of [0,4]){
+    glass.time=t
+    water.render(renderer,new Scene(),camera)
+    restored()
+  }
+  assert.equal(dispatches.length,2)
+  assert.equal(calls.length,8)
+  assert.equal(calls[3].mesh,calls[7].mesh)
+  assert.equal(calls[2].dst!.texture.format,RGBAFormat)
+  assert.equal(calls[2].dst!.width,320)
+  assert.equal(dispatches[0].passes.length,4)
+  water.dispose()
+  src.dispose()
+})
+
+test('layered refraction restores receiver visibility even if the plate draw fails',()=>{
+  const src=new StorageBufferAttribute(128,4)
+  const scene=new Scene(),ball=new Mesh(),camera=new PerspectiveCamera()
+  scene.add(ball)
+  assert.throws(()=>createParticleRenderer(src,{submerged:ball}),/traced/)
+  const water=createParticleRenderer(src,{tracedRefraction:true,submerged:ball})
+  for(const visible of [true,false]){
+    const {renderer,calls,failAt,restored}=stub()
+    const draw=renderer.render.bind(renderer)
+    const seen:boolean[]=[]
+    renderer.render=(obj,view)=>{if(obj===scene)seen.push(ball.visible);draw(obj,view)}
+    ball.visible=visible
+    failAt(1)
+    assert.throws(()=>water.render(renderer,scene,camera),/injected/)
+    restored()
+    assert.equal(ball.visible,visible)
+    water.render(renderer,scene,camera)
+    restored()
+    assert.deepEqual(seen,[false,false,visible])
+    assert.notEqual(calls[1].dst,calls[2].dst)
+    assert.ok(calls[1].dst?.depthTexture)
+  }
+  water.dispose()
+  assert.equal(ball.parent,scene)
+})
+
+test('glass runoff deposits once per simulation time and handles rewinding',()=>{
+  const {renderer,dispatches}=stub()
+  const glass={min:[0,0,0] as const,max:[3,2,1] as const,time:0,runoff:true}
+  const water=createParticleRenderer(new StorageBufferAttribute(32,4),{glass})
+  const scene=new Scene(),camera=new PerspectiveCamera()
+  for(const t of [0,1,1,.5]){
+    glass.time=t
+    water.render(renderer,scene,camera)
+  }
+  assert.equal(dispatches.length,7)
+  const passes=dispatches[0].passes
+  assert.deepEqual(passes.map(p=>p.name),['Deposit wall splash','Drain glass'])
+  let released=0
+  for(const p of passes)p.addEventListener('dispose',()=>released++)
+  water.dispose()
+  assert.equal(released,2)
 })

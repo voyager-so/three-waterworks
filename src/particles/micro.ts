@@ -3,23 +3,39 @@ import {
   OneFactor, PlaneGeometry, RenderTarget, RGFormat, Scene, type Node, type StorageBufferAttribute, type Texture,
 } from 'three/webgpu'
 import {
-  cameraProjectionMatrix, cameraViewMatrix, instanceIndex, positionGeometry, screenUV,
+  cameraProjectionMatrix, cameraViewMatrix, float, instanceIndex, positionGeometry, screenUV,
   storage, texture, uint, varying, vec4, wgsl, wgslFn,
 } from 'three/tsl'
 
 // Three related, increasingly sparse clusters around each entrained parcel.
 // Their centres and stretch axes are fixed to particle IDs in world space.
 // There is no screen-space or time-driven noise input.
-const place=(beads:boolean)=>wgslFn(`fn microPlace(
-  centre:vec4f,air:f32,id:u32,q:vec2f,view:mat4x4f,spacing:f32,clip:vec4f
+const place=(beads:boolean,glass:boolean)=>wgslFn(`fn microPlace(
+  centre:vec4f,air:f32,id:u32,q:vec2f,view:mat4x4f,spacing:f32,clip:vec4f,t:f32
 )->vec4f{
   let layer=f32(id%3u);
-  if(air<=${beads?'.16+.14*layer':'.025+.075*layer'}){return vec4f(0.,0.,1.,0.);}
+  if(air<=${glass&&beads?'0.':beads?'.16+.14*layer':'.025+.075*layer'}){return vec4f(0.,0.,1.,0.);}
   var h=vec4u(id/3u)*vec4u(747796405u,2246822519u,1274126177u,3266489917u)+2891336453u;
   h=(h^(h>>vec4u(16u)))*2246822519u;
   let r=vec4f(h^(h>>vec4u(13u)))*(1./4294967296.);
   let axis=normalize(vec3f(2.*r.x-1.,2.*r.y-.52,2.*r.z-1.)+vec3f(.001));
-  ${beads?`// Resolve detached parcels as a primary bead and two smaller
+  ${glass&&beads?`// A stretching neck breaks into a thread and satellite drops.
+  // Keep the thread in the same projected direction as its endpoints.
+  let torn=1.-smoothstep(.49,.77,centre.w);
+  if(layer==0. || centre.w<.65){
+    let axis2=(view*vec4f(axis,0.)).xy;
+    let along=normalize(axis2+vec2f(.0001));
+    let side=vec2f(-along.y,along.x);
+    let span=(.46+.72*r.y)*spacing;
+    let p=view*vec4f(centre.xyz+axis*span*(layer-.65),1.);
+    if(-p.z<=clip.x || -p.z>=clip.y){return vec4f(0.,0.,1.,0.);}
+    let radius=spacing*(.041+.086*r.w*r.w);
+    let neck=4.*torn*(1.-torn);
+    let lengthwise=radius+span*length(axis2)*(.13+.91*neck);
+    let extent=(along*q.y*lengthwise+side*q.x*radius)/(1.+layer*.65);
+    let opacity=smoothstep(.02,.33,air)*select(torn+.075,smoothstep(.43,.9,torn),layer>.5);
+    return vec4f(p.xy+extent,p.z,-max(.00001,opacity));
+  }`:beads?`// Resolve detached parcels as a primary bead and two smaller
   // satellites. A cloud-sized splat would blur the whole silhouette.
   if(centre.w<.54){
     let p=view*vec4f(centre.xyz+axis*layer*.61*spacing,1.);
@@ -29,6 +45,18 @@ const place=(beads:boolean)=>wgslFn(`fn microPlace(
     let extent=(q+.49*dir*dot(dir,q))*radius;
     return vec4f(p.xy+extent,p.z,-air*(1.-smoothstep(.38,.54,centre.w)));
   }`:''}
+  ${glass?`// Entrained gas drifts up relative to its carrier. Phase and buoyant
+  // speed are parcel-local, with zero opacity at both ends of the rise.
+  if(layer>.5){
+    let age=fract(t*(.61+.64*r.y)+r.x+.44*layer);
+    let offset=axis*(.38+.25*layer)+vec3f(0.,2.16*age-.83,0.);
+    let p=view*vec4f(centre.xyz+spacing*offset,1.);
+    if(-p.z<=clip.x || -p.z>=clip.y){return vec4f(0.,0.,1.,0.);}
+    let radius=spacing*(.036+.116*r.w*r.w)*mix(1.,.59,layer-1.);
+    let fade=smoothstep(0.,.16,age)*(1.-smoothstep(.73,1.,age));
+    let amount=fade*${beads?'smoothstep(.65,.81,centre.w)':'smoothstep(.54,.76,centre.w)'}*smoothstep(.16+.14*layer,.88,air);
+    return vec4f(p.xy+q*radius,p.z,2.+amount);
+  }`:''}
   let loft=1.-smoothstep(.47,.98,centre.w);
   let lift=(.16+layer*(.27+.55*r.w+.22*loft))*spacing;
   let pos=view*vec4f(centre.xyz+axis*lift,1.);
@@ -37,7 +65,7 @@ const place=(beads:boolean)=>wgslFn(`fn microPlace(
   let radius=spacing*${beads?'.52*':''}(.51+.65*r.z)*select(.82,select(.43,.21,layer>1.5),layer>.5)*
     mix(.42,1.,smoothstep(.42,.77,centre.w));
   let delta=(q+direction*dot(direction,q)*(.76+.51*layer))*radius;
-  let amount=smoothstep(.025+.075*layer,.87,air)*(.56+.82*r.y);
+  let amount=${glass?'smoothstep(.54,.83,centre.w)*smoothstep(.16,.87,air)':'smoothstep(.025+.075*layer,.87,air)'}*(.56+.82*r.y);
   return vec4f(pos.xy+delta,pos.z,amount);
 }`)
 
@@ -66,6 +94,13 @@ const grains=wgslFn(`fn microGrains(
   let inside=select(0.,max(0.,depth-z)/spacing,z>0.);
   if(inside>3.5){discard;}
   let column=exp(-.98*inside);
+  if(info.w>=2.){
+    if(z<=0. || depth<=z){discard;}
+    let amount=(info.w-2.)*exp(-.52*inside)*smoothstep(0.,.45,inside);
+    let rim=smoothstep(.28,.79,dist)*(1.-smoothstep(.81,1.,dist));
+    let spec=exp(-13.*dot(q+vec2f(.24,.46),q+vec2f(.24,.46)));
+    return vec4f(amount*(.23+.82*rim),amount*(.17*rim+1.83*spec),0.,1.);
+  }
   if(info.w<0.){
     let rim=smoothstep(.27,1.,dist);
     let spec=exp(-26.*dot(q+vec2f(.27,.43),q+vec2f(.27,.43)));
@@ -93,7 +128,7 @@ const grains=wgslFn(`fn microGrains(
 }`,[grainNoise])
 
 export function createMicrobubbles(positions:StorageBufferAttribute,air:StorageBufferAttribute,
-    spacing:number,front:Texture,solid:ReturnType<typeof texture>,clip:Node<'vec4'>,beads=false){
+    spacing:number,front:Texture,solid:ReturnType<typeof texture>,clip:Node<'vec4'>,beads=false,time?:Node<'float'>){
   const plane=new PlaneGeometry(2,2)
   const geometry=new InstancedBufferGeometry()
   geometry.setIndex(plane.index)
@@ -107,7 +142,7 @@ export function createMicrobubbles(positions:StorageBufferAttribute,air:StorageB
   const q=positionGeometry.xy
   const centre=storage(positions,'vec4').toReadOnly().element(i)
   const fraction=storage(air,'float').toReadOnly().element(i)
-  const src=place(beads)({centre,air:fraction,id:instanceIndex,q,view:cameraViewMatrix,spacing,clip}) as Node<'vec4'>
+  const src=place(beads,!!time)({t:time??float(0),centre,air:fraction,id:instanceIndex,q,view:cameraViewMatrix,spacing,clip}) as Node<'vec4'>
   material.vertexNode=cameraProjectionMatrix.mul(vec4(src.xyz,1))
   const seed=varying(instanceIndex.mod(uint(997)).toFloat())
   const info=varying(vec4(q,src.zw))

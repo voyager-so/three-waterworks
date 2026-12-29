@@ -1,9 +1,11 @@
-import type {Texture,Vector3} from 'three/webgpu'
+import {Vector3,type DataTexture,type Texture} from 'three/webgpu'
+import {bakeTown} from './town-light'
 import {clearanceMap} from './assets-camera'
 import {rockBatch,shape} from './materials/bay-rock'
 import type {ShoreMeshes} from './materials/bay-maps'
-import {stacks,tidalBed} from './tidal-bed'
+import {coveSun,stacks,tidalBed} from './tidal-bed'
 
+export const stackSun=new Vector3(...coveSun)
 const {abs,cos,sin,max,min}=Math
 
 // The sill and inlet remain fixed. Retract just the low skirt onto the
@@ -18,7 +20,7 @@ function foot(p:Vector3,x:number,z:number){
   p.z+=k*dz
 }
 
-export function scannedStacks(source:ShoreMeshes,maps:Texture[],high:boolean){
+export function scannedStacks(source:ShoreMeshes,maps:Texture[],high:boolean,sunDepth?:DataTexture){
   const {cliff,farCliff,rock,farRock}=source
   // Follow the fault round the arch, with the original cliff toe forming
   // the soffit. Offset the seaward face so the two skylines interlock.
@@ -61,12 +63,6 @@ export function scannedStacks(source:ShoreMeshes,maps:Texture[],high:boolean){
       p.set(x,y,z)
     }))
   }
-  for(const [x,z,w,h] of [[-32,-91,1.84,1.68],[53,-122,2.46,2.85],[-68,-165,2.8,3.4]]){
-    walls.push(shape(farCliff,p=>{
-      p.set(x+w*p.x,-2+h*p.y*min(1,(21-abs(p.x))*.18)*(.71+.21*sin(.31*p.x)+.087*cos(p.x)+.052*sin(2.1*p.x)),z+1.7*p.z)
-    }))
-  }
-
   const reefs=stacks.slice(4).map(([x,z,rx,rz,rise],i)=>shape(high&&z>0?rock:farRock,p=>{
     const a=.69+(i+4)*2.12+(z>0&&x<0?1.7:0)
     const u=p.x+.18,v=p.z+.19
@@ -112,6 +108,9 @@ export function scannedStacks(source:ShoreMeshes,maps:Texture[],high:boolean){
     reefs.push(shape(farRock,p=>p.set(x+p.x*r,(p.y-.68)*h*1.85,z+p.z*r)))
   }
   const meshes=[rockBatch(walls,maps,0),rockBatch(reefs,maps,2)]
-  const floors=meshes.map(m=>clearanceMap(m.geometry.toNonIndexed(),1.46))
+  const triangles=meshes.map(m=>m.geometry.toNonIndexed())
+  if(sunDepth)bakeTown(triangles,stackSun,sunDepth)
+  const floors=triangles.map(g=>clearanceMap(g,1.46))
+  for(const g of triangles)g.dispose()
   return {meshes,cameraFloor:(x:number,z:number)=>max(floors[0](x,z),floors[1](x,z))}
 }

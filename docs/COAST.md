@@ -54,8 +54,18 @@ starting point, try a 15% slope and the default swell. Small waves, flat
 shelves and abrupt banks favour a leaning crest. Refinement fades near
 dry land, cliffs, grid borders and fronts with conflicting directions.
 A crossing sea can still break where one direction dominates.
+On steep banks the forward throw tapers off to avoid pulling water
+over exposed rock. Aerated water can leave short white streaks there.
+Seen from above, the last few centimetres of moving film reflect less
+sky so the bed stays visible. At grazing angles the reflection returns.
 
-The lip peels along the crest. After impact, the surface spreads the peak
+The lip peels along the crest. A round rim joins the descending face
+to the inner wall and narrows as the crest falls. Thin strips of water
+fall from that rim under gravity in the moving frame of the wave.
+The strips break up as they stretch. The spray particles keep their
+launch momentum after the wave passes.
+
+After impact, the surface spreads the peak
 into the trough and carries a lower, foamy front towards the beach. The
 bubbles left behind disperse more slowly. Local wind ripples and the
 shore foam textures also shade the fold. Use `foam` and `spray` in
@@ -64,7 +74,7 @@ shore foam textures also shade the fold. Use `foam` and `spray` in
 The effect adds GPU work even between sets. Active tiles use 4 cm spacing
 before deformation, with the same material and mesh as their 20 cm
 neighbours. The fluid grid, probes and collisions stay single-valued.
-The cavity and lip are visual approximations. The lip cannot detach,
+The cavity and lip are visual approximations. The core stays attached,
 and a narrow obstacle between solver samples can intersect it.
 
 ## Hook up the beach material
@@ -138,6 +148,8 @@ The sand belongs to the terrain material. The demo uses linear RGB `(.56, .472, 
 
 This is a forced visual model. Depth is truncated offshore, and extreme depths and speeds are limited for stability. Deep pockets are forced even behind islands. There is numerical diffusion, no frequency dispersion inside the shallow band, no closed mass budget and no overturned fluid columns. The optional barrel deforms only the rendered surface. Spray does not feed momentum back. On high, advancing fronts drive overlapping displaced foam lobes that fade between 17 and 32 metres from the camera. Sunward noise samples approximate self-shadowing on those lobes. On steep wave faces, three samples toward the sun estimate how far light travels through water before the cosmetic lean is applied.
 
-On high and ultra the shoreline uses a cubic reconstruction of the sampled bed near the wet edge. Two overlapping flow maps carry bubble clusters of several sizes. As the foam decays, holes merge and break up the sheet. Steep faces switch to a separate projection to reduce stretching.
+On high and ultra the shoreline uses a cubic reconstruction of the sampled bed near the wet edge. Two overlapping flow maps carry the distances to foam cell walls. Combining them before drawing the edges keeps a single set of strands as the maps take turns resetting. Thick patches shade the bed. As the foam thins, the cells open, leaving small rafts of bubbles. A moving sheet can lift the visible surface by up to 3 cm at its leading edge. With `barrel` enabled, the adaptive mesh also refines around moving shallow water. It selects tiles for the current camera at draw time, including while simulation time is paused. These details leave the hydraulic depth, wetness and probe results unchanged. Steep faces switch to a separate projection to reduce stretching.
 
-In the shallows the refracted view ray locates the sand. Each ripple tile refracts bundles of sun rays onto receivers 12, 27, 51 and 88 cm below the surface. The solver slope shifts the lookup at the bed. The shader blends these independent light maps by depth, so folds within a tile can overlap but interactions between tiles are approximate. Focus fades out at 7.5 cm of water. Deeper receivers favour the longer ripple tile. Filtering the incident slopes and the receiver footprint reduces shimmer. Foam and terrain shadow reduce the contrast. A short terrain trace estimates sun visibility. The foam shadow uses a filtered estimate of coverage near the light entry point. These are approximations and can miss narrow obstacles and distant shadows. Screen-space reflections can miss occluded surfaces or pick up foreground colour.
+In the shallows the refracted view ray locates the sand. A short trace from the hit towards the eye checks for dry bars that would obscure it. Where a bar blocks the view, the shader falls back to the colour behind the original surface pixel. Screen-space refraction and reflection can still miss narrow obstacles or pick up foreground colour.
+
+Each ripple tile refracts bundles of sun rays onto receivers 12, 27, 51 and 88 cm below the surface. The solver slope shifts the lookup at the bed. The shader blends these independent light maps by depth, so folds within a tile can overlap but interactions between tiles are approximate. Focus fades in between 1.2 and 13 cm of water. Deeper receivers favour the longer ripple tile. Filtering the incident slopes and the receiver footprint reduces shimmer. A short terrain trace estimates sun visibility. Foam coverage and the relief of nearby cell walls darken the bed and reduce caustic contrast.

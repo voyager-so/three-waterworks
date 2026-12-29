@@ -4,7 +4,7 @@ import { Batch, type Tint } from './assets-geometry'
 const v=(x:number,y:number,z:number)=>new Vector3(x,y,z)
 const {PI,sin,cos,abs}=Math
 const navy=0x193650,rubber=0x101823,steel=0x849aa6,zinc=0xc3cace
-const yellow=0xffb713,orange=0xee4614,cream=0xfff0c8,deck=0xa8b4b0
+const yellow=0xca8619,orange=0xee4614,cream=0xfff0c8,deck=0x526167
 const tau=2*PI
 
 // Batch the weather deck and rig into a single draw. Only the measuring

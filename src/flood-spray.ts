@@ -57,6 +57,26 @@ const launch=wgslFn(`fn floodLaunch(
   return vec4f(drift.x,up,drift.y,energy);
 }`)
 
+// Coherent bursts separated by troughs along the toe. Sample once at
+// launch so the ballistic trajectory cannot change as a wave passes.
+const burst=wgslFn(`fn floodSurge(j:vec4f,i:u32,grid:vec4f,t:f32,c:vec4f,air:vec4f)->vec4f{
+  let p=vec2f(f32(i%u32(grid.x)),f32(i/u32(grid.x)))*grid.z;
+  let wave=sin(4.67*p.x+2.73*p.y-4.1*t)+sin(-2.4*p.x+1.29*p.y-1.94*t)
+    +.73*sin(7.3*p.x-3.6*p.y+t*8.9);
+  let crest=smoothstep(-1.37,1.48,wave);
+  let lift=select(.41+1.24*crest,.78+.44*crest,j.w<0.);
+  let scatter=.74+.36*crest;
+  // Sustained breaking: fast turbulent cells feed a low spray even after
+  // the wetting front passes. Leave dry banks and closed gates at rest.
+  let v=c.yz/max(.06,c.x);
+  let roller=smoothstep(.11,.62,air.w)*smoothstep(1.7,4.7,length(v))*smoothstep(.04,.24,c.x);
+  let energy=.49*roller*smoothstep(.37,.94,crest);
+  if(j.w>=0. && energy>j.w){
+    return vec4f(.56*v.x,1.72+1.86*crest,.56*v.y,energy);
+  }
+  return vec4f(j.x*scatter,j.y*lift,j.z*scatter,j.w*(.21+.79*crest));
+}`)
+
 // One billow, two fast fragments of the broken sheet and five drops.
 // The independent velocity spread opens the fan as particles climb.
 const parcel=wgslFn(`fn floodParcel(
@@ -127,7 +147,47 @@ const light=wgslFn(`fn floodLight(
   return vec4f(bright*(ambient+direct),density*edge);
 }`)
 
+// Sunlit foam on the outside of a pocket, increasingly muddy core.
+// Integrate along a chord in world space so successive fragments in a
+// fan open into uneven clumps rather than forming a continuous fog bank.
+const sediment=wgslFn(`fn sedimentSpray(
+  p:vec3f,eye:vec3f,q:vec2f,seed:f32,kind:f32,age:f32,key:f32,sun:vec3f,tint:vec3f,
+  volume:texture_3d<f32>,smp:sampler,cam:mat4x4f
+)->vec4f{
+  let r2=dot(q,q);
+  if(r2>=1.){return vec4f(0.);}
+  let rim=pow(saturate(dot(normalize(p-eye),sun)),5.);
+  if(kind>2.5){
+    // Keep a small glint without saturating the whole coarse drop.
+    let core=1.-r2;
+    return vec4f(vec3f(.32,.31,.28)+tint*(.91+.6*rim)*key,.74*core*core*core);
+  }
+  let base=cam[0].xyz*q.x+cam[1].xyz*q.y;
+  let st=fract(seed*vec3f(.347,.729,.185))+vec3f(.19,.45,-.27)*age;
+  let chord=sqrt(1.-r2);
+  var light=vec3f(0.);
+  var through=1.;
+  for(var i=0;i<3;i++){
+    let slice=base+cam[2].xyz*chord*(.62-.62*f32(i));
+    let uv=st+.24*slice;
+    let billow=textureSampleLevel(volume,smp,uv,0.);
+    let fine=textureSampleLevel(volume,smp,uv*3.74+.13*billow.rga,0.);
+    let air=.55*billow.r+.23*billow.g+.22*fine.g+.29*(fine.b-.58);
+    let depth=chord*.47*smoothstep(.32,.62,air-.37*r2);
+    let turn=saturate(.43+.54*dot(sun,slice)+.57*(billow.a-.5));
+    let white=smoothstep(.43,1.,air+.22*q.y+.16*turn);
+    let fill=mix(vec3f(.17,.107,.062),vec3f(.56,.58,.56),white);
+    let direct=tint*key*(.23+turn+.74*rim);
+    light+=through*depth*(fill+direct)*(.73+.42*turn+.46*(fine.r-.5));
+    through*=1.-depth;
+  }
+  // Thin only the suspended billow. Keep the dense sheet and drop cores.
+  return vec4f(light/max(.001,1.-through),(1.-through)*select(1.,.33,kind<.5));
+}`)
+
 export interface FloodSprayOptions extends RiverLayout {
+  /** Separate the bore into bursts of aerated, sediment-laden water. */
+  sediment?:boolean
   lighting?:WaterLightingOptions
   /** Access to direct sunlight. One means unobstructed. */
   sunAt?:(worldPosition:Node<'vec3'>)=>Node<'float'>
@@ -173,6 +233,7 @@ export function createFloodSpray(scene:Scene,source:RiverSource,
         head.assign(water.element(uint(x.add(z.mul(width)))))
       })
       const jet=(launch(c,west,east,south,north,air.element(i),grid.z,normal,head) as Node<'vec4'>).toVar()
+      if(options.sediment)jet.assign(burst(jet,i,grid,time,c,air.element(i)) as Node<'vec4'>)
       h.z.assign(0)
       If(jet.w.abs().greaterThan(.025),()=>{
         velocities.element(i).assign(jet)
@@ -205,7 +266,9 @@ export function createFloodSpray(scene:Scene,source:RiverSource,
   const kind=instanceIndex.mod(uint(8)),id=at.mul(uint(8)).add(kind)
   const particle=parcel({id,q:positionGeometry.xy,j:jet,h,t:time,cam:cameraWorldMatrix,grid}) as Node<'vec4'>
   const noise=noiseVolume(),volume=texture3D(noise)
-  const tint=light({p:positionWorld,eye:cameraPosition,q:uv().mul(2).sub(1),
+  const shade=options.sediment?sediment:light
+  const tint=shade({p:positionWorld,eye:cameraPosition,q:uv().mul(2).sub(1),
+    ...(options.sediment?{cam:cameraWorldMatrix}:{}),
     seed:varying(float(id)),kind:varying(float(kind)),age:time.sub(varying(h.y)),
     sun:live?.sun??vec3(-.5,.55,-.68).normalize(),tint:live?.key??vec3(1,.73,.42),
     key:options.sunAt?.(positionWorld)??float(1),volume,smp:volume}) as Node<'vec4'>

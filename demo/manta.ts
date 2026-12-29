@@ -245,7 +245,8 @@ const skin=wgslFn(`fn mantaSkin(p:vec3f,q:vec3f,n:vec3f,eye:vec3f,kind:f32,flux:
   let shine=pow(saturate(dot(face,normalize(v+source))),74.);
   let ambient=vec3f(.235,.448,.54)*(.93+.21*face.y);
   let key=vec3f(.92,1.,.86)*(.31+flux*1.31);
-  let fill=pigment*(ambient+key*direct)*(.96+.22*grit+.097*(folds-.5));
+  let underside=select(1.,.23,kind>.5&&kind<1.5);
+  let fill=pigment*underside*(ambient+key*direct)*(.96+.22*grit+.097*(folds-.5));
   return fill+vec3f(.11,.256,.34)*edge*(.26+.39*direct)+shine*key*select(.041,.51,kind>3.5&&kind<6.5);
 }`,[stipple])
 

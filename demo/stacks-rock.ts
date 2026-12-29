@@ -1,3 +1,4 @@
+import {coveSun} from './tidal-bed'
 import { DoubleSide, MeshBasicNodeMaterial, type Node } from 'three/webgpu'
 import { attribute, cameraPosition, positionWorld, wgsl, wgslFn } from 'three/tsl'
 
@@ -16,7 +17,7 @@ const face=wgslFn(`fn basaltFace(p:vec3f,eye:vec3f,dye:vec3f)->vec3f{
   let normal=cross(dpdx(p),dpdy(p));
   let view=normalize(eye-p);
   let n=normal*inverseSqrt(max(1e-24,dot(normal,normal)))*sign(dot(normal,view));
-  let sun=normalize(vec3f(-.45,.34,-.83));
+  let sun=normalize(vec3f(${coveSun.join(',')}));
   let key=vec3f(1.,.65,.27);
   let horizon=vec3f(1.33,.835,.48);
   let footprint=length(fwidth(p));

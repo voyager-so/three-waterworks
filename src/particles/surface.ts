@@ -35,14 +35,21 @@ export const sphere=wgslFn(`fn particleHit(
 
 // A short early pass removes corrugations at the scale of the particles.
 // A broader pass follows folds without drawing background depth over a crest.
-export const relax=wgslFn(`fn particleRelax(
-  image:texture_2d<f32>,pixel:vec2u,axis:vec2f,spacing:f32,span:f32,scale:f32
+export const relax=(sheet:boolean)=>wgslFn(`fn particleRelax(
+  image:texture_2d<f32>,pixel:vec2u,axis:vec2f,spacing:f32,span:f32,scale:f32${sheet?",volume:texture_2d<f32>":""}
 )->f32{
   let size=vec2i(textureDimensions(image));
   let p=vec2i(pixel);
   let centre=textureLoad(image,p,0).x;
   if(centre<=0.){return 0.;}
-  let radius=clamp(spacing*scale*span/centre,2.,32.);
+  ${sheet?`// The first two spacings distinguish a coherent body of water
+  // from a filament, even in front of a second sheet. Limit each half
+  // kernel to the connected run so it cannot jump a hole in a crest.
+  let depth=textureLoad(volume,p/2,0).z;
+  let body=smoothstep(.19,1.18,depth/spacing);
+  var connected=vec2f(1.);
+  let radius=clamp(spacing*scale*span*mix(.43,1.24,body)/centre,1.45,32.);`:
+    'let radius=clamp(spacing*scale*span/centre,2.,32.);'}
   // Estimate the local tangent at a fraction of a particle diameter.
   // Reject depth discontinuities relative to that plane, not a constant
   // view depth. Otherwise a sloping wall rejects its own neighbors and the
@@ -67,14 +74,21 @@ export const relax=wgslFn(`fn particleRelax(
     let t=dist/radius;
     let offset=vec2i(axis*dist);
     let spatial=exp(-2.36*t*t)*(1.-smoothstep(.92,1.34,t));
-    for(var j=-1;j<=1;j+=2){
-      let samplePoint=clamp(p+j*offset,vec2i(0),size-vec2i(1));
-      let z=textureLoad(image,samplePoint,0).x;
-      let residual=(z-centre)-slope*dist*f32(j);
-      let w=select(0.,spatial*(1.-smoothstep(.18*range,range,abs(residual))),z>0.);
-      sum+=w;
-      delta+=residual*w;
-    }
+    // Fetch both sides together. Keep their accumulation order so the
+    // next pass sees the same tangent at a thin edge.
+    let z=vec2f(textureLoad(image,max(p-offset,vec2i(0)),0).x,
+                textureLoad(image,min(p+offset,size-1),0).x);
+    let residual=(z-centre)-slope*dist*vec2f(-1.,1.);
+    ${sheet?`let threshold=range*mix(.45,1.,body);
+    let mask=select(vec2f(0.),1.-smoothstep(vec2f(.28*threshold),vec2f(threshold),abs(residual)),z>vec2f(0.));
+    connected=min(connected,mask);
+    if(all(connected<=vec2f(0.))){break;}
+    let w=spatial*connected;`:
+      'let w=select(vec2f(0.),spatial*(1.-smoothstep(vec2f(.18*range),vec2f(range),abs(residual))),z>vec2f(0.));'}
+    sum+=w.x;
+    delta+=residual.x*w.x;
+    sum+=w.y;
+    delta+=residual.y*w.y;
   }
   return centre+delta/sum;
 }`)
@@ -83,7 +97,7 @@ export const relax=wgslFn(`fn particleRelax(
 // clear foreground layer instead of painting deep foam over its entire ray.
 export const churn=wgslFn(`fn particleChurn(
   depthMap:texture_2d<f32>,st:vec2f,z:f32,air:f32,spacing:f32,stretch:f32
-)->vec2f{
+)->vec3f{
   let p=vec2i(st*vec2f(textureDimensions(depthMap)));
   let entry=textureLoad(depthMap,p,0).x;
   // A broad kernel can reach a pixel that misses the actual droplet.
@@ -93,5 +107,8 @@ export const churn=wgslFn(`fn particleChurn(
   // For ellipsoids this bound scales with the largest principal stretch.
   let reach=1.-smoothstep(.90,1.48,(entry-z)/(spacing*stretch));
   let fraction=saturate(air)*exp(-max(0.,z-entry)/max(.13,1.6*spacing));
-  return vec2f(reach,reach*fraction);
+  // A second integral counts support immediately behind the entry. A thin
+  // curtain over a deep pool should still bend light like a curtain.
+  let front=1.-smoothstep(.64,1.95,(z-entry)/spacing);
+  return vec3f(reach,reach*fraction,reach*front);
 }`)

@@ -1,7 +1,7 @@
 import { makeTestRenderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Scene } from 'three/webgpu'
+import { InstancedBufferGeometry, Mesh, Scene } from 'three/webgpu'
 import { bluewaterPreset, createBluewater, createInteractionField } from '../src'
 
 test('spectral ocean owns its sky, textures and drift while borrowing a pool',()=>{
@@ -84,4 +84,63 @@ test('storm appearance preserves explicit wind, fetch and swell overrides',()=>{
       assert.deepEqual(band.spectrum.coefficients,original.waves.bands[i].spectrum.coefficients)
     }
   }finally{custom.dispose();original.dispose()}
+})
+
+test('gale carries long swell under the shorter wind sea at full scale',()=>{
+  const sea=createBluewater(new Scene(),bluewaterPreset('gale'))
+  try{
+    assert.ok(sea.waves.significantHeight>=9&&sea.waves.significantHeight<=12)
+    const {coefficients:c,dispersion:d}=sea.waves.bands[0].spectrum
+    let long=0,short=0
+    for(let i=0;i<c.length;i+=4){
+      const variance=2*(c[i]**2+c[i+1]**2)
+      const period=2*Math.PI/d[i+2]
+      if(period>10)long+=variance
+      else if(period>4)short+=variance
+    }
+    assert.ok(long>2&&short>.8)
+    assert.ok(4*Math.sqrt(long+short)>9)
+  }finally{sea.dispose()}
+})
+
+test('breaking waves advance once per time and backend, independent of spray',()=>{
+  const passes:object[]=[]
+  const renderer=()=>makeTestRenderer(pass=>{
+    if(!Array.isArray(pass)&&pass.name==='Carry spilling crests and entrained air')passes.push(pass)
+  })
+  const a=renderer(),b=renderer()
+  for(const quality of ['medium','high'] as const){
+    const preset=bluewaterPreset('gale',quality)
+    const sea=createBluewater(new Scene(),{...preset,spray:false})
+    try{
+      sea.update(a,1)
+      sea.update(a,1,{foam:0})
+      sea.update(a,1.02)
+      sea.update(a,-3)
+      sea.update(b,-3)
+      assert.equal(passes.length,quality==='high'?4:0)
+    }finally{sea.dispose()}
+  }
+  assert.equal(passes[0],passes[2])
+  assert.notEqual(passes[0],passes[1])
+})
+
+test('overturning strips borrow the hull spectrum and survive disabling free spray',()=>{
+  const scene=new Scene(),renderer=makeTestRenderer()
+  const preset={...bluewaterPreset('gale'),size:128 as const}
+  const plain=createBluewater(new Scene(),{...preset,breakingWaves:false})
+  const gale=createBluewater(scene,preset)
+  try{
+    for(const [i,band] of gale.waves.bands.entries()){
+      assert.deepEqual(band.spectrum.coefficients,plain.waves.bands[i].spectrum.coefficients)
+    }
+    gale.update(renderer,17,{spray:false})
+    const lip=scene.getObjectByName('Overturning gale crests')
+    assert.ok(lip instanceof Mesh&&lip.visible)
+    assert.ok(lip.geometry instanceof InstancedBufferGeometry)
+    assert.equal(lip.material.forceSinglePass,true)
+    assert.ok(lip.geometry.index!.count*lip.geometry.instanceCount/3<=208896)
+    assert.equal(scene.getObjectByName('Crest droplets')?.visible,false)
+  }finally{plain.dispose();gale.dispose()}
+  assert.equal(scene.children.length,0)
 })

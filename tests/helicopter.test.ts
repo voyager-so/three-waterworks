@@ -76,3 +76,37 @@ test('aircraft batches opaque details and releases geometry and shared paint',()
   assert.equal(disposed,parts.length)
   assert.equal(paint,1)
 })
+
+test('shutter integrates both rotors without adding opaque blades',()=>{
+  const scene=new Scene(),heli=createHelicopter(scene,true)
+  let released=0
+  for(const name of ['Main rotor','Tail rotor']){
+    const hub=scene.getObjectByName(name)!
+    const disc=hub.children[0]
+    assert.ok(disc instanceof Mesh&&!Array.isArray(disc.material))
+    assert.equal(disc.material.depthWrite,false)
+    assert.equal(disc.material.transparent,true)
+    disc.geometry.addEventListener('dispose',()=>released++)
+    disc.material.addEventListener('dispose',()=>released++)
+  }
+  heli.dispose()
+  assert.equal(released,4)
+  assert.equal(scene.children.length,0)
+})
+
+test('high detail separates the cockpit glazing and releases both surfaces',()=>{
+  const scene=new Scene(),heli=createHelicopter(scene,true)
+  const pane=scene.getObjectByName('Windscreen')
+  const frame=scene.getObjectByName('Airframe')
+  assert.ok(pane instanceof Mesh&&frame instanceof Mesh)
+  assert.notEqual(pane.material,frame.material)
+  assert.ok(pane.material.transparent&&!pane.material.depthWrite)
+  assert.equal(frame.material.transparent,false)
+  let released=0
+  for(const mesh of [pane,frame]){
+    mesh.material.addEventListener('dispose',()=>released++)
+    mesh.geometry.addEventListener('dispose',()=>released++)
+  }
+  heli.dispose()
+  assert.equal(released,4)
+})

@@ -98,3 +98,41 @@ test('flood gate slews by simulation ticks under split frames and closes without
   a.dispose();b.dispose()
   assert.throws(()=>a.setGate(.1),/disposed/)
 })
+
+test('market foundations raise the hydraulic bed but leave the closed street dry',()=>{
+  const {initial,options}=floodInitial(true)
+  const {width,height,dx,sluice}=options
+  const next=initial.slice()
+  assert.ok(riverTimeStep(initial,options)>=dt)
+  stepRiver(initial,next,dt,options)
+  assert.equal(mass(next,sluice.row*width,dx),0)
+  for(const [x,z] of [[.38,-9.6],[3.19,-9.26]]){
+    const i=Math.floor(x/dx+width/2),j=Math.floor(z/dx+height/2)
+    const u=(i+.5-width/2)*dx,v=(j+.5-height/2)*dx
+    const bed=initial[4*(i+j*width)+3]
+    assert.equal(bed,Math.fround(floodBed(u,v,true)))
+    assert.ok(bed>floodBed(u,v)+.18)
+  }
+})
+
+test('the post waterline writes a separate render field and borrows the hydraulic bed',async()=>{
+  const {floodWater}=await import('../demo/flood-water')
+  const solver=createFloodField(true)
+  const input=solver.field.state
+  const contact=floodWater(input)
+  assert.notEqual(contact.state,input)
+  assert.equal(contact.state.count,input.count)
+  assert.equal(contact.state.itemSize,4)
+  let released=0,borrowed=0,passes=0
+  input.addEventListener('dispose',()=>borrowed++)
+  contact.state.addEventListener('dispose',()=>released++)
+  for(const t of [0,1.5,5.5,0])contact.update({compute(node:{count:number}){
+    passes++
+    assert.equal(node.count,input.count)
+  }} as unknown as WebGPURenderer,t)
+  assert.equal(passes,4)
+  contact.dispose()
+  assert.equal(released,1)
+  assert.equal(borrowed,0)
+  solver.dispose()
+})

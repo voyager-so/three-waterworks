@@ -57,6 +57,7 @@ small{font:13px var(--mono);vertical-align:super;margin-left:12px;color:var(--mi
 .grid.five{grid-template-columns:repeat(5,1fr)}
 .grid img{display:block;width:100%;height:auto;border-radius:6px}
 .grid span{display:flex;justify-content:space-between;margin-top:10px;font-weight:520;letter-spacing:-.02em}
+.grid p{margin:5px 0 0;color:var(--soft);font-size:14px;line-height:1.4}
 .grid span:after{content:'↗';color:var(--soft)}
 .grid a:hover img{outline:2px solid var(--mint);outline-offset:3px}
 .workspace{height:calc(100dvh - var(--head));display:grid;grid-template-columns:minmax(0,1fr) 360px}

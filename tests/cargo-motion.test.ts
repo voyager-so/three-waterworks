@@ -21,3 +21,20 @@ test('a side impact transfers linear momentum and rotates offset cargo',()=>{
   assert.ok(Math.abs(second.angularVelocity.y)>.02)
   assert.equal(impacts,1)
 })
+
+test('wet net follows the crate without changing displaced volume',async()=>{
+  const {crate,lashedCrate}=await import('../demo/cargo-assets')
+  const dry=crate(2.53,3),wet=lashedCrate(2.53)
+  assert.deepEqual(wet.proxy.attributes.position.array,dry.proxy.attributes.position.array)
+  assert.equal(wet.density,dry.density)
+  const net=wet.geometry!
+  assert.equal(net.attributes.cargoFinish.count,net.attributes.position.count)
+  assert.ok(net.attributes.cargoFinish.array.every(v=>v===5))
+  assert.ok(net.attributes.position.array.every(Number.isFinite))
+  net.computeBoundingBox()
+  const top=net.boundingBox!.max.y
+  assert.ok(top>wet.half.y&&top<wet.half.y+.1)
+  dry.proxy.dispose()
+  wet.proxy.dispose()
+  net.dispose()
+})

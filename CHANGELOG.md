@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+### New
+
+- Add [glass walls](docs/PARTICLES.md#glass-walls) to particle water with the `glass` option. Enable `glass.runoff` for sheets and drops that drain down the panes after an impact.
+- Set `detailedRapids: true` on `createRiverSurface` for [standing waves and foam](docs/RIVER.md#standing-waves-and-foam). Set `sediment: true` with detailed rapids for silty foam and on [`createFloodSpray`](docs/RIVER.md#flood-spray) for backlit muddy spray.
+- Set `detailedSwash: true` with a [backwash film](docs/RIVER.md#a-film-for-advancing-and-receding-water) for cellular foam at the shoreline.
+- Try [`bluewaterPreset('gale')`](docs/OCEAN.md#sea-age) for a heavy crossing sea with windblown crests and foam streaks.
+- Set [`windTorn: true`](docs/RIVER.md#impact-plumes) on `createImpactPlumes` for a shaded impact column that falls in ropes and sheds spray.
+- Enable [`focusedShafts` or dome-port optics](docs/DIVE.md) on the underwater pass.
+- Use [`ocean.opticalNormal`](docs/OPTICS.md#matching-a-local-reflection-to-the-waves) to align custom reflections with the short waves on the surface.
+- Follow a square-rigged ship through a crossing sea from alongside the bow, or watch it sail at sunset.
+
+### Improved
+
+- Traced particle refraction separates a `submerged` object from its background. See the dam break, impact flume and ballast tank.
+- Coastal breakers shed a falling sheet from a rounded rim. At the beach, a raised swash front carries foam and the returning film reveals grains and pebbles.
+- [Point Break](docs/SURF.md) has a wider barrel, a tapered crest and a self-shadowed foam roller. At high quality, spray tears from the lip and mist crosses the hollow.
+- Planing powerboats bank through crossing wakes. The sloop reflects its sails and casts rig shadows, and moving hulls shed bow spray at high quality.
+- The reef has swaying fans, a passing manta and a split view alongside a trawler. Drift ice shows a glacier calving, and paddle strokes leave glowing vortices in Living Light.
+- Waterfalls break into spray above a shaded impact plume. Forested banks and scanned cliffs frame the bay and falls at high quality.
+- Leaves drift through the river rapids and the crossing truck throws spray from its tires. The market flood carries furniture and torn awnings along the street.
+- The storm chase follows a boat past skerries and a lighthouse. Storm Watch shows waves striking the rock beneath a sweeping beam.
+
+### Changed
+
+- High-quality gallery scenes use multisampled HDR through contact shading and bloom, with a softer highlight roll-off. Water and sky share the same environment light.
+
+Scenery uses CC0 scans and skies from Poly Haven ([cliffs](https://polyhaven.com/a/coastal_cliff_02), [sand](https://polyhaven.com/a/aerial_beach_01), [foliage](https://polyhaven.com/a/island_tree_02), [daylight](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky), [sunset](https://polyhaven.com/a/kloppenheim_06_puresky), [moonrise](https://polyhaven.com/a/qwantani_moonrise_puresky) and [overcast](https://polyhaven.com/a/kloofendal_overcast_puresky)).
+
 ## 0.2.0
 
 ### New

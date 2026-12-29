@@ -64,7 +64,7 @@ const fleck=wgslFn(`fn beamMist(p:vec3f,uv:vec2f,t:f32,halo:f32)->f32{
 
 /** Transparent shaft only. The tower owns the rotating glass optic and
  * an external sea shader can use the same angle to light the water. */
-export function createLighthouseBeam(scene:Scene){
+export function createLighthouseBeam(scene:Scene,gain=1){
   const g=new InstancedBufferGeometry(),plane=new PlaneGeometry()
   const slices=beamSlices()
   g.setAttribute('position',plane.attributes.position)
@@ -81,7 +81,7 @@ export function createLighthouseBeam(scene:Scene){
   })
   material.positionNode=glow.xyz
   const density=fleck({p:positionWorld,uv:uv(),t:clock,halo:varying(slice.w)}) as Node<'float'>
-  material.opacityNode=density.mul(varying(glow.w))
+  material.opacityNode=density.mul(varying(glow.w)).mul(gain)
   const beam=new Mesh(g,material)
   beam.frustumCulled=false
   beam.name='Beacon in sea mist'

@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {StorageBufferAttribute} from 'three/webgpu'
+import {PerspectiveCamera,StorageBufferAttribute,type WebGPURenderer} from 'three/webgpu'
 import {barrelGrid} from '../src/coast/barrel-grid'
 import {barrelClearance} from '../src/coast/barrel-clearance'
 
@@ -26,10 +26,27 @@ test('coast refinement starts coarse, covers partial tiles and collapses to the 
     }finally{
       coords.dispose()
       grid.geometry.dispose()
-      for(const pass of grid.passes)pass.dispose()
       grid.dispose()
     }
   }
+})
+
+test('a view update owns and releases both indirect draw passes',()=>{
+  const coords=new StorageBufferAttribute(321*321,4)
+  const grid=barrelGrid(321,64,.2,coords)
+  let released=0
+  const renderer={compute(passes:Array<{addEventListener:(name:string,f:()=>void)=>void}>){
+    assert.equal(passes.length,2)
+    for(const pass of passes)pass.addEventListener('dispose',()=>released++)
+  }} as unknown as WebGPURenderer
+  try{
+    grid.prepare(renderer,new PerspectiveCamera())
+  }finally{
+    grid.geometry.dispose()
+    grid.dispose()
+    coords.dispose()
+  }
+  assert.equal(released,2)
 })
 
 test('barrel clearance fades toward dry rocks, underwater cliffs and grid boundaries',()=>{

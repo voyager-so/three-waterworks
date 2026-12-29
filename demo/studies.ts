@@ -1,8 +1,9 @@
 import { createPilot, type Pilot } from './pilot'
 import { Color, type Scene, type WebGPURenderer } from 'three/webgpu'
 import { createCascade, createFeeder, createRain, type BoatState, type OceanOptions, type InteractionField } from '../src'
+import type {WaterEnvironment} from '../src/lighting'
 import { createSurf } from '../src/surf'
-import { createBeach } from './beach'
+import { createBeach, breakLight } from './beach'
 import { createScenery, route } from './scenery'
 
 import { createGorge } from './gorge'
@@ -40,13 +41,16 @@ export const studies = [
   study('coast','Breakwater Bay','On the sand'),
   study('flats','The turning tide','Along the bars'),
   study('cargo','Spilled cargo','Salvage run',{wake:true}),
+  study('galleon','Running the gale','Wave chase',{sky:true,wake:true}),
 ] as const
 export type StudyID=typeof studies[number]['id']
 
 /** Studies own their scenery and motion. The lab owns the renderer, common
  * ocean, navigation, and a single clock for both play and frame stepping. */
 interface Study {
+  ready?:Promise<void>
   pilot?:Pilot
+  launch?:ReturnType<typeof createScenery>['boat']
   options: OceanOptions
   boat(t:number):BoatState|null
   update(renderer:WebGPURenderer,t:number,spray:boolean,foam:number,swellTime:number,flow:number):void
@@ -54,13 +58,17 @@ interface Study {
   cameraFloor(x:number,z:number,sightLine?:boolean):number
   dispose():void
 }
-export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'rescue'|'dive'|'bath'|'port'|'ice'|'race'|'tank'|'passage'|'tide'|'ballast'|'airlift'|'flood'|'beacon'|'ford'|'flume'|'night'|'sail'|'coast'|'flats'|'cargo'>, allowTransmission:boolean,shoaling=false,coarse=false):Study {
+export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'rescue'|'dive'|'bath'|'port'|'ice'|'race'|'tank'|'passage'|'tide'|'ballast'|'airlift'|'flood'|'beacon'|'ford'|'flume'|'night'|'sail'|'coast'|'flats'|'cargo'|'galleon'>, allowTransmission:boolean,shoaling=false,coarse=false,high=!coarse,environment?:WaterEnvironment):Study {
   if(id==='cascade'){
     const gorge=createGorge(scene)
-    const cascade=createCascade(scene,{quality:coarse?'low':'high'})
-    const river=createFeeder(scene,{rocks:[{x:-2.3,z:-10,radius:.55},{x:1.4,z:-16,radius:.55}]})
+    const sun={direction:gorge.sun,color:new Color(1.23,1.04,.86)}
+    const cascade=createCascade(scene,{lighting:{sun},quality:high&&!coarse?'high':'low'})
+    const river=createFeeder(scene,{lighting:{sun},rocks:[{x:-2.3,z:-10,radius:.55},{x:1.4,z:-16,radius:.55}]})
     return {
-      options:{style:'reef',swellScale:.1,rocks:gorge.rocks,transmission:allowTransmission},
+      ready:gorge.ready,
+      options:{style:'reef',swellScale:.1,rocks:gorge.rocks,transmission:allowTransmission,
+        lighting:{sun,deepColor:new Color(.005,.063,.061),shallowColor:new Color(.009,.107,.081),
+          scattering:new Color(.036,.23,.17),absorption:new Color(.69,.29,.245)}},
       boat:()=>null,
       drive(pool,discharge){cascade.drive(pool,{discharge})},
       update(renderer,t,spray,foam,_swellTime,flow){
@@ -73,12 +81,12 @@ export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'
     }
   }
   if(id==='surf'){
-    const beach=createBeach(scene)
-    const lighting={deepColor:new Color(.013,.061,.09),shallowColor:new Color(.062,.315,.296),
-      scattering:new Color(.086,.351,.335),foam:.83}
-    const surf=createSurf(scene,{lighting})
+    const beach=createBeach(scene,high)
+    const lighting={...breakLight,environment}
+    const surf=createSurf(scene,{lighting,quality:high?'high':'low'})
     return {
-      options:{style:'reef',lighting,shoreline:{start:-3,end:5.5},transmission:allowTransmission,volumetricSky:true},
+      ready:beach.ready,
+      options:{style:'reef',lighting,shoreline:{start:-3,end:5.5},transmission:allowTransmission,volumetricSky:!environment},
       boat:()=>null,
       update(renderer,t,spray,foam,swellTime){
         beach.update(t)
@@ -91,11 +99,11 @@ export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'
   const transmission=id==='reef' && allowTransmission
   const rain=id==='storm'?createRain():undefined
   if(rain)scene.add(rain.mesh)
-  const coast=createScenery(scene,id,{seabed:transmission,rain,shoaling})
+  const coast=createScenery(scene,id,{seabed:transmission,rain,shoaling,high,detailed:!!environment})
   const pilot=createPilot(route,coast.rocks,coast.marks)
   return {
-    pilot,
-    options:{style:id,shoaling:coast.shoaling,windRipples:true,foamHistory:id==='reef',rocks:coast.rocks,transmission,volumetricSky:true,rain},
+    pilot,ready:coast.ready,launch:coast.boat,
+    options:{style:id,lighting:environment?{environment}:undefined,shoaling:coast.shoaling,windRipples:true,foamHistory:id==='reef',rocks:coast.rocks,transmission,volumetricSky:true,rain},
     boat:t=>pilot.pose??route(t),
     update(renderer,t){rain?.update(renderer,t);coast.update(t,pilot.pose)},
     cameraFloor:coast.cameraFloor,

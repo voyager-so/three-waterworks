@@ -93,7 +93,9 @@ async function assertIdle(page){
 }
 async function exercise(name,page){
   if(name==='home'){
-    assert.equal(await page.locator('.grid a').count(),27)
+    assert.equal(await page.locator('.grid a').count(),35)
+    assert.equal(await page.locator('.grid a').first().evaluate(a=>a.href),base+'scenes/?scene=galleon&camera=deckside&sky=storm')
+    assert.equal(await page.locator('.grid a p').count(),35)
     assert.equal(await page.locator('a[href*="mode=explore"]').count(),5)
     await page.click('#install')
     assert.equal(await page.evaluate(()=>window.copied),'npm install three@0.188 three-waterworks')

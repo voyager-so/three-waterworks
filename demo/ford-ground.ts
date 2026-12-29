@@ -1,3 +1,5 @@
+import { streamBed } from './stream-bed'
+import type { Plant } from './plants'
 import { Color, DoubleSide, Mesh, MeshBasicNodeMaterial, Vector3 as V, type Node,
   type PlaneGeometry, type Scene, type StorageBufferAttribute } from 'three/webgpu'
 import { attribute, cameraPosition, normalWorld, positionWorld, storage, varying,
@@ -84,7 +86,8 @@ const herbs=wgslFn(`fn fordVerge(p:vec3f,tint:vec3f,s:f32)->vec3f{
 
 // Seat the undersides below the local bed. Low fragments stay flush with
 // the crossing while larger glacial cobbles and plants collect along its edges.
-function banks(){
+export function fordBanks(){
+  const ferns:Plant[]=[]
   const b=new Batch(38000)
   let seed=491
   const rand=()=> (seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296
@@ -122,17 +125,8 @@ function banks(){
       b.vertex(new V(c.x+.032*w,c.y,c.z-.032*u),base)
       b.vertex(new V(c.x+h*(u*.62+.17),y+h,c.z+h*w*.64),blade)
     }
-    if(rand()<.058){
-      for(let j=0;j<4;j++){
-        const a=j*PI*.5+rand()*.6
-        const point=(t:number,d=0)=>new V(x+cos(a)*t*.41+sin(a)*d,y+.53*t-.29*t*t,z+sin(a)*t*.41-cos(a)*d)
-        for(let k=0;k<7;k++){
-          const t=.12*k
-          const p=point(t),end=point(t+.205)
-          for(const side of [-1,1])b.tri(p,end,point(t+.165,side*(.083-.061*t)),0x528135)
-        }
-      }
-    }
+    if(rand()<.094)ferns.push({kind:'fern',root:new V(x,y-.038,z),height:.17+.61*height,
+      distance:Math.max(3,Math.hypot(x,z)-4)})
     if(rand()<.133){
       const tip=new V(x+.05,y+height+.01,z+.045)
       b.tri(new V(x,y-.03,z),new V(x+.014,y-.03,z+.012),tip,0x535a22)
@@ -143,26 +137,28 @@ function banks(){
       }
     }
   }
-  return b.geometry(false)
+  return {geometry:b.geometry(false),ferns}
 }
 
 /** The caller owns the solver terrain and film. Grid vertices map one-to-one to cells. */
 export function createFordGround(scene:Scene,geometry:PlaneGeometry,wetness:StorageBufferAttribute,
-  sunAt:(p:Node<'vec3'>)=>Node<'float'>){
+  sunAt:(p:Node<'vec3'>)=>Node<'float'>,banks?:ReturnType<typeof fordBanks>,high=false){
   if(wetness.count!==geometry.attributes.position.count||wetness.itemSize!==1)
     throw RangeError('Ford needs one wetness value per terrain vertex')
   const film=varying(storage(wetness,'float').toReadOnly().element(vertexIndex))
   const lit=sunAt(positionWorld)
   const mat=new MeshBasicNodeMaterial()
   mat.colorNode=material({p:positionWorld,n:normalWorld,eye:cameraPosition,film,s:lit}) as Node<'vec3'>
+  const gravel=high?streamBed(mat,0,fordGrade):undefined
   const bed=new Mesh(geometry,mat)
   const border=new MeshBasicNodeMaterial({side:DoubleSide})
   border.colorNode=herbs({p:positionWorld,tint:attribute('color','vec3'),s:lit}) as Node<'vec3'>
-  const verge=new Mesh(banks(),border)
+  const verge=new Mesh((banks??fordBanks()).geometry,border)
   bed.name='Ford gravel'
   verge.name='Alpine verge'
   scene.add(bed,verge)
-  return {dispose(){
+  return {ready:gravel?.ready,update:gravel?.update,dispose(){
+    gravel?.dispose()
     scene.remove(bed,verge)
     mat.dispose()
     border.dispose()

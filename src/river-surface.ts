@@ -1,4 +1,6 @@
-import {foamLightWGSL} from './spectral/froth.js'
+import {rapidLift,rapidWaves,rapidLight} from './river-rapids.js'
+import {swashFront,swashLift,swashTexture,swashWGSL} from './coast/swash.js'
+import {foamLightWGSL,frothTexture} from './spectral/froth.js'
 import {bindLighting,environment,type WaterLightingOptions} from './lighting.js'
 import { planarFilter } from './planar-filter.js'
 import { backwashLace } from './backwash.js'
@@ -7,7 +9,7 @@ import { type WebGPURenderer,
 } from 'three/webgpu'
 import {
   cameraPosition, reflect, cameraProjectionMatrix, cameraViewMatrix, positionGeometry, positionWorld, reflector,
-  screenSize, screenUV, storage, mix, float, uint, vertexIndex, uniform, varying, vec3, vec4, wgsl, wgslFn,
+  screenSize, screenUV, storage, texture, mix, float, uint, vertexIndex, uniform, varying, vec3, vec4, wgsl, wgslFn,
 } from 'three/tsl'
 import { createTransmission } from './transmission.js'
 
@@ -114,7 +116,7 @@ const elevated=wgslFn(`fn riverProjected(
   return vec3f(clamp(q,vec2f(0.),vec2f(1.)),valid*smoothstep(-.06,.08,up));
 }`)
 
-const stream=wgslFn(`fn streamColor(
+const stream=(rapids:boolean,silt:boolean)=>wgslFn(`fn streamColor(
   p:vec3f,eye:vec3f,s:vec4f,depth:f32,trail:vec4f,bed:vec4f,reflection:vec3f,confidence:f32,amount:f32,grid:vec4f,sun:vec3f,exposure:f32,
   sunTint:vec3f,skyLight:vec3f,deep:vec3f,extinction:vec3f,widthExtra:f32
 )->vec3f{
@@ -128,7 +130,8 @@ const stream=wgslFn(`fn streamColor(
   let reflected=mix(sky,reflection,confidence);
   let fresnel=.021+.965*pow(1.-saturate(dot(view,n)),5.);
   let sharpness=1./(1.+64.*widthExtra*widthExtra);
-  let sparkling=sharpness*(pow(light,470.*sharpness)*16.+pow(light,63.*sharpness)*.48);
+  let sparkling=sharpness*(${rapids?'pow(light,1680.*sharpness)*13.+pow(light,143.*sharpness)*.29':
+    'pow(light,470.*sharpness)*16.+pow(light,63.*sharpness)*.48'});
   let path=mix(max(0.,depth)/max(.19,view.y),bed.a,select(0.,1.,bed.a>=0.));
   let filterRGB=exp(-extinction*path);
   let under=select(vec3f(.19,.18,.14),bed.rgb,bed.a>=0.);
@@ -136,7 +139,18 @@ const stream=wgslFn(`fn streamColor(
   let water=mix(scatter,under,filterRGB);
   let direct=saturate(exposure);
   let tint=mix(vec3f(.38,.53,.69),vec3f(1.),direct);
-  let gloss=mix(water*tint,reflected,fresnel)+sunTint*sparkling*direct;
+  ${silt?`
+  // An unresolved distribution of small facets reflects a wider piece
+  // of sky even when the mean slope points toward a dark wall.
+  let vault=mix(vec3f(.56,.61,.66),vec3f(.18,.29,.46),smoothstep(.04,.86,ray.y));
+  let rough=mix(reflected,vault,.22+.15*s.w);
+  let sheen=pow(1.-saturate(dot(n,view)),2.);
+  let lobe=.042*pow(light,26.)+.36*pow(light,312.);
+  let thin=exp(-3.6*max(0.,depth))*pow(saturate(dot(-view,sun)),3.);
+  let backlight=vec3f(.35,.32,.19)*thin*direct;
+  let gloss=mix(water*tint+backlight,rough,.037+.68*fresnel+.123*sheen)
+    +sunTint*(.78*sparkling+lobe)*direct;
+  `:`let gloss=mix(water*tint,reflected,fresnel)+sunTint*sparkling*direct;`}
   // Cellular spacing in the solver's material coordinates. A small Eulerian
   // component preserves fine detail where vortices compress the labels.
   let labels=mix(trail.yz,p.xz,riverEndFade(p.z,grid,3.,0.));
@@ -168,6 +182,45 @@ const stream=wgslFn(`fn streamColor(
   return mix(gloss,cap,foam);
 }`,[optics,riverEnd,wgsl(foamLightWGSL)])
 
+// Resolve the capillary band independently of the hydraulic labels.
+// The two travelling components cross, rather than translating in lockstep.
+const swashRipples=wgslFn(`fn swashRipples(p:vec3f,wave:vec4f,h:f32,t:f32,flow:vec2f,
+    tile:texture_2d<f32>,linear:sampler)->vec3f{
+  let q=p.xz-.071*flow/(1.+.4*length(flow));
+  let a=textureSample(tile,linear,q*.56-vec2f(.072,.174)*t).rg-.5;
+  let b=textureSample(tile,linear,q.yx*1.94+.083*a-vec2f(.57,-.21)*t).rg-.5;
+  let rough=smoothstep(.013,.073,h)*(.87+.61*wave.w);
+  let slope=wave.yz+(.21*a+.14*b)*rough;
+  return normalize(vec3f(-slope.x,1.,-slope.y));
+}`)
+
+// Spread the wave face over its height as it pitches towards +Z.
+// Keep material travel short where the hydraulic labels converge.
+const swashLight=wgslFn(`fn swashLight(p:vec3f,flow:vec2f,history:vec4f,trail:vec4f,t:f32,front:vec4f,
+    base:vec3f,sun:vec3f,key:vec3f,exposure:f32,amount:f32,
+    froth:texture_2d<f32>,smp:sampler,tile:texture_2d<f32>,linear:sampler)->vec3f{
+  let cycle=t*1.37;
+  let age=fract(cycle+vec2f(0.,.5))-.5;
+  let blend=1.-smoothstep(0.,.5,abs(age.x));
+  let slip=trail.yz-p.xz;
+  let shift=.24*slip/(1.+1.18*length(slip));
+  let drift=flow*.73/(1.+.15*length(flow));
+  let q=vec2f(p.x,p.z-.76*p.y)-shift;
+  let h=max(0.,front.w);
+  let shallow=1.-smoothstep(.09,.36,h);
+  let rim=(1.-smoothstep(.006,.026,h))*smoothstep(.04,.68,history.y);
+  let source=shallow*max(.38*history.y,.29*history.z);
+  let mass=max(.92*trail.x,source);
+  let mat=washSheet(q,drift*age.x,drift*age.y,blend,mass,trail.w,rim,cycle,sun.xz,froth,smp,tile,linear);
+  let cover=saturate(amount*max(mat.x*1.17,rim));
+  let relief=mat.y;
+  let sunlight=saturate(dot(front.xyz,sun)+relief*.88);
+  let fill=vec3f(.29,.38,.49)*clamp(.93+relief,.44,1.23);
+  let white=fill+key*exposure*(.24+.78*sunlight)*clamp(1.+relief,.43,1.53);
+  let shadow=1.-.33*mat.z*saturate(amount)*shallow;
+  return mix(base*shadow,white,cover*(.56+.44*smoothstep(.01,.91,cover+.47*relief)));
+}`,[wgsl(swashWGSL)])
+
 export interface RiverOptics extends RiverLayout {
   /** Shared optical controls, including the off-screen reflection. */
   lighting?:WaterLightingOptions
@@ -181,6 +234,12 @@ export interface RiverOptics extends RiverLayout {
   sunAt?:(position:Node<'vec3'>)=>Node<'float'>
   /** Optional borrowed field returned by createBackwash. */
   backwash?:StorageBufferAttribute
+  /** Raise moving edges and resolve cell walls on the backwash film. */
+  detailedSwash?:boolean
+  /** Add standing rollers, aeration and cellular foam on turbulent reaches. */
+  detailedRapids?:boolean
+  /** Stretch dirty foam along the current when detailed rapids are enabled. */
+  sediment?:boolean
   reflections?:boolean
   transmission?:boolean
   /** X in metres at a given Z, used only outside the simulated reach. */
@@ -249,7 +308,21 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
   }) as Node<'vec4'>
   const stateHere=varying(sample)
   const t=uniform(0)
-  const wave=waves({p:positionWorld,s:stateHere,momentum:varying(cell.yz),trail,t,grid}) as Node<'vec4'>
+  const momentum=varying(cell.yz)
+  const chop=waves({p:positionWorld,s:stateHere,momentum,trail,t,grid}) as Node<'vec4'>
+  const history=film&&storage(film,'vec4').toReadOnly().element(i)
+  const swash=history&&options.detailedSwash
+  const rapids=options.detailedRapids&&!swash
+  const silt=!!(rapids&&options.sediment)
+  const detail=swash||rapids?{froth:texture(frothTexture()),tile:texture(swashTexture())}:undefined
+  const flow=momentum.div(stateHere.w.max(.025))
+  const air=rapids&&detail?rapidLift({p:positionGeometry.xz,s:sample,c:cell,trail:labels.element(i),
+    grid,t,grade:slope,froth:detail.froth,smp:detail.froth}) as Node<'vec4'>:undefined
+  const original=detail&&swash?swashRipples(positionWorld,chop,stateHere.w,t,flow,detail.froth,detail.froth) as Node<'vec3'>:undefined
+  const front=detail&&history&&original?swashFront(positionWorld.xz,stateHere.w,original,flow,varying(history.y),t,
+    detail.froth,detail.froth) as Node<'vec4'>:undefined
+  const wave=front?vec4(chop.x,front.xz.negate().div(front.y.max(.18)),chop.w)
+    :air&&detail?rapidWaves(silt)(positionWorld,stateHere,chop,varying(air),flow,t,detail.froth,detail.froth) as Node<'vec4'>:chop
   const mirror=reflections?reflector({resolutionScale:.56,bounces:false,generateMipmaps:true}):null
   const planar=height===undefined?project({uv:screenUV.flipX(),grade:slope,view:cameraViewMatrix,
     s:wave,p:positionWorld,eye:cameraPosition,size:screenSize.mul(.56),width:live?.roughness??float(0)}) as Node<'vec4'>:null
@@ -263,18 +336,28 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
   }
   const refraction=transmission?createTransmission(wave):null
   const material=new MeshBasicNodeMaterial({transparent:transmission,blending:NoBlending,alphaTest:.012})
-  material.positionNode=vec3(positionGeometry.x,sample.x,positionGeometry.z)
+  const lift=swash&&history?swashLift(sample.w,cell,history.y) as Node<'float'>:silt?air?.x.mul(.58):air?.x
+  material.positionNode=vec3(positionGeometry.x,lift?sample.x.add(lift):sample.x,positionGeometry.z)
   const exposure=options.sunAt?.(positionWorld)??float(1)
-  const lace=film?backwashLace(positionWorld.xz,varying(storage(film,'vec4').toReadOnly().element(i)),trail.yz):null
-  material.opacityNode=stateHere.w.greaterThan(lace?lace.z:float(.018)).select(1,0)
+  const lace=history&&!swash?backwashLace(positionWorld.xz,varying(history),trail.yz):null
+  material.opacityNode=front?front.w.greaterThan(.002).select(1,0):stateHere.w.greaterThan(lace?lace.z:float(.018)).select(1,0)
   const ray=reflect(positionWorld.sub(cameraPosition).normalize(),vec3(wave.y.negate(),1,wave.z.negate()).normalize())
-  const radiance=stream({p:positionWorld,eye:cameraPosition,s:wave,depth:stateHere.w,trail,
-    bed:refraction?.sample??vec4(0,0,0,-1),reflection:mirror?.rgb??vec3(0),confidence:mirror?coords.z:uniform(0),amount,grid,
-    sun:live?.sun??uniform(sun.clone().normalize()),exposure,sunTint:live?.key??vec3(1,.65,.27),
-    skyLight:sky?sky(ray):vec3(-1),deep:live?.scatter??live?.deep??vec3(.012,.144,.132),
+  const direction=live?.sun??uniform(sun.clone().normalize()),key=live?.key??vec3(1,.65,.27)
+  const deep=live?.scatter??live?.deep??vec3(.012,.144,.132)
+  const radiance=stream(!!rapids,silt)({p:positionWorld,eye:cameraPosition,s:wave,depth:stateHere.w,trail,
+    bed:refraction?.sample??vec4(0,0,0,-1),reflection:mirror?.rgb??vec3(0),confidence:mirror?coords.z:uniform(0),amount:detail?float(0):amount,grid,
+    sun:direction,exposure,sunTint:key,
+    skyLight:sky?sky(ray):vec3(-1),deep,
     extinction:live?.absorption??vec3(2.86,1.32,1.04),widthExtra:live?.roughness??float(0)}) as Node<'vec3'>
-  material.colorNode=options.shade?.(positionWorld,radiance)??radiance
-  if(lace){
+  const color=air&&detail?rapidLight(silt)({p:positionWorld,h:stateHere.w,flow,trail,air:varying(air),wave,t,
+    base:radiance,deep,sun:direction,key,exposure,amount,froth:detail.froth,smp:detail.froth,
+    tile:detail.tile,linear:detail.tile}) as Node<'vec3'>:radiance
+  material.colorNode=options.shade?.(positionWorld,color)??color
+  if(detail&&front&&history){
+    const {froth,tile}=detail
+    material.colorNode=swashLight({p:positionWorld,flow,history:varying(history),trail,t,front,
+      base:material.colorNode,sun:direction,key,exposure,amount,froth,smp:froth,tile,linear:tile}) as Node<'vec3'>
+  }else if(lace){
     const shade=mix(vec3(.34,.50,.58),vec3(1.27,1.21,1.08),exposure.saturate()).mul(lace.y)
     material.colorNode=mix(material.colorNode as Node<'vec3'>,shade,lace.x.mul(amount).saturate())
   }
@@ -298,6 +381,7 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
     dispose(){
       if(disposed)return
       mirror?.dispose()
+      detail?.tile.value.dispose();detail?.froth.value.dispose()
       refraction?.dispose()
       mesh.removeFromParent()
       geometry.dispose()

@@ -1,3 +1,4 @@
+import {coveSun} from '../tidal-bed'
 import {BufferGeometry,DoubleSide,Mesh,MeshBasicNodeMaterial,Vector3,type Node,type Texture} from 'three/webgpu'
 import {cameraPosition,normalWorld,positionWorld,texture,uv,wgslFn} from 'three/tsl'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
@@ -5,7 +6,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 const face=wgslFn(`fn shoreFace(p:vec3f,eye:vec3f,up:vec3f,st:vec2f,
     colorMap:texture_2d<f32>,relief:texture_2d<f32>,smp:sampler)->vec3f{
   let view=normalize(eye-p);
-  let sun=normalize(vec3f(-.45,.34,-.83));
+  let sun=normalize(vec3f(${coveSun.join(',')}));
   let base=textureSample(colorMap,smp,st).rgb;
   let bump=textureSample(relief,smp,st).xy*2.-1.;
   // Derive the tangent frame after bending the scan. The glTF atlas

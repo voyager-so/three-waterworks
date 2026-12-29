@@ -1,3 +1,4 @@
+import {frontLight} from './front.js'
 import {bindLighting,type WaterLightingOptions} from '../lighting.js'
 import { noiseVolume } from '../noise-volume.js'
 import { type WebGPURenderer,
@@ -18,6 +19,7 @@ const weather={
 // Linear radiance for ACESFilmicToneMapping at exposure 1. Air mass includes
 // a curvature term so both the sky and its mirror stay finite at the horizon.
 const atmosphere=wgsl(`
+${frontLight}
 // Diffuse overcast (CIE traditional gradation) under a broken deck.
 // Use the same angular field for direct sight, haze and water. Rain
 // scatters light from a broad opening in the direction of the sun.
@@ -54,6 +56,7 @@ fn stratus(ray:vec3f,sun:vec3f,wind:vec3f,blur:f32,volume:texture_3d<f32>,smp:sa
 }
 
 fn marineAir(ray:vec3f,sun:vec3f,key:vec3f,storm:f32,disc:f32,blur:f32,low:f32)->vec3f{
+  if(storm*low<0.){return frontAir(ray,sun,blur);}
   if(storm*low>.5){return overcastLight(ray,sun);}
   let y=saturate(ray.y);
   let mu=saturate(dot(ray,sun));
@@ -96,6 +99,7 @@ fn marineJitter(ray:vec3f)->f32 {
 fn marineSky(ray:vec3f,sun:vec3f,key:vec3f,cfg:vec4f,low:f32,t:f32,
   volume:texture_3d<f32>,smp:sampler)->vec3f {
   let storm=cfg.w;
+  if(storm*low<0.){return stormFront(ray,sun,t,volume,smp);}
   let y=max(.0,ray.y);
   let mu=saturate(dot(ray,sun));
   let dusk=(1.-storm)*(1.-smoothstep(.03,.39,sun.y));
@@ -199,6 +203,7 @@ const reflected=wgslFn(`fn mirroredSky(ray:vec3f,sun:vec3f,key:vec3f,cfg:vec4f,l
   // A downward ray sees a dim second bounce from the opposing wave.
   let blocked=1.-smoothstep(-.19-blur,.04+blur,r.y);
   let body=mix(vec3f(.009,.03,.039),vec3f(.004,.043,.057),cfg.w)*(.49+.47*key);
+  if(cfg.w*low<0.){return mix(frontAir(r,sun,blur),body,blocked*.91);}
   if(cfg.w*low>.5){
     let deck=stratus(r,sun,vec3f(-.89,.024,-.45)*(cfg.z*t),blur,volume,smp);
     return mix(deck,body,blocked*.77);
@@ -234,6 +239,8 @@ export interface OceanSkyOptions {
   style?:SkyStyle
   /** Bring low overcast to the horizon in storm lighting. */
   lowOvercast?:boolean
+  /** Backlit gap in the storm deck. Low overcast takes precedence. */
+  stormFront?:boolean
   lighting?:WaterLightingOptions
   direction?:Vector3
 }
@@ -251,14 +258,16 @@ export function makeOceanSky(options:OceanSkyOptions={}){
 
 // The water-only sampler accepts the local lobe without binding mesh
 // attributes into the public sky, which can also shade other objects.
-export function filteredOceanSky({style='storm',lighting,direction,lowOvercast=false}:OceanSkyOptions={}){
+export function filteredOceanSky({style='storm',lighting,direction,lowOvercast=false,stormFront=false}:OceanSkyOptions={}){
   const live=bindLighting(lighting)
   if(!Object.hasOwn(weather,style))throw new RangeError('Unknown sky style')
   const texture=noiseVolume(),volume=texture3D(texture)
-  const sun=live?.sun??uniform(new Vector3(...weather[style].sun).normalize())
+  const front=stormFront&&!lowOvercast
+  const solar=(style:SkyStyle)=>front&&style==='storm'?[-.29,.119,-.95]:weather[style].sun
+  const sun=live?.sun??uniform(new Vector3().fromArray(solar(style)).normalize())
   const sunColor=live?.key??uniform(new Color())
   const t=uniform(0),cfg=uniform(new Vector4(...weather[style].shape))
-  const low=float(Number(lowOvercast))
+  const low=float(front?-1:Number(lowOvercast))
   const args={sun,key:sunColor,t,cfg,low,volume,smp:volume}
   const material=new MeshBasicNodeMaterial({side:BackSide,depthWrite:false,fog:false})
   material.positionNode=positionGeometry.add(cameraPosition)
@@ -276,13 +285,13 @@ export function filteredOceanSky({style='storm',lighting,direction,lowOvercast=f
       throw new RangeError('Invalid sun direction')
     if(next!==style){
       style=next
-      if(!live?.sun)sun.value.fromArray(weather[style].sun).normalize()
+      if(!live?.sun)sun.value.fromArray(solar(style)).normalize()
       cfg.value.fromArray(weather[style].shape)
     }
     if(direction&&!live?.sun)sun.value.copy(direction).normalize()
     const y=sun.value.y
     const k=1/Math.hypot(y,.07)-1
-    const brightness=Math.max(0,Math.min(1,1+12*y))*(style==='storm'?.068:1.11)
+    const brightness=Math.max(0,Math.min(1,1+12*y))*(style==='storm'?(front?.39:.068):1.11)
     if(!live?.key&&style==='storm'){
       if(lowOvercast)sunColor.value.setRGB(brightness,.96*brightness,.89*brightness)
       else sunColor.value.setRGB(.84*brightness,.94*brightness,brightness)

@@ -1,4 +1,4 @@
-import {Color,Mesh,Vector3 as V,type Scene} from 'three/webgpu'
+import {BufferAttribute,BufferGeometry,Color,Mesh,Vector3 as V,type Scene} from 'three/webgpu'
 import {ridgeDrift} from './fjord-drift'
 import {Batch} from './assets-geometry'
 import {clearanceMap} from './assets-camera'
@@ -10,9 +10,36 @@ const sat=(x:number)=>Math.max(0,Math.min(1,x))
 const ridge=(x:number)=>1-4*abs(x-Math.floor(x)-.5)
 const frost=(v:number)=>new Color(v,v,v)
 
+// Split the longest edges first so the neighbouring face inserts the
+// same midpoint even along a sharp crease. The displacement depends
+// only on that point and span, keeping the skyline and ice watertight.
+function erode(batch:Batch,ice:boolean,a:V,b:V,c:V,u:Color,v:Color,w:Color):void{
+  const ab=a.distanceToSquared(b),bc=b.distanceToSquared(c),ca=c.distanceToSquared(a)
+  if(bc>ab&&bc>=ca)return erode(batch,ice,b,c,a,v,w,u)
+  if(ca>ab)return erode(batch,ice,c,a,b,w,u,v)
+  const span=Math.sqrt(ab)
+  const scale=ice?1.12:Math.max(2.6,.024*Math.hypot((a.x+b.x)/2,(a.z+b.z)/2))
+  if(span<scale){
+    batch.vertex(a,u);batch.vertex(b,v);batch.vertex(c,w)
+    return
+  }
+  const m=new V().addVectors(a,b).multiplyScalar(.5)
+  const hue=u.clone().lerp(v,.5)
+  // Exposed ridgelines fracture across the slope. Glacial rifts
+  // run vertically, with smaller chips at the edge of the crown.
+  const crack=sin(m.x*4.32+m.z*6.1+.31*m.y)*cos(m.z*1.7-.16*m.y)
+  const flake=sin(m.y*7.3+m.x*4.5-m.z*6.3)
+  const r=span*(ice?.091:.144)*sat((m.y+1)*.54)
+  m.y+=r*(ice?.64*flake:crack+.33*flake)
+  m.z+=r*(ice?crack+.24*flake:.34*flake)
+  m.x+=r*.51*crack
+  erode(batch,ice,a,m,c,u,hue,w)
+  erode(batch,ice,m,b,c,hue,v,w)
+}
+
 /** Three arcs of serrated ridgelines and a hanging tidewater glacier.
  * Distances in metres. The interaction domain stays open for drifting ice. */
-export function createFjord(scene:Scene,spindrift=false){
+export function createFjord(scene:Scene,spindrift=false,calve=false){
   const summits:V[]=[]
   const mountain=new Batch(62000),glacier=new Batch(35000)
   let seed=9506
@@ -61,8 +88,13 @@ export function createFjord(scene:Scene,spindrift=false){
       if(i>0)for(let j=1;j<=rows;j++){
         const a=previous[j-1],b=row[j-1],c=row[j],d=previous[j]
         const va=prevSnow[j-1],vb=snow[j-1],vc=snow[j],vd=prevSnow[j]
-        mountain.vertex(a,va);mountain.vertex(b,vb);mountain.vertex(c,vc)
-        mountain.vertex(c,vc);mountain.vertex(d,vd);mountain.vertex(a,va)
+        if(calve){
+          erode(mountain,false,a,b,c,va,vb,vc)
+          erode(mountain,false,c,d,a,vc,vd,va)
+        }else{
+          mountain.vertex(a,va);mountain.vertex(b,vb);mountain.vertex(c,vc)
+          mountain.vertex(c,vc);mountain.vertex(d,vd);mountain.vertex(a,va)
+        }
       }
       for(let j=0;j<=rows;j++)previous[j]=row[j]
       prevSnow=snow
@@ -123,14 +155,24 @@ export function createFjord(scene:Scene,spindrift=false){
         const k=(i+1)%n
         const shade=.08+.32*sin(i+phase)+.14*rough[i]+.06*random()
         const low=frost(shade+.64*prior),high=frost(shade+.64*f)
-        glacier.vertex(ring[i],low);glacier.vertex(next[i],high);glacier.vertex(next[k],high)
-        glacier.vertex(next[k],high);glacier.vertex(ring[k],low);glacier.vertex(ring[i],low)
+        if(calve){
+          erode(glacier,true,ring[i],next[i],next[k],low,high,high)
+          erode(glacier,true,next[k],ring[k],ring[i],high,low,low)
+        }else{
+          glacier.vertex(ring[i],low);glacier.vertex(next[i],high);glacier.vertex(next[k],high)
+          glacier.vertex(next[k],high);glacier.vertex(ring[k],low);glacier.vertex(ring[i],low)
+        }
       }
       prior=f
       ring=next
     }
     const apex=new V(x+lean,h-.082*width,z+.57*depth)
-    for(let i=0;i<n;i++)glacier.tri(apex,ring[(i+1)%n],ring[i],frost(crown))
+    const cap=frost(crown)
+    for(let i=0;i<n;i++){
+      const q=ring[(i+1)%n]
+      if(calve)erode(glacier,true,apex,q,ring[i],cap,cap,cap)
+      else glacier.tri(apex,q,ring[i],cap)
+    }
   }
   for(let i=0;i<71;i++){
     const x=lo+70*random(),r=.47+random()*2.17
@@ -154,11 +196,25 @@ export function createFjord(scene:Scene,spindrift=false){
 
   serac(-4.22,-46.8,2.04,1.94,10.37,-3.64)
   serac(-2.62,-45.1,1.73,1.76,6.44,-1.39)
-  serac(5.27,-41.3,3.57,2.39,8.36,-3.07)
   serac(7.86,-41.5,2.97,3.11,8.14,-2.49)
   serac(11.33,-42.83,2.71,2.39,9.06,-1.09)
+  const first=glacier.vertexCount
+  serac(5.27,-41.3,3.57,2.39,8.36,-3.07)
   const terrain=mountain.geometry(false),ice=glacier.geometry(false)
   bakeAlpenglow(terrain,ice)
+  function detach(){
+    const g=new BufferGeometry()
+    for(const [id,a] of Object.entries(ice.attributes)){
+      g.setAttribute(id,new BufferAttribute(a.array.slice(first*a.itemSize),a.itemSize))
+    }
+    ice.setDrawRange(0,first)
+    const mesh=new Mesh(g,fjordMaterial(true))
+    mesh.name='Breaking serac'
+    mesh.frustumCulled=false
+    scene.add(mesh)
+    return mesh
+  }
+  const block=calve?detach():null
   const granite=new Mesh(terrain,fjordMaterial(false)),tongue=new Mesh(ice,fjordMaterial(true))
   granite.name='Fjord skyline'
   tongue.name='Calving face'
@@ -168,13 +224,15 @@ export function createFjord(scene:Scene,spindrift=false){
   const drift=spindrift?ridgeDrift(scene,peaks):null
   let disposed=false
   return {
+    block,
     update(t:number,enabled=true){drift?.update(t,enabled)},
     cameraFloor:(x:number,z:number)=>Math.max(.92,rockFloor(x,z),iceFloor(x,z)),
     dispose(){
       if(disposed)return
       disposed=true
       drift?.dispose()
-      for(const m of [granite,tongue]){
+      for(const m of [granite,tongue,block]){
+        if(!m)continue
         m.removeFromParent()
         m.material.dispose()
         m.geometry.dispose()

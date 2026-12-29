@@ -48,22 +48,23 @@ test('front history swaps after a successful dispatch and leaves the solver buff
   state.dispose();foam.dispose()
 })
 
-test('solver and outer swell share one foam pattern before blending at the boundary',()=>{
+for(const high of [false,true])test(`solver and outer swell share one foam pattern before blending at the boundary (high=${high})`,()=>{
   const scene=new Scene()
   const renderer=new WebGPURenderer({canvas:{width:640,height:360} as HTMLCanvasElement})
   Object.assign(renderer.backend,{renderer})
   Object.assign(renderer,{_bindings:{getSharedBindGroup:(g:unknown)=>g}})
   const cells=headland.width*headland.height
   const state=new StorageBufferAttribute(cells,4),foam=new StorageBufferAttribute(cells,4),wet=new StorageBufferAttribute(cells,1)
-  const sky=createStormWeather(scene,state,wet)
+  const sky=createStormWeather(scene,state,wet,high)
   const caps=createSpindrift({state,foam},{...headland,sunAt:sky.sunAt})
-  const surface=createRiverSurface(scene,{state,foam},{...headland,shade:(p,c)=>sky.shade(p,caps.shade(p,c))})
+  const surface=createRiverSurface(scene,{state,foam},{...headland,lighting:sky.lighting,shade:(p,c)=>sky.shade(p,caps.shade(p,c))})
   for(const name of ['River rapids','Outer swell']){
     const builder=new WGSLNodeBuilder(scene.getObjectByName(name) as Mesh,renderer) as WGSLNodeBuilder&{
-      build():void; fragmentShader:string
+      build():void; fragmentShader:string; vertexShader:string
     }
     builder.scene=scene;builder.camera=new PerspectiveCamera()
     builder.build()
+    if(name==='Outer swell')assert.equal(builder.vertexShader.includes('fn outerSea'),high)
     const shader=builder.fragmentShader
     assert.equal(shader.match(/fn sprayLace/g)?.length,1)
     assert.equal(shader.includes('fn spindriftSurface'),name==='River rapids')

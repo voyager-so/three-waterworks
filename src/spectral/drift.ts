@@ -1,9 +1,10 @@
+import {noiseVolume} from '../noise-volume.js'
 import {
   InstancedBufferGeometry, Mesh, MeshBasicNodeMaterial, PlaneGeometry, Vector3, Vector4,
-  type Node, type Scene, type WebGPURenderer,
+  type Node, type Scene, type Texture, type WebGPURenderer,
 } from 'three/webgpu'
 import {
-  If, cameraPosition, cameraWorldMatrix, float, positionWorld, positionGeometry, texture, uniform, uv,
+  If, cameraPosition, cameraWorldMatrix, float, positionWorld, positionGeometry, texture, texture3D, uniform, uv,
   varying, vec3, wgslFn,
 } from 'three/tsl'
 import { createDriftList, dropSide, mistSide } from './drift-list.js'
@@ -91,9 +92,100 @@ const veil = wgslFn(`fn driftOpacity(q:vec2f,seed:f32,t:f32)->f32{
   return (1.-smoothstep(.0,.97,length(p)))*(.88+fibres);
 }`)
 
+// The dense spray at the foot of the spill has a short ballistic arc.
+// Mist entrains into the wind progressively, stretching into veils above
+// the lip. The same field drives culling, airborne spray and the foam mat.
+const lift=wgslFn(`fn spillLift(p:vec3f,q:vec4f,a:vec4f,b:vec4f,c:vec4f,
+  activation:f32,t:f32,grid:vec4f,wind:vec3f,eye:vec3f,cam:mat4x4f)->vec4f{
+  if(activation<.005){return vec4f(0.);}
+  let mist=grid.z>.5;
+  let seed=fract(q.z*13.17+q.w*37.9);
+  let drop=!mist&&seed<.57;
+  let life=select(.32+.37*q.z,.39+.43*q.z,mist);
+  let phase=fract(q.w+t/life);
+  let age=life*phase;
+  let gust=sin(t*2.7+dot(q.xy,vec2f(.46,.25)));
+  let side=vec2f(-wind.y,wind.x);
+  let launch=vec3f(q.x,0.,q.y)+a.xyz+b.xyz+c.xyz;
+  // Integrate linear drag on the wind axis. The short-lived dense
+  // pockets turn down the face while filaments accelerate into the air.
+  let air=1.-exp(-3.*age);
+  let sail=select(select(.035,.18,drop),.66,mist);
+  let start=select(select(.012,.067,drop),.21,mist);
+  let flight=wind.z*(sail*age+(start-sail)*air/3.);
+  let speed=wind.z*mix(start,sail,air);
+  let lateral=(q.z-.5)*3.2+.69*gust;
+  let drift=wind.xy*flight+side*lateral*age;
+  let weight=select(select(.13,1.19,drop),1.18,mist);
+  let height=weight*age*(4.905*life-4.905*age)-select(.036,.0,drop||mist);
+  let centre=launch+vec3f(drift.x,height,drift.y);
+  let distance=length(centre-eye);
+  let v=wind.xy*speed+side*lateral;
+  let velocity=vec3f(v.x,weight*(4.905*life-9.81*age),v.y);
+  // The column rises, but the entrained sheet is combed along
+  // the wind. Only resolve the ballistic direction for heavy drops.
+  let path=select(velocity,vec3f(v.x,velocity.y*.14,v.y),mist);
+  let flow=vec2f(dot(cam[0].xyz,path),dot(cam[1].xyz,path));
+  let axis=flow*inverseSqrt(.001+dot(flow,flow));
+  let diameter=select(.17+.32*q.w,min(.008+.014*q.w,.0016*distance),drop);
+  let width=select(diameter,.13+.34*seed,mist);
+  let extent=(.075+.14*q.w)*(.53+.47*air);
+  let trail=select(.009*length(flow),min(.092*distance,extent*length(flow)),mist);
+  let streak=vec2f(axis.y,-axis.x)*p.x*width+axis*p.y*(width+trail);
+  let xy=select(p.xy*vec2f(1.21,.65)*width,streak,mist||drop);
+  let billboard=cam[0].xyz*xy.x+cam[1].xyz*xy.y;
+  let fade=smoothstep(0.,.13,phase)*(1.-smoothstep(.45,1.,phase));
+  let opacity=select(select(1.04,1.26,drop),.41,mist);
+  let near=smoothstep(1.15,select(3.,5.,mist),distance);
+  return vec4f(centre+billboard,activation*fade*opacity*near);
+}`)
+
+// As on the surf roller, reconstruct a chord from the viewing plane.
+// Sample the turbulent skin and the shielding along the sunward path.
+const pocket=wgslFn(`fn spillPocket(st:vec2f,random:vec2f,t:f32,cam:mat4x4f,sun:vec3f,
+    volume:texture_3d<f32>,smp:sampler)->vec2f{
+  let q=2.*st-1.;
+  let radius=dot(q,q);
+  if(radius>=1.){return vec2f(0.);}
+  let seed=fract(random.x*13.17+random.y*37.9);
+  if(seed<.57){return vec2f(1.-smoothstep(.07,.96,radius),1.1+1.8*random.x);}
+  let h=sqrt(1.-radius);
+  let age=fract(random.y+t/(.32+.37*random.x));
+  let anchor=vec3f(random,seed)*8.6+age*vec3f(.041,.26,-.17);
+  let slice=cam[0].xyz*q.x+cam[1].xyz*q.y+cam[2].xyz*h;
+  let uv=anchor+.176*slice;
+  let core=textureSampleLevel(volume,smp,uv,0.);
+  let warp=uv*3.41+.14*core.rga;
+  let skin=textureSampleLevel(volume,smp,warp,0.);
+  let grain=textureSampleLevel(volume,smp,4.9*warp+.22*skin.bgr,0.);
+  let mass=.49*core.r+.38*skin.g+.21*grain.a+.26*(grain.r-.5);
+  let density=smoothstep(.36,.68,mass-.34*radius+.32*(grain.g-.46));
+  let shade=textureSampleLevel(volume,smp,uv+.114*sun,0.);
+  let rim=textureSampleLevel(volume,smp,warp+.18*sun,0.);
+  let layer=saturate(.8*shade.r+.63*rim.g+.48*skin.r-.6);
+  let cover=max(0.,.24-.49*slice.y+.77*(shade.g-.5)+.62*(core.r-.5));
+  let direct=exp(-2.65*cover-2.36*layer*(1.-dot(slice,sun)));
+  let fill=.27+.16*h+.48*skin.r-.21*cover;
+  let light=(fill+.53*direct)*(.52+.88*grain.g+.46*(grain.b-.7));
+  return vec2f(1.-exp(-4.3*h*density),light);
+}`)
+
+const sheet=wgslFn(`fn sprayStream(st:vec2f,random:vec2f,t:f32,clumps:texture_2d<f32>,smp:sampler)->vec2f{
+  let q=st*2.-1.;
+  let age=fract(random.y+t/(.39+.43*random.x));
+  let fan=vec2f(q.x/(1.06-.42*q.y),q.y-.64*age);
+  let lobes=textureSample(clumps,smp,random+fan*vec2f(.49,.17)).rg-.5;
+  let ribs=textureSample(clumps,smp,random.yx+fan*vec2f(.98,.36)+.096*lobes);
+  let spray=textureSample(clumps,smp,random+fan*vec2f(.92,.83)+.064*ribs.rg);
+  let body=.42*lobes.x+.38*(ribs.g-.5)+.26*(ribs.r-.5);
+  let edge=1.-smoothstep(.4,1.,dot(q,q));
+  let tear=smoothstep(-.03,.14,body+.041*q.y+.26*(spray.g-.5));
+  return vec2f(edge*(.13+.69*tear)*(.33+.67*spray.a),.53+.51*ribs.g+.79*spray.a);
+}`)
+
 /** Two instanced draws driven by live wave maps. This layer borrows the
  * bands and sky. Call after updating those sources for the same time. */
-export function createSpindrift(scene: Scene, bands: Waves, direction: number, windSpeed: number, sky?: Light, young=false) {
+export function createSpindrift(scene: Scene, bands: Waves, direction: number, windSpeed: number, sky?: Light, young=false, spill?:{field:Texture;map:Texture}) {
   if (!Number.isFinite(direction) || !Number.isFinite(windSpeed) || windSpeed < 0) {
     throw RangeError('Invalid spray wind')
   }
@@ -101,18 +193,27 @@ export function createSpindrift(scene: Scene, bands: Waves, direction: number, w
   const time = uniform(0)
   const gridFor = (size:number, spacing:number, mist:boolean) =>
     uniform(new Vector4(size, spacing, Number(mist), bands.significantHeight))
-  const coarse = gridFor(mistSide,.79,true)
-  const fine = gridFor(dropSide,.24,false)
+  const volume=spill?noiseVolume():null
+  const cloud=volume?texture3D(volume):null
+  const coarse = gridFor(mistSide,spill?.57:.79,true)
+  const fine = gridFor(dropSide,spill?.24:.24,false)
   function sample(q:Node<'vec4'>,i:number) {
     const {shape,length,size}=bands.bands[i]
     return texture(shape,q.xy.div(length).add(.5 / size)).level(float(0))
+  }
+  function emission(q:Node<'vec4'>,grid:Node<'vec4'>,eye:Node<'vec3'>){
+    if(!spill)return strength({q,a:sample(q,0),b:sample(q,1),grid,wind,eye}) as Node<'float'>
+    const wave=texture(spill.field,q.xy.add(.5).div(512)).level(float(0))
+    const distance=q.xy.sub(eye.xz).length()
+    const fade=distance.div(grid.x.mul(grid.y)).smoothstep(.36,.49).oneMinus()
+    return wave.z.max(wave.x.mul(.71)).mul(fade).mul(wind.z.smoothstep(4,16))
   }
   const list = createDriftList((id,mist,eye)=>{
     const grid = mist.select(coarse,fine)
     const q = (site({ id,eye,grid }) as Node<'vec4'>).toVar()
     const activation = float(0).toVar()
     If(q.xy.sub(eye.xz).length().lessThan(grid.x.mul(grid.y).mul(.49)),()=>{
-      activation.assign(strength({q,a:sample(q,0),b:sample(q,1),grid,wind,eye}) as Node<'float'>)
+      activation.assign(emission(q,grid,eye))
     })
     return activation.greaterThanEqual(.005)
   })
@@ -128,19 +229,24 @@ export function createSpindrift(scene: Scene, bands: Waves, direction: number, w
     geometry.setIndirect(command)
     const q = site({ id, eye: cameraPosition, grid }) as Node<'vec4'>
     const a=sample(q,0), b=sample(q,1), c=sample(q,2)
-    const activation = strength({ q,a,b,grid,wind,eye:cameraPosition }) as Node<'float'>
-    const particle = drift({ p: positionGeometry, q, a, b, c, activation, t: time, grid, wind,
-      eye: cameraPosition, cam: cameraWorldMatrix, young:float(Number(young)) }) as Node<'vec4'>
+    const activation=emission(q,grid,cameraPosition)
+    const args={p:positionGeometry,q,a,b,c,activation,t:time,grid,wind,eye:cameraPosition,cam:cameraWorldMatrix}
+    const particle=(spill?lift(args):drift({...args,young:float(Number(young))})) as Node<'vec4'>
     const material = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false })
     material.positionNode = particle.xyz
-    const opacity = mist
+    const clumps=spill?texture(spill.map):null
+    const random=varying(q.zw)
+    const density=clumps&&cloud?(mist?sheet(uv(),random,time,clumps,clumps)
+      :pocket(uv(),random,time,cameraWorldMatrix,sky?.sun??vec3(0,1,0),cloud,cloud)) as Node<'vec2'>:null
+    const opacity = density?density.x:mist
       ? veil({ q: uv(), seed: varying(q.z), t: time }) as Node<'float'>
       : uv().sub(.5).length().mul(2).oneMinus().max(0).pow(1.3)
     material.opacityNode = varying(particle.w).mul(opacity).min(1)
     const ambient = vec3(.35, .48, .54)
     const key = sky?.sunColor ?? vec3(.52, .53, .54)
     const forward = sky ? positionWorld.sub(cameraPosition).normalize().dot(sky.sun).max(0).pow(4) : float(0)
-    material.colorNode = ambient.add(key.mul(mist ? .59 : 1.35).mul(vec3(1).add(mist?forward.mul(2.1):forward)))
+    const radiance = ambient.add(key.mul(mist ? .59 : 1.35).mul(vec3(1).add(mist?forward.mul(2.1):forward)))
+    material.colorNode=density?radiance.mul(density.y):radiance
     const mesh = new Mesh(geometry, material)
     mesh.name = mist ? 'Crest spindrift' : 'Crest droplets'
     mesh.frustumCulled = false
@@ -166,6 +272,7 @@ export function createSpindrift(scene: Scene, bands: Waves, direction: number, w
     dispose() {
       if (disposed) return
       disposed = true
+      volume?.dispose()
       list.dispose()
       for (const mesh of [mist, spray]) {
         mesh.removeFromParent()

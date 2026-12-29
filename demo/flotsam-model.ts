@@ -1,15 +1,16 @@
 import { Float32BufferAttribute, IcosahedronGeometry, Vector3 as V } from 'three/webgpu'
+import { plinths } from './town-layout'
 import { Batch, type Tint } from './assets-geometry'
 
 interface Item {
-  kind:'box'|'fruit'|'spar'
+  kind:'box'|'fruit'|'spar'|'chair'|'cloth'
   x:number;z:number;yaw:number;draft:number;radius:number
   halfX:number;halfZ:number
 }
 
 /** Every object starts on unobstructed cobbles. Keep the middle lane
  * open and reserve turning clearance even for the long timber pieces. */
-export function cargoManifest(){
+export function cargoManifest(market=true){
   const items:Item[]=[]
   for(const [x,z,yaw] of [[-4.09,-14.8,.39],[-4.29,-13.59,.07],[3.91,-10.41,.72],
     [4.32,-4.74,.13],[-4.13,-2.55,-.58],[4.22,4.87,-.42],[-4.36,8.13,.43],[5.37,12.82,-.66]]){
@@ -29,6 +30,20 @@ export function cargoManifest(){
       if(Math.abs(x)<2.47||Math.abs(x)>5.13||items.some(o=>Math.hypot(x-o.x,z-o.z)<o.radius+.099))continue
       items.push({kind:'fruit',x,z,yaw:a,draft:.071,radius:.082,halfX:.074,halfZ:.074})
       count++
+    }
+  }
+  // Leave space for the chair to rotate as the front lifts it.
+  if(market)for(let j=0;j<12;j++){
+    const kind=j%3===0?'cloth':'chair'
+    const radius=kind==='cloth'?.82:.59
+    for(let k=0;k<180;k++){
+      const x=(j%2?1:-1)*(3.18+rand()*1.22),z=-15.8+rand()*26
+      if(items.some(o=>Math.hypot(x-o.x,z-o.z)<o.radius+radius+.04))continue
+      if(plinths.some(o=>Math.hypot(Math.max(0,Math.abs(x-o.x)-o.w/2),
+        Math.max(0,Math.abs(z-o.z)-o.d/2))<radius+.04))continue
+      items.push({x,z,kind,radius,yaw:rand()*6.28,halfX:radius*.71,halfZ:.32,
+        draft:kind==='chair'?.19:.044})
+      break
     }
   }
   return items
@@ -91,6 +106,28 @@ export function marketGoods(items:readonly Item[]){
     decal.quad(v(-dx,0,-dz),v(dx,0,-dz),v(dx,0,dz),v(-dx,0,dz),0)
     if(item.kind==='fruit'){
       fruit(0,.069,0,j)
+    }else if(item.kind==='chair'){
+      // Overturned, with a slatted seat and the back against the ground.
+      for(const s of [-1,1]){
+        b.board(0,.025,s*.24,.94,.05,.049,tag)
+        b.board(-.24,.452,s*.24,.462,.046,.048,tag)
+        b.board(-.011,.24,s*.24,.053,.48,.046,tag,2)
+        b.board(-.347,.227,s*.24,.034,.41,.036,cedar[0],2)
+      }
+      for(let k=0;k<5;k++)b.board(.019,.078+.084*k,0,.026,.073,.486,cedar[(j+k)%5],2)
+      for(let k=0;k<3;k++)b.board(.213+.093*k,.061,0,.075,.032,.515,tag,2)
+    }else if(item.kind==='cloth'){
+      b.board(0,.032,-.27,1.41,.064,.064,cedar[0])
+      b.kind=5
+      const fold=(x:number,z:number)=>{
+        const u=x/15,v0=z/9
+        return v((u-.5)*1.38,.068+.045*Math.sin(27*u+v0*4)+.016*Math.cos(24*v0),
+          -.27+v0*(.54+.095*Math.cos(17*u)))
+      }
+      for(let x=0;x<15;x++)for(let z=0;z<9;z++){
+        if((x===4||x===11)&&z>=7)continue
+        b.quad(fold(x,z),fold(x+1,z),fold(x+1,z+1),fold(x,z+1),x%2?0x942d18:0xefe3c9)
+      }
     }else if(item.kind==='spar'){
       b.board(0,.064,0,1.48,.124,.172,cedar[j%5])
       for(const s of [-1,1]){

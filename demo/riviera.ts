@@ -1,8 +1,9 @@
+import {addRanges} from './ranges'
 import {bakeTown,townSun,townVisibility} from './town-light'
 import {BufferGeometry, Color, DoubleSide, Float32BufferAttribute, Mesh, MeshBasicNodeMaterial,
   Vector3 as V, type Node, type Scene} from 'three/webgpu'
-import {attribute,cameraPosition,positionWorld,vec3,wgsl,wgslFn} from 'three/tsl'
-import {Batch} from './assets-geometry'
+import {attribute,cameraPosition,normalLocal,positionWorld,vec3,wgsl,wgslFn} from 'three/tsl'
+import {ShellBatch} from './assets-geometry'
 
 const detail=wgsl(`
 fn ravineHash(uv:vec2f)->f32{
@@ -17,23 +18,27 @@ fn ravineNoise(p:vec2f)->f32{
   return mix(mix(ravineHash(cell),ravineHash(cell+vec2f(1.,0.)),f.x),
     mix(ravineHash(cell+vec2f(0.,1.)),ravineHash(cell+1.),f.x),f.y);
 }`)
-const daylight=wgslFn(`fn rivieraLight(p:vec3f,c:vec3f,stone:f32,eye:vec3f,light:f32)->vec3f{
+const daylight=wgslFn(`fn rivieraLight(p:vec3f,c:vec3f,stone:f32,norm:vec3f,eye:vec3f,light:f32)->vec3f{
   let face=cross(dpdx(p),dpdy(p));
-  let n=face*inverseSqrt(max(1e-16,dot(face,face)))*sign(dot(eye-p,face));
-  let sun=normalize(vec3f(-.6,.64,-.48));
+  let flatN=face*inverseSqrt(max(1e-16,dot(face,face)))*sign(dot(eye-p,face));
+  let sun=normalize(vec3f(-.6,.42,-.48));
   let d=distance(p,eye);
   let q=vec2f(p.x-.76*p.z,p.y-.19*p.x-.044*p.z);
   let bank=ravineNoise(vec2f(.47*p.x+.32*p.z,p.y)*.53);
   let cut=ravineNoise(q*.167);
   let plane=ravineNoise(vec2f(.56,1.63)*q+cut+1.4*bank);
   let gravel=ravineNoise(q*3.68+.63*plane)*(1.-smoothstep(.11,.39,length(fwidth(p))));
-  let lee=smoothstep(-.11,.44,cut+.43*plane+.51*gravel+.57*bank);
-  let grass=mix(c,vec3f(.048,.085,.022),lee*stone*mix(.23,.91,smoothstep(.8,5.,p.y)));
+  let fissure=ravineNoise(vec2f(1.82,5.1)*q+bank+plane);
+  let scree=ravineNoise(p.xz*1.37+vec2f(plane,cut)+p.y*.61);
+  let strata=vec3f(scree,gravel,plane)*.49+vec3f(bank,fissure,cut)*.38;
+  let n=normalize(mix(flatN,norm+strata,stone));
+  let lee=smoothstep(-.09,.41,cut+.53*plane+.52*gravel+.57*bank+.46*(n.y-.42));
+  let grass=mix(c,vec3f(.038,.062,.019)*(.74+.64*scree),lee*stone*mix(.23,.91,smoothstep(.8,5.,p.y)));
   let wet=.56+.44*smoothstep(-.15,1.76,p.y+.57*plane);
-  let rock=wet*grass*max(.32,1.+stone*(.49*cut+.67*plane+.69*gravel)+.21*gravel);
-  let ambient=vec3f(.39,.536,.775)*(.86+.31*n.y)*(.68+.32*light);
+  let rock=wet*grass*max(.32,1.+stone*(.56*cut+.69*plane+.74*gravel+.56*fissure)+.21*gravel);
+  let ambient=vec3f(.39,.536,.775)*(.78+.41*n.y)*(.68+.32*light);
   let direct=vec3f(2.1,1.68,1.16)*saturate(dot(n,sun))*(1.-.26*stone)*light;
-  let veil=1.-exp(-.00368*max(0.,d-68.)*(1.28-.47*smoothstep(.0,36.,p.y)));
+  let veil=1.-exp(-.00368*max(0.,d-54.)*(1.28-.47*smoothstep(.0,36.,p.y)));
   let haze=mix(vec3f(.656,.798,.836),vec3f(.35,.56,.755),smoothstep(0.,107.,p.y));
   return mix(rock*(ambient+direct),haze,veil);
 }`,[detail])
@@ -47,19 +52,19 @@ const ridge=(a:number)=>1-4*abs(a-Math.floor(a)-.5)
 const clay=0xb85432,white=0xf5e7c8,green=0x244b3c,shadow=0x162a37
 
 /** A terraced fishing port and folded limestone coast around a clear sailing basin. */
-export function createRiviera(scene:Scene,wide=false){
+export function createRiviera(scene:Scene,wide=false,high=true){
   const rocks:{x:number,z:number,radius:number}[]=[]
   const offshore=wide?30:0
   const v=(u:number,y:number,d:number)=>world(u,y,d+(wide?22:0))
-  const b=new Batch(84000)
+  const b=new ShellBatch(70000)
   let seed=73893
   const random=()=> (seed=(Math.imul(1664525,seed)+1013904223)>>>0)/4294967296
-  const tint=new Color()
-  function cliffs(layer:number,start:number,end:number,radius:number,depth:number,
+
+  function cliffs(start:number,end:number,radius:number,depth:number,
     height:number,summit:number,count:number,bands:number){
-    if(layer===2)radius+=offshore
-    const prev:V[]=[]
-    const olive=new Color(layer===0?0x434d5f:0x485124)
+    radius+=offshore
+    const rows:V[][]=[]
+    const olive=new Color(0x485124)
     for(let i=0;i<=count;i++){
       const a=start+i*(end-start)/count
       const shore=Math.min(1,Math.min(i,count-i)*14/count)
@@ -68,34 +73,39 @@ export function createRiviera(scene:Scene,wide=false){
       const row:V[]=[]
       for(let j=0;j<=bands;j++){
         const t=j/bands
-        const u=a+.014*sin(12*a+layer+t*1.373)+.003*random()
+        const u=a+.014*sin(12*a+2+t*1.373)+.003*random()
         const f=u+.007*cos(36*u+1.64*t)+.002*sin(145*u+5*t)
         const fold=.073*ridge(f*5.89)+.033*ridge(f*13.46+.21*t)+.018*ridge(f*23.92+.15*t)
         const ledge=.031*ridge(t*3.09+.37*cos(7*u)+fold)
-        const skirt=layer===0?t**1.12:.47*t+.53*t**4
-        const r=radius+depth*(skirt+.096*sin(9*u+layer)+.067*cos(u*19)+fold*.9+ledge)
-        const cut=layer===2?.21*peak(a-.682,.056)+.12*peak(a-.53,.023):0
+        const skirt=.47*t+.53*t**4
+        const r=radius+depth*(skirt+.096*sin(9*u+2)+.067*cos(u*19)+fold*.9+ledge)
+        const cut=.21*peak(a-.682,.056)+.12*peak(a-.53,.023)
         const y=j===0?-5:height*shore*(t*(ridgeLine+.79*fold-cut)+.26*ledge+.026*random())-.86
         row.push(polar(u,y,r))
       }
       row.push(polar(a,-4,radius+depth*1.36))
-      if(i)for(let j=1;j<row.length;j++){
-        const cliff=layer===0?0x536779:layer===1?0x848477:0xc4bba9
-        const slope=j/bands
-        const cover=Math.min(.95,.24+.7*slope**3+.16*sin(35*a)+.18*random())
-        tint.set(cliff).lerp(olive,cover)
-        b.quad(prev[j-1],row[j-1],row[j],prev[j],tint)
-      }
-      for(let j=0;j<row.length;j++)prev[j]=row[j]
+      rows.push(row)
+    }
+    const normals=rows.map((row,i)=>row.map((p,j)=>{
+      const edge=rows[Math.min(i+1,count)][j].clone().sub(rows[Math.max(i-1,0)][j])
+      const up=row[Math.min(j+1,bands)].clone().sub(row[Math.min(bands-1,Math.max(0,j-1))])
+      const n=edge.cross(up).normalize()
+      return n.dot(p)>0?n.negate():n
+    }))
+    const chalk=new Color(0xa69a84)
+    const emit=(i:number,j:number)=>{
+      const p=rows[i][j]
+      const cover=Math.min(.96,.16+.73*(j/bands)**3+.13*sin(35*(start+i*(end-start)/count)))
+      b.smooth(p,chalk.clone().lerp(olive,cover),normals[i][j])
+    }
+    for(let i=1;i<=count;i++)for(let j=1;j<=bands+1;j++){
+      emit(i-1,j-1);emit(i,j-1);emit(i,j)
+      emit(i,j);emit(i-1,j);emit(i-1,j-1)
     }
   }
-  cliffs(0,-3.3,-.024,285,87,116,-.53,413,9)
-  cliffs(0,.041,3.26,279,95,126,.545,454,9)
-  cliffs(1,-1.97,-.163,154,61,59,-.616,312,11)
-  cliffs(1,.221,1.794,143,73,51,.476,286,11)
-  cliffs(2,.329,1.567,72,44,31,.686,264,11)
-  cliffs(2,-1.688,-.677,71,42,33,-.914,155,10)
-  cliffs(2,1.931,3.93,104,38,32,2.483,215,9)
+  cliffs(.329,1.567,72,44,31,.686,438,16)
+  cliffs(-1.688,-.677,71,42,33,-.914,257,14)
+  cliffs(1.931,3.93,104,38,32,2.483,271,12)
   // Low skerries and broken scree tumble down from the nearest cliff.
   let noise=481
   const roll=()=> (noise=(Math.imul(noise,1664525)+1013904223)>>>0)/4294967296
@@ -120,9 +130,7 @@ export function createRiviera(scene:Scene,wide=false){
     }
   }
   noise=8219
-  const coast=b.geometry(false)
-  const stoneCount=coast.attributes.position.count
-  coast.dispose()
+  const stoneCount=b.vertexCount
 
   const wall=(x:number,y:number,z:number,w:number,h:number,d:number,color:number)=>{
     const a=x-w/2,c=x+w/2,l=z-d/2,r=z+d/2
@@ -291,13 +299,13 @@ export function createRiviera(scene:Scene,wide=false){
       b.rod(v(p,1.281,z),v(p,1.439,z),.147,white,.147,6)
     }
   }
-  const geometry=b.geometry(false)
+  const geometry=b.build()
   const stone=new Float32Array(geometry.attributes.position.count)
   stone.fill(1,0,stoneCount)
   geometry.setAttribute('stone',new Float32BufferAttribute(stone,1))
   // The town shadow baker works in a 64 m square. A height-dependent
   // shear matches this coast's sun direction before scaling to that tile.
-  const shear=new V(townSun.x/townSun.y+.6/.64,0,townSun.z/townSun.y+.48/.64)
+  const shear=new V(townSun.x/townSun.y+.6/.42,0,townSun.z/townSun.y+.48/.42)
   const pos=geometry.attributes.position
   const tile=new BufferGeometry()
   const samples=new Float32BufferAttribute(pos.count*3,3)
@@ -311,12 +319,14 @@ export function createRiviera(scene:Scene,wide=false){
   const st=positionWorld.add(vec3(shear).mul(positionWorld.y)).sub(vec3(0,0,100)).div(2.25)
   const light=townVisibility(shadows)(st)
   const paint=new MeshBasicNodeMaterial({side:DoubleSide})
-  paint.colorNode=daylight({p:positionWorld,c:attribute('color','vec3'),stone:attribute('stone','float'),light,
+  paint.colorNode=daylight({norm:normalLocal,p:positionWorld,c:attribute('color','vec3'),stone:attribute('stone','float'),light,
     eye:cameraPosition}) as Node<'vec3'>
   const coastMesh=new Mesh(geometry,paint)
   coastMesh.name='Sailing coast'
+  const ranges=addRanges(coastMesh,'sail',wide,high)
   scene.add(coastMesh)
   return {geometry,rocks,dispose(){
+    ranges()
     coastMesh.removeFromParent()
     geometry.dispose()
     paint.dispose()

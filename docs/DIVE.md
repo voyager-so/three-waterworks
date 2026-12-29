@@ -49,7 +49,9 @@ Give the scene visible objects above and below Y = 0, then call `frame(dt, true)
 
 ### Depth lighting
 
-Set `depthLighting: true` on `createDivePass` for a deeper blue water column. The receiver loses red light faster than blue as sunlight travels down. Fog brightness depends on the elevation of the viewing ray and the depth of the water along it. Viewing distance applies a separate RGB extinction term. For near-field colour, the effective optical distance is one third of the path up to 4 m and blends back to the full distance by 15 m. The absorption and deep colour options still override the defaults. The downwelling model assumes a mean surface at world Y = 0.
+Set `depthLighting: true` on `createDivePass` for a deeper blue water column. The receiver loses red light faster than blue as sunlight travels down. Fog brightness depends on the elevation of the viewing ray and the depth of the water along it. Viewing distance applies a separate RGB extinction term. The absorption and deep colour options still override the defaults. The downwelling model assumes a mean surface at world Y = 0.
+
+For clear, sunlit water, enable `focusedShafts: true` with `caustics`. This doubles the projector samples from 16 to 32 per submerged pixel. The forward scattering term follows high irradiance across neighbouring depth layers. With `depthLighting`, the same setting also adjusts white balance on nearby subjects and fades the direct image between 12 and 27 m, leaving the scattered light. These are photographic adjustments. Leave the option off to keep the default exposure and extinction response.
 
 To cast a moving shadow across the light shafts, supply `shaftBlocker` with `caustics`. Use a mutable `Vector4` with the centre in world XZ followed by a half-axis in metres. A one-metre radius around the segment approximates the hull.
 
@@ -68,6 +70,8 @@ Pass the ocean simulation as the `field` option to `createDivePass` for an open-
 Try `?scene=dive&camera=breach` beside a trawler. Append `&split=swell` to pitch with the waves or `&split=cross` to move through the surface.
 
 Enable `meniscus: true` on `createDivePass` to use the effect with your own camera. The lens takes its signed distance from the displaced triangles where available. A narrow highlight and an internal fold follow that contour. The submerged view magnifies near the interface. Colour and depth use the same screen-space refraction offset. At forward-depth discontinuities the shader selects the colour at the matching texel centre so distant haze does not erode thin silhouettes. Enable `wetLens` separately for residual water after surfacing. The demo enables the extra lighting and meniscus at full resolution with reflections.
+
+Use `meniscus: 'dome'` for a wider port. The contact line climbs around the edges as the water moves. With `wetLens: true`, a held waterline also leaves a few beads of spray above the lip. The regular film takes over when the camera emerges.
 
 ## Water on the lens
 

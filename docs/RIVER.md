@@ -46,6 +46,16 @@ For a closed basin, omit `inletStage` and set `outletClosed: true` in the solver
 
 Both drawing layers require at least two cells along each axis, at most 4,194,304 simulation cells, and at most 8,388,608 vertices including extensions. Spacing must be finite and positive. The two buffers must contain one float32 vec4 per cell. Width and height count cells, not metres.
 
+## Standing waves and foam
+
+Set `detailedRapids: true` on `createRiverSurface` to raise the front of a surge and the pillow of water upstream of a rock. The surface compares flow speed with the shallow-water wave speed and uses the slope along the current to locate a jump. Turbulence and advected foam from the field control bubble clouds and rafts. The accelerating tongue upstream of the jump looks smoother. Over the turbulent roller, the top layer of foam can drift back against the current.
+
+For a silty flood, combine `detailedRapids: true` and `sediment: true`. The surface retains short reflective ripples across steep slopes and transmits more light at thin backlit crests. The extra crest displacement is 58% of the clear rapids setting. Two overlapping phases stretch the foam along the local current with four texture samples per phase. Breaking jumps gather dense caps while gaps between bubbles reveal the water below. Set the scattering and absorption in `lighting` to match the suspended material. The sediment switch has no effect without detailed rapids or when detailed swash takes precedence.
+
+The added displacement is visual. Hydraulic samples, vehicle forces and floating cargo keep using the original stage.
+
+This option uses two mipmapped textures on the existing mesh. If a backwash film and `detailedSwash` are also enabled, the shoreline treatment takes precedence. Use `lighting.absorption` to set attenuation per metre and `lighting.scattering` to tint deeper water. For clear shallows, provide opaque bed geometry and keep transmission enabled.
+
 ## Sliding sluice
 
 Set `sluice` when constructing a river. The barrier spans the grid between two rows and has one adjustable opening along X. The zero-based `row` names the first downstream row, so the transverse wall sits at `z = (row - height / 2) * dx`. Choose an interior row from 1 through `height - 1`. Both endpoints are in metres relative to the grid centre. Equal endpoints close the gate.
@@ -136,6 +146,8 @@ Use `createBackwash(field.state)` in place of the basic wetness tracker. Pass `b
 
 The borrowed state must be a fixed bed. The owned vec4 stores moisture, aeration, deposited foam and previous depth. A shallow moving sheet excites the aeration channel. As the sheet drains, its depth change and residual air deposit foam that fades more slowly. Returning water clears the residue. Moisture dries separately over `drySeconds` (default 5.1). The history is visual and does not affect flow, water volume or collisions. Dispose the history after the surface and any receiving materials.
 
+On a close shoreline view, pass `detailedSwash: true` alongside `backwash` to `createRiverSurface`. This adds a raised, rippled wet edge and two overlapping phases of cellular foam. The surface samples the local velocity and material labels to stretch the sheet. Pass simulation seconds to `surface.update` so this detail stops when you pause the water. The surface owns two extra textures and leaves flow, film and probe depths unchanged. Without a backwash buffer the option has no effect.
+
 For a matching beach, sample the history and material coordinates at the same vertices as the river. The demo uses the same triangle diagonal and a small vertical offset. `backwashLace(positionWorld.xz, film, labels)` takes the interpolated history and `field.foam.yz` material labels. It returns coverage, relative foam brightness and a shallow edge cutoff in metres. The foam follows the moving labels in deeper water and anchors to sand as depth approaches zero.
 
 ## Shared lighting
@@ -216,6 +228,8 @@ Use an initialized renderer and keep one batch in flight per query object. The c
 
 `createFloodSpray` is an optional layer for rapidly advancing water. A moving front can leave a cell in under one frame. This layer stores the launch time, velocity and water height so each burst finishes its arc after the front moves on.
 
+For a muddy surge, set `sediment: true` on `createFloodSpray`. Neighbouring cells launch in bursts. Fast turbulent water keeps shedding spray after the front passes. The shader integrates three slices through each billow. Suspended mist has lower opacity than the dense splashes at the front. This is a rendering option. The solver does not transport sediment.
+
 ```ts
 import { createFloodSpray } from 'three-waterworks'
 
@@ -238,6 +252,8 @@ Use matching grid dimensions in the solver and renderer. The active list is shar
 Use `const plumes = createImpactPlumes(scene, field, { width, height, dx })` for tall upward steps in a static riverbed. Rebuild the effect after changing the bed.
 
 After advancing the river, call `plumes.update(renderer, simulationSeconds, { enabled })` then `plumes.prepare(renderer, camera)`. For repeatable fast-moving impacts, prepare after each water tick even when skipping displayed frames. A paused update at the same time reuses the existing history. A rewind or a disabled interval resets the history. Call `plumes.dispose()` before disposing the river.
+
+Set `windTorn: true` at construction for exposed ledges. Strong impacts above the datum launch a dense column. Its shaded core splits into thinner ropes as the water slows and falls. A small fraction blows away in streaks along the projected velocity. This uses the same wall cells and two draws as sheltered spray. The effect reads depth, momentum and foam without feeding spray back into the solver.
 
 ### Dynamic breaker lines
 

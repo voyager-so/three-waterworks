@@ -47,6 +47,10 @@ test('reef detail levels keep the orbit camera clear of overhangs and the swim l
     const coral=(scene.getObjectByName('Coral shelves') as Mesh).geometry
     const rock=(scene.getObjectByName('Reef limestone') as Mesh).geometry
     assert.equal(projected,coral.index!.count+rock.index!.count)
+    const surge=coral.attributes.surge
+    assert.equal(surge.count,coral.attributes.position.count)
+    assert.equal(surge.array.some(value=>value>.1),detail)
+    assert.ok(surge.array.every(value=>value>=0&&value<1.5))
     assert.equal(coral.attributes.normal.count,coral.attributes.position.count)
     assert.equal(rock.attributes.surface.count,rock.attributes.position.count)
     const vertices=coral.attributes.position.count+rock.attributes.position.count

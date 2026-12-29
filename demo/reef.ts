@@ -2,7 +2,7 @@ import {
   DataTexture, DoubleSide, RepeatWrapping, TextureLoader, InstancedBufferAttribute, InstancedBufferGeometry,
   Mesh, MeshBasicNodeMaterial, PlaneGeometry, Vector3 as V, type BufferGeometry, type Node, type Scene,
 } from 'three/webgpu'
-import { attribute, cameraPosition, positionGeometry, positionWorld, texture, wgsl, wgslFn } from 'three/tsl'
+import { attribute, cameraPosition, positionGeometry, positionWorld, texture, uniform, wgsl, wgslFn } from 'three/tsl'
 import { createShoal } from './shoal'
 import { bed, garden } from './dive-garden'
 import { Batch } from './assets-geometry'
@@ -11,7 +11,7 @@ const stoneURL=new URL('./assets/dive-stone.webp',import.meta.url).href
 const reliefURL=new URL('./assets/dive-relief.webp',import.meta.url).href
 const sandURL=new URL('./assets/dive-sand.webp',import.meta.url).href
 
-const {sin,cos,abs,min,max}=Math
+const {sin,cos,abs,max}=Math
 const tau=Math.PI*2
 const v=(x:number,y:number,z:number)=>new V(x,y,z)
 const offset=(p:V,x:number,y:number,z:number)=>v(p.x+x,p.y+y,p.z+z)
@@ -60,6 +60,13 @@ const limestone=wgslFn(`fn limestone(p:vec3f,q:vec3f,stone:vec3f,relief:vec3f,li
   return pigment*(.23+.95*smoothstep(-.47,.69,q.y))*reefSun(n,light);
 }`,[textureNoise])
 
+// The undeformed coordinates stay attached to the soft tissue during surge.
+const sway=wgslFn(`fn surge(q:vec3f,w:f32,t:f32)->vec3f{
+  let u=sin(t*1.21+.54*q.x+.89*q.z)+.43*sin(t*1.77+.75*q.z);
+  let v=cos(.83*t-.44*q.x+q.z)+.23*sin(2.74*t+q.y*4.);
+  return q+w*vec3f(.14*u,-.009*(u*u+v*v),.105*v);
+}`)
+
 const porous=wgslFn(`fn coralGarden(p:vec3f,normal:vec3f,c:vec3f,light:f32)->vec3f{
   let n=normalize(normal);
   let u=p.xz+p.y*vec2f(.53,.97);
@@ -69,12 +76,12 @@ const porous=wgslFn(`fn coralGarden(p:vec3f,normal:vec3f,c:vec3f,light:f32)->vec
   let algae=mix(vec3f(.098,.13,.044),vec3f(.46,.387,.24),smoothstep(.4,.77,speck));
   // Raised, pitted calices. Perturb the smooth normal with the surface
   // gradient of the height field, fading below a two-pixel footprint.
-  let q=u*72.+vec2f(.77*speck,drift*4.);
+  let q=u*72.+vec2f(2.97*speck,drift*8.+2.33*speck);
   let cell=fract(q)-.5;
   let r=length(cell);
   let fine=1.-smoothstep(.21,.84,length(fwidth(q)));
   let lip=smoothstep(.04,.24,r)*(1.-smoothstep(.24,.47,r));
-  let h=.0021*lip+.006*speck;
+  let h=.0011*lip*fine+.011*speck;
   let a=dpdx(p);
   let b=dpdy(p);
   let x=cross(b,n);
@@ -82,7 +89,10 @@ const porous=wgslFn(`fn coralGarden(p:vec3f,normal:vec3f,c:vec3f,light:f32)->vec
   let det=dot(a,x);
   let bump=normalize(max(abs(det),1e-10)*n-sign(det)*(dpdx(h)*x+dpdy(h)*y));
   let tone=mix(c,algae,damage)*(.53+.74*speck+.21*drift+fine*(.29*lip-.12));
-  return tone*reefSun(normalize(mix(n,bump,.28+.46*fine)),light);
+  let face=normalize(mix(n,bump,.45+.39*fine));
+  let wax=smoothstep(.32,.8,c.r-c.b)*(.44+.66*speck);
+  let back=vec3f(.92,.039,.012)*wax*(.54+.29*light);
+  return tone*reefSun(face,light)*vec3f(1.82,.86,.76)+back;
 }`,[textureNoise])
 
 // A neutral texel keeps the first frame independent of the network.
@@ -114,30 +124,38 @@ function bottomGeometry(){
 }
 
 // A fusiform body, forked caudal fin, paired pectorals, separate pupils
-// and an iridescent lateral line. Local +X is the swimming direction.
-function shoal(){
+// and a raised gill cover. Local +X is the swimming direction.
+function shoal(detail:boolean){
   const rand=random(97),b=new Batch(360)
   const sections=[
     [-.36,.027,.022],[-.27,.069,.043],[-.13,.124,.069],[.04,.151,.082],
     [.17,.142,.081],[.29,.101,.059],[.36,.054,.034],[.403,.009,.007],
   ]
-  const n=12
+  const n=detail?18:12,iris=detail?12:9,fins=detail?6:1
   const rings=sections.map(([x,h,w])=>Array.from({length:n},(_,i)=>v(x,h*cos(tau*i/n),w*sin(tau*i/n))))
   for(let j=1;j<rings.length;j++)for(let i=0;i<n;i++){
     const k=(i+1)%n,a=rings[j-1],c=rings[j]
-    const color=[0x1a6576,0x27889c,0x72ced5,0xa4e0dd,0xe1efe0,0xffffeb][min(i,n-i-1)]
-    b.quad(a[i],a[k],c[k],c[i],color)
+    b.quad(a[i],a[k],c[k],c[i],0xb5d7d8)
   }
   for(const s of [-1,1]){
-    const p=v(.24,.044,s*.079)
-    b.rod(p,offset(p,0,0,.003*s),.032,0xffcb40,.032,9)
-    b.rod(offset(p,0,0,.004*s),offset(p,0,0,.006*s),.022,0x061628,.022,9)
-    b.tri(v(.18,-.03,.077*s),v(.08,-.021,.084*s),v(-.06,-.081,.183*s),0xf9b119)
-    b.quad(v(-.36,.026*s,0),v(-.566,.164*s,0),v(-.456,0,0),v(-.35,-.016*s,0),0xffcb23)
-    b.tri(v(-.24,.071*s,0),v(.13,.135*s,0),v(-.14,.203*s,0),s>0?0xe99813:0xdac571)
-    for(let j=1;j<5;j++){
-      const q=(i:number,o:number)=>v(sections[i][0],o,sections[i][2]*s*1.036)
-      b.quad(q(j,0),q(j,.022),q(j+1,.022),q(j+1,0),0xffc920)
+    const p=v(.24,.044,s*.075)
+    b.rod(p,offset(p,0,0,.004*s),.034,0xf9c343,.034,iris)
+    b.rod(offset(p,0,0,.005*s),offset(p,0,0,.007*s),.024,0x061628,.024,iris)
+    b.tri(v(.179,-.023,.077*s),v(.09,-.011,.09*s),v(-.047,-.086,.16*s),0xb77923)
+    // Fin rays fan out around the narrow peduncle.
+    const lobe=(t:number)=>v(-.438-.109*t,.139*s*t,0)
+    for(let i=0;i<fins;i++){
+      const t=i/fins
+      b.quad(v(-.35,.027*s*t,0),v(-.35,.027*s*(t+1/fins),0),
+        lobe(t+1/fins),lobe(t),0xc68d36)
+    }
+    b.quad(v(-.251,.072*s,0),v(.131,.122*s,0),v(.038,.196*s,0),v(-.166,.147*s,0),
+      s>0?0x845021:0xaa661c)
+    if(!detail)continue
+    const lip=(t:number)=>v(.155-.044*sin(t),.105*cos(t),s*(.057+.029*sin(t)))
+    for(let j=0;j<7;j++){
+      const f=lip(j*Math.PI/7),g=lip((j+1)*Math.PI/7)
+      b.quad(f,g,offset(g,.011,0,0),offset(f,.011,0,0),0x4c351e)
     }
   }
   const shape=b.geometry(false)
@@ -156,22 +174,43 @@ const swim=wgslFn(`fn shoalMotion(q:vec3f,seed:vec4f,pose:vec4f,course:vec4f)->v
   let side=normalize(cross(heading,vec3f(0.,1.,0.)));
   let across=side*cos(course.w)+cross(side,heading)*sin(course.w);
   let up=cross(across,heading);
-  let size=select(.193+.12*seed.z,.45+.17*seed.z,seed.w>1.5);
+  let size=select(.193+.12*seed.z,.36+.17*seed.z,seed.w>1.5);
+  let height=select(.94,1.28+.29*seed.y,seed.w>1.5);
   let flex=pow(.47-q.x,2.)*.15*sin(pose.w+q.x*6.7);
-  return pose.xyz+size*(heading*q.x+up*q.y+across*(q.z+flex));
+  return pose.xyz+size*(heading*q.x+up*(height*q.y)+across*(q.z+flex));
 }`)
 
-const scales=wgslFn(`fn reefFish(p:vec3f,eye:vec3f,q:vec3f,tint:vec3f,light:f32,kind:f32)->vec3f{
+const scales=wgslFn(`fn reefFish(p:vec3f,eye:vec3f,q:vec3f,tint:vec3f,light:f32,kind:f32,course:vec4f)->vec3f{
   let a=cross(dpdx(p),dpdy(p));
-  let n=a*inverseSqrt(max(1e-24,dot(a,a)))*sign(dot(a,eye-p));
+  let face=a*inverseSqrt(max(1e-24,dot(a,a)))*sign(dot(a,eye-p));
   let view=normalize(eye-p);
-  let sheen=pow(1.-saturate(dot(n,view)),3.);
-  let spark=pow(saturate(dot(n,normalize(view+vec3f(-.60,.64,-.48)))),60.);
-  let stripe=smoothstep(.46,.88,sin(q.x*39.+q.y*3.));
-  let pigment=select(tint,mix(tint,tint*vec3f(.24,.62,1.32),.76),kind>.5);
-  let copper=vec3f(1.24,.55,.03)*(1.-.87*stripe);
-  let body=select(pigment,copper,kind>1.5&&q.x<.19&&q.x> -.33);
-  return body*(reefSun(n,.71*light)+.14)+vec3f(.26,.46,.51)*sheen+spark*.86;
+  let heading=course.xyz;
+  let side=normalize(cross(heading,vec3f(0.,1.,0.)));
+  let across=side*cos(course.w)+cross(side,heading)*sin(course.w);
+  let up=cross(across,heading);
+  // The scale highlights follow the smooth flank and reach the silver
+  // belly as the school banks. Keep the eyes and fins separate.
+  let body=tint.b>.4;
+  let flank=normalize((q.x-.033)*heading+.34*up+7.2*q.y*up+22.*q.z*across);
+  let n=normalize(mix(face,flank,select(0.,.71,body)));
+  let phase=dot(n,normalize(view+vec3f(-.45,.82,-.36)));
+  let gleam=pow(saturate(phase),52.);
+  let rim=pow(1.-saturate(dot(n,view)),3.);
+  let pearl=reefNoise(q.xy*89.+vec2f(0.,q.z*14.));
+  let dorsal=smoothstep(-.117,.149,q.y);
+  let silver=mix(vec3f(.86,.88,.78),vec3f(.014,.074,.096),dorsal);
+  let bar=q.x*39.+q.y*3.+3.4*q.y*q.y+.57*pearl;
+  let bars=smoothstep(.22,.88,sin(bar))*(.49+.51*smoothstep(-.14,.027,q.y));
+  let ochre=mix(vec3f(1.04,.386,.036),vec3f(.039,.027,.024),bars);
+  let pearlWhite=mix(vec3f(.69,.71,.63),ochre,smoothstep(-.143,-.047,q.y));
+  let amber=mix(pearlWhite,vec3f(.37,.29,.178),smoothstep(.19,.33,q.x))*(1.-.68*dorsal);
+  let pigment=select(tint,select(silver,amber,kind>1.5),body)*(.81+.36*pearl);
+  let flash=vec3f(.61,.92,1.)*(gleam*(.62+2.9*light)+.19*rim);
+  let pupil=tint.b<.039&&tint.g<.02;
+  let glint=1.-smoothstep(.003,.011,length(q.xy-vec2f(.247,.053)));
+  let flankLight=.72+.28*saturate(1.-abs(q.y)*8.);
+  let colour=pigment*flankLight*(reefSun(n,.63*light)+.073)+flash*select(.14,1.,body);
+  return select(colour,vec3f(.001,.003,.006)+1.4*glint,pupil);
 }`,[textureNoise])
 
 export function createDiveReef(scene:Scene,light:(p:Node<'vec3'>)=>Node<'float'>,detail=true,
@@ -186,7 +225,9 @@ export function createDiveReef(scene:Scene,light:(p:Node<'vec3'>)=>Node<'float'>
   const sand=new MeshBasicNodeMaterial({side:DoubleSide})
   sand.colorNode=bottom(positionWorld,args.light,beach.rgb) as Node<'vec3'>
   const coral=new MeshBasicNodeMaterial({side:DoubleSide})
-  coral.colorNode=porous({...args,normal:attribute('normal','vec3')}) as Node<'vec3'>
+  const time=uniform(0),surge=attribute('surge','float')
+  if(detail)coral.positionNode=sway(positionGeometry,surge,time) as Node<'vec3'>
+  coral.colorNode=porous({...args,p:positionGeometry,normal:attribute('normal','vec3')}) as Node<'vec3'>
   const rock=new MeshBasicNodeMaterial({side:DoubleSide})
   rock.colorNode=limestone(positionWorld,surface,stone.rgb,relief.rgb,args.light) as Node<'vec3'>
   const silver=new MeshBasicNodeMaterial({side:DoubleSide})
@@ -194,8 +235,8 @@ export function createDiveReef(scene:Scene,light:(p:Node<'vec3'>)=>Node<'float'>
   silver.positionNode=swim({q:positionGeometry,seed,
     pose:attribute('fishPose','vec4'),course:attribute('fishHeading','vec4')}) as Node<'vec3'>
   silver.colorNode=scales({p:positionWorld,eye:cameraPosition,q:positionGeometry,
-    tint:args.c,light:args.light,kind:seed.w}) as Node<'vec3'>
-  const fish=new Mesh(shoal(),silver)
+    tint:args.c,light:args.light,kind:seed.w,course:attribute('fishHeading','vec4')}) as Node<'vec3'>
+  const fish=new Mesh(shoal(detail),silver)
   fish.frustumCulled=false
   const animate=createShoal(fish.geometry,gardenBed.channel)
   const objects=[new Mesh(bottomGeometry(),sand),new Mesh(gardenBed.coral,coral),new Mesh(gardenBed.stone,rock),fish]
@@ -212,6 +253,7 @@ export function createDiveReef(scene:Scene,light:(p:Node<'vec3'>)=>Node<'float'>
     update(t:number){
       if(disposed)throw new Error('Reef has been disposed')
       if(!Number.isFinite(t))throw new RangeError('Invalid reef time')
+      time.value=t
     },
     dispose(){
       if(disposed)return

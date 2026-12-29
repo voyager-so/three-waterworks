@@ -31,6 +31,7 @@ export function parsePreset(params:URLSearchParams):Preset{
   }
   const camera=params.get('camera'),sky=params.get('sky')
   if(camera&&(['orbit','follow','low','aerial'].includes(camera)||
+    (camera==='deckside'&&params.get('scene')==='galleon')||
     (camera==='barrel'&&params.get('scene')==='surf')||
     ((camera==='breach'||camera==='manta')&&params.get('scene')==='dive')||
     (camera==='jets'&&params.get('scene')==='bath')))preset.camera=camera

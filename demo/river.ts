@@ -1,4 +1,5 @@
-import type { Scene } from 'three/webgpu'
+import {drift} from './drift'
+import { Color,type Scene } from 'three/webgpu'
 import { createRiverField, createRiverSurface, createRiverState, createRiverSpray } from '../src'
 import { createRiverTerrain, riverBed, riverCenter } from './river-terrain'
 import type { Runtime } from './runtime'
@@ -16,24 +17,29 @@ export function initialRiver(){
   return createRiverState(bed,stage,{velocityZ:1.5})
 }
 
-export function createReach(scene:Scene,transmission:boolean,reflections:boolean):Runtime {
+export function createReach(scene:Scene,transmission:boolean,reflections:boolean,high=true):Runtime {
   const field=createRiverField(initialRiver(),{inletStage:3.6})
+  const leaves=high?drift(scene,field.state,128,256,.25):undefined
   const land=createRiverTerrain(scene)
   const surface=createRiverSurface(scene,field,{
+    detailedRapids:high,lighting:{scattering:new Color(.007,.086,.082),absorption:new Color(1.74,.82,.67)},
     transmission,reflections,centerline:riverCenter,grade:3/64,stage:2.45,
   })
   const spray=createRiverSpray(scene,field)
   let time=0
   return {
+    ready:land.ready,
     get time(){return time},
     boat:()=>null,
     step(renderer,dt,_wake,flow){
       field.setInlet(3+.6*flow,2.5*Math.sqrt(flow))
       field.step(renderer,dt)
+      leaves?.step(renderer,Math.min(dt,.05))
       time+=Math.min(dt,.05)
     },
     prepare(renderer,camera,enabled){if(enabled)spray.prepare(renderer,camera)},
     update(renderer,_offset,showSpray,foam){
+      land.update(time)
       surface.update(renderer,time,{foam})
       spray.update(renderer,time,{enabled:showSpray})
     },
@@ -44,6 +50,6 @@ export function createReach(scene:Scene,transmission:boolean,reflections:boolean
     },
     grid:[128,256],
     transmission,reflections,
-    dispose(){spray.dispose();surface.dispose();land.dispose();field.dispose()},
+    dispose(){leaves?.dispose();spray.dispose();surface.dispose();land.dispose();field.dispose()},
   }
 }

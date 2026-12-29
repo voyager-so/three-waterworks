@@ -1,7 +1,9 @@
 import { Color, Vector3, type Node, type Scene } from 'three/webgpu'
-import {uniform,wgslFn} from 'three/tsl'
+import {cameraPosition,positionWorld,uniform,wgslFn} from 'three/tsl'
 import {fullResolution} from './dive-quality'
-import {nightLights} from './night-light'
+import {panorama} from './panorama'
+import {bladeSparks} from './night-sparks'
+import {nightLights,villageLight} from './night-light'
 import { createOcean } from '../src'
 import { createNightInlet } from './night-inlet'
 import { createPaddler } from './explore/paddle'
@@ -21,6 +23,8 @@ export function createNight(scene:Scene,reflections:boolean,explore=false,high=t
   const boat=(t:number)=>paddler?.pose??nightRoute(t)
   const coast=createNightInlet(scene)
   const kayak=createKayak(scene)
+  const sparks=high?bladeSparks(scene):null
+  const clouds=panorama('day',new Vector3(-.55,.36,-.74),[.016,.037,.083],high)
   const lamp=new Vector3()
   // Match the inverse-square key on the kayak itself.
   const lamps=[{position:lamp,intensity:new Color(.92,.362,.077)}]
@@ -29,7 +33,7 @@ export function createNight(scene:Scene,reflections:boolean,explore=false,high=t
     foamHistory:true,plankton:true,reflections,hullSpray:false,windRipples:true,
     lamps:paths?.lamps??lamps})
   // Keep the UI multiplier separate from the emitted radiance.
-  const emission=ocean.glow,flashScale=.055
+  const emission=ocean.glow,flashScale=.36
   ocean.glow=uniform(1)
   emission.onRenderUpdate(()=>ocean.glow.value*flashScale)
   // At moonlight levels the darkest water loses colour discrimination.
@@ -40,7 +44,36 @@ export function createNight(scene:Scene,reflections:boolean,explore=false,high=t
     return mix(c,vec3f(y),.65*shadow)*(1.+.79*shadow);
   }`)
   const material=ocean.mesh.material
+  if(clouds){
+    const sky=ocean.sky.material
+    const moonlit=wgslFn(`fn lunarClouds(ray:vec3f,sky:vec3f,night:vec3f)->vec3f{
+      let moon=distance(ray,normalize(vec3f(-.55,.36,-.74)));
+      let veil=smoothstep(.018,.126,ray.y)*smoothstep(.0055,.012,moon);
+      return night*.78+sky*veil;
+    }`)
+    const view=positionWorld.sub(cameraPosition).normalize()
+    sky.colorNode=moonlit(view,clouds.background,sky.colorNode!) as Node<'vec3'>
+  }
   material.colorNode=mesopic(material.colorNode!) as Node<'vec3'>
+  if(high){
+    // Sparse colonies on steep wind ripples flash separately from the
+    // slower, transported light in the interaction grid.
+    const flare=wgslFn(`fn subsurfaceLamp(p:vec3f,lamp:vec3f,n:vec3f,glow:f32)->vec3f{
+      let d=distance(p,lamp);
+      let uv=p.xz*9.7;
+      let cell=floor(uv);
+      let k=fract(sin(dot(cell,vec2f(.414,4.714)))*781.13);
+      let q=fract(uv)-vec2f(k,.2+.56*fract(37.*k));
+      let blur=.004+.19*dot(fwidth(uv),fwidth(uv));
+      let spark=exp(-dot(q,q)/blur)*(.004/blur);
+      let population=.47+.28*sin(.78*p.x-.69*p.z)+.25*sin(1.73*p.z+.35*p.x);
+      let bloom=smoothstep(.53,.93,population)*smoothstep(.042,.145,length(n.xz));
+      let foam=vec3f(.002,.23,.98)*bloom*(.049+spark)*glow;
+      return vec3f(.32,.147,.027)*exp(-2.8*d)/(.18+d*d)+foam;
+    }`)
+    const local=flare(positionWorld,uniform(lamp),ocean.opticalNormal,ocean.glow) as Node<'vec3'>
+    material.colorNode=material.colorNode.add(local).add(villageLight(coast.windows,ocean.opticalNormal))
+  }
   ocean.simulation.setHullScale(.58)
   const tip=new Vector3()
   const submerged=[false,false]
@@ -66,15 +99,17 @@ export function createNight(scene:Scene,reflections:boolean,explore=false,high=t
         // The blade pushes water aft and slightly away from the keel.
         const pull=paddler&&paddler.input.throttle<0?-1:1
         const out=i===1?.36:-.36
+        sparks?.shed(tip,u,v,i===1?1:-1)
         ocean.simulation.stroke(tip.x,tip.z,-u*pull+v*out,-v*pull-u*out,.13*Math.min(1,depth/.17))
       }
       if(wake&&wet!==submerged[i])ocean.splash(tip.x,tip.z,wet?.058:.11,{disturbance:false})
       submerged[i]=wet
     }
+    sparks?.step(t)
   }
   animate(0,false)
   return {
-    ocean,get time(){return ocean.time},boat:()=>boat(ocean.time),
+    ocean,ready:Promise.all([coast.ready,clouds?.ready]).then(()=>{}),get time(){return ocean.time},boat:()=>boat(ocean.time),
     pilot:paddler?{input:paddler.input,pose:paddler.pose,engage(){}}:undefined,
     step(renderer,dt,wake){
       carry+=Math.min(.05,dt)*60
@@ -89,11 +124,14 @@ export function createNight(scene:Scene,reflections:boolean,explore=false,high=t
     update(renderer,_phase,spray,foam){
       const flash=ocean.glow.value*flashScale
       ocean.spray.material.color.setRGB(.045+.13*flash,.07+.76*flash,.1+1.58*flash)
+      coast.update(ocean.time)
+      clouds?.update(ocean.time)
+      sparks?.update(spray?ocean.glow.value:0)
       paths?.update(renderer,ocean.time)
       ocean.update(renderer,ocean.time,{spray,foam})
     },
     cameraFloor:()=>.41,elevation:ocean.elevation,splash:ocean.splash,
     grid:ocean.simulation.size,transmission:false,reflections,
-    dispose(){paths?.dispose();kayak.dispose();coast.dispose();ocean.dispose()},
+    dispose(){clouds?.dispose();sparks?.dispose();paths?.dispose();kayak.dispose();coast.dispose();ocean.dispose()},
   }
 }

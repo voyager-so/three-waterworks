@@ -22,40 +22,48 @@ const ridge=wgslFn(`fn shoulder(p:vec3f,boat:vec4f,drive:f32,scale:f32)->vec3f{
   let beam=.18+.76*smoothstep(0.,3.,aft)-.28*smoothstep(4.,6.6,aft);
   let edge=side-beam;
   let runup=drive*smoothstep(-.3,.7,aft)*(1.-smoothstep(5.,7.,aft))*exp(-6.*edge*edge);
-  return vec3f(.105*peak-.043*trough+.14*runup,max(peak,.85*runup),aft);
+  return vec3f(.105*peak-.043*trough+.14*runup,max(peak,runup),aft);
 }`)
 
 const wash=wgslFn(`fn propWash(rgb:vec3f,p:vec3f,wave:vec3f,mass:f32,amount:f32,t:f32,scale:f32,
     noise:texture_2d<f32>,smp:sampler,cells:texture_2d<f32>,linear:sampler)->vec3f{
-  let q=p.xz-vec2f(.16,.095)*t;
+  // The solver carries the long trail. Let the smaller eddies shear in
+  // opposite directions, at fixed world scales independent of the beam.
+  let q=p.xz-vec2f(.083,.049)*t;
   let dx=dpdx(q);
   let dy=dpdy(q);
-  let n=cross(dpdy(p),dpdx(p));
-  let sun=abs(dot(n,vec3f(-.6,.64,-.48)))/max(length(n),1.e-8);
+  let pixel=max(length(dx),length(dy));
   let trail=smoothstep(4.,7.,wave.z);
   let spent=smoothstep(8.,18.,wave.z);
-  let load=amount*(mass*mix(.82,1.72,trail)*(1.-.37*spent)+.81*wave.y);
-  if(load<.008){return rgb;}
-  // Drift the large eddies much more slowly than their disintegrating
-  // edges. Filter the bubble populations separately at grazing angles.
-  let swirl=textureSampleGrad(noise,smp,q*.128,dx*.128,dy*.128).rg-.5;
-  let eddy=textureSampleGrad(noise,smp,q*.58+.13*swirl+t*.017,dx*.58,dy*.58).rg-.5;
-  let warp=q+.32*swirl+.076*eddy;
-  let uv=warp*(.57/scale);
-  let holes=textureSampleGrad(cells,linear,uv,dx*(.57/scale),dy*(.57/scale));
-  let rims=textureSampleGrad(cells,linear,uv+.0024,dx*(.57/scale),dy*(.57/scale));
-  let fine=textureSampleGrad(cells,linear,warp*.71,dx*.71,dy*.71);
-  let air=dot(holes.rg,vec2f(.57,.35))+dot(fine.rg,vec2f(.27,.21));
-  let grain=.54-holes.b+.53*(holes.a-.26);
-  let lift=.42*swirl.x+.4*eddy.y+.34*grain;
-  let signal=.78*sqrt(min(1.3,load))+lift-air;
-  let aa=.049+min(.15,1.1*max(length(dx),length(dy)));
-  let foam=smoothstep(-aa,aa,signal)*smoothstep(.02,.32,load);
-  let relief=.94+.36*swirl.y+.46*eddy.x+.36*grain+.62*(rims.r-holes.r);
-  let light=vec3f(.85,.94,1.)*(.62+.54*sun)*relief;
-  let cloud=smoothstep(.008,.76,load*(1.+.88*swirl.x));
-  let bubbles=mix(rgb,vec3f(.082,.17,.19)*(.52+.55*sun),.46*cloud);
-  return mix(bubbles,light,foam*saturate(.89+.22*grain));
+  let load=amount*(mass*mix(.87,1.52,trail)*(1.-.39*spent)+(.89+.28*(scale-1.))*wave.y);
+  if(load<.006){return rgb;}
+  let swirl=textureSampleGrad(noise,smp,q*.082,dx*.082,dy*.082).rg-.5;
+  let eddy=textureSampleGrad(noise,smp,q*.27+.034*swirl+t*.009,dx*.27,dy*.27).rg-.5;
+  let warp=q+.19*swirl+.046*eddy;
+  let turn=mat2x2f(.8,.6,-.6,.8);
+  let uv=warp*(.264/scale);
+  let du=dx*(.264/scale);
+  let dv=dy*(.264/scale);
+  let pores=textureSampleGrad(cells,linear,uv,du,dv);
+  let rim=textureSampleGrad(cells,linear,uv+vec2f(.0027,.0019),du,dv);
+  let fine=textureSampleGrad(cells,linear,turn*warp*.76,turn*dx*.76,turn*dy*.76);
+  // Dense sheets surround a deeper cloud of entrained air. As they
+  // drain, round windows grow together and thin their intervening walls.
+  let swirlLoad=.78*swirl.x+.49*eddy.y;
+  let air=dot(pores.rg,vec2f(.62,.29))+dot(fine.rg,vec2f(.23,.12));
+  let grain=.52-pores.b+.64*(pores.a-.26);
+  let mist=.5-fine.b+.49*(fine.a-.28);
+  let wet=saturate(load*(1.+swirlLoad));
+  let signal=.79*sqrt(min(1.2,load))+swirlLoad+.09*grain+.11*mist-air+.015;
+  let aa=.13+min(.18,2.1*pixel);
+  let foam=smoothstep(-aa,aa,signal)*smoothstep(.012,.21,load);
+  let relief=clamp(.83+.36*swirl.y+.34*eddy.x+.22*grain+.18*mist
+      +.51*(rim.r-pores.r)+.24*clamp(signal,-.4,.5),.35,1.43);
+  let light=mix(vec3f(.92,1.07,1.14),vec3f(.55,.68,.75),scale-1.)*relief;
+  let cloud=smoothstep(.005,.63,wet+.42*sqrt(wet));
+  let plume=mix(vec3f(.019,.16,.178),vec3f(.114,.462,.418),wet)*(.84+.75*eddy.y+.63*swirl.x);
+  let bubbles=mix(rgb,plume*(1.-.44*(scale-1.)),.67*cloud);
+  return mix(bubbles,light,foam*clamp(.9+.17*mist+.14*grain,.52,.98));
 }`)
 
 /** Resolve the solver's advected air on the displaced mesh, including

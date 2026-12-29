@@ -33,19 +33,23 @@ export function skerryRock(x:number,z:number){
 
 /** Long-wave incoming characteristic. Alternate set waves with short,
  * weaker crests to allow draining and avoid a sustained bore. */
-export function stormInlet(t:number,flow:number){
+export function stormInlet(t:number,flow:number,sets=false){
   const phase=2*Math.PI*t/5.8
   const group=.79+.21*cos(.5*phase)
-  const stage=flow*(1.58*group*Math.pow(.5+.5*cos(phase),7)-.275)
+  // The third arrival of each group overtops the exposed gallery side.
+  const surge=sets?.91*Math.pow(.5-.5*cos(.25*phase),12):0
+  const stage=flow*((1.58*group+surge)*Math.pow(.5+.5*cos(phase),7)-.275)
   return {stage,speed:2*(sqrt(9.81*(depth+stage))-sqrt(9.81*depth))}
 }
 
-export function stormState(flow=1){
+export function stormState(flow=1,sets=false){
   const {width,height,dx}=headland
   const bed=new Float32Array(width*height),level=new Float32Array(bed.length)
   for(let i=0;i<bed.length;i++){
     const x=(i%width+.5-width/2)*dx,z=(Math.floor(i/width)+.5-height/2)*dx
-    bed[i]=skerryBed(x,z)
+    // Refract the bore over submerged shelves before it reaches the tower.
+    const shoal=1.52*exp(-sq((x-6)/5)-sq((z+17+.34*x)/3.1))+1.24*exp(-sq((x+11)/6)-sq((z+16)/3.8))
+    bed[i]=skerryBed(x,z)+(sets&&z< -9?shoal*ramp((z+25)/3)*ramp((-9-z)/3):0)
     const pulse=exp(-sq((z+13.1-.89*sin(.23*x))/3.51))
     level[i]=flow*(1.63+.12*cos(.48*x))*pulse
   }

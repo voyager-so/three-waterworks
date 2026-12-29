@@ -1,6 +1,8 @@
+import {bevel} from './boat-fittings'
 import {Float32BufferAttribute,Vector3 as V} from 'three/webgpu'
 import {mergeVertices} from 'three/addons/utils/BufferGeometryUtils.js'
-import {Batch,type Tint} from './assets-geometry'
+import {Hardware,type BoatLines} from './boat-lines'
+import {type Tint} from './assets-geometry'
 import {sloopLines,sloopSection} from './sloop-hull'
 
 const {cos,sin,PI}=Math
@@ -10,12 +12,12 @@ const red=0xf93617,chine=0x76190f,copper=0xe68a35,cream=0xfbf3d4,navy=0x122435
 const steel=0xa7b7bb,rubber=0x172329,slate=0x405161,teak=0xaf6833,wood=0x8d5027
 export const gooseneck=v(0,1.64,.63)
 
-class Yard extends Batch {
+class Yard extends Hardware {
   finish=0
   tags:number[]=[]
   override vertex(p:V,tint:Tint){
     super.vertex(p,tint)
-    this.tags.push(this.finish)
+    this.tags.push(tint===steel?3:tint===teak?2:this.finish)
   }
   build(){
     const g=this.geometry(false)
@@ -26,10 +28,7 @@ class Yard extends Batch {
     return smooth
   }
   box(x:number,y:number,z:number,w:number,h:number,d:number,c:Tint){
-    const at=(i:number)=>v(x+(i&1?.5:-.5)*w,y+(i&2?.5:-.5)*h,z+(i&4?.5:-.5)*d)
-    const p=Array.from({length:8},(_,i)=>at(i))
-    for(const [a,b,e,f] of [[0,2,3,1],[4,5,7,6],[0,4,6,2],[1,3,7,5],[2,6,7,3],[0,1,5,4]])
-      this.quad(p[a],p[b],p[e],p[f],c)
+    bevel(this,v(x,y,z),w,h,d,c)
   }
   pipe(points:V[],r:number,c:Tint,n=6){
     for(let i=1;i<points.length;i++)this.rod(points[i-1],points[i],r,c,r,n)
@@ -161,7 +160,7 @@ function gear(b:Yard){
   b.rod(v(.436,.823,-1.967),v(.54,.842,-1.896),.023,rubber)
 }
 
-function cabin(b:Yard){
+function cabin(b:Yard,detail:boolean){
   b.plank(0,.199,-1.813,1.414,.036,2.522,17)
   for(const s of [-1,1]){
     b.box(s*.558,.378,-1.812,.312,.315,2.52,cream)
@@ -190,6 +189,15 @@ function cabin(b:Yard){
         const lo=at(a,s,.29),hi=at(a,s,.82)
         b.rod(lo,hi,.022,navy)
         b.rod(hi,at(c,s,.82),.012,steel)
+        if(detail){
+          // Glazing rubber with a raised outer lip and retaining screws.
+          for(const h of [.32,.79])b.rod(at(a,s,h),at(c,s,h),.011,rubber)
+          if(i===3)b.rod(at(c,s,.31),at(c,s,.81),.017,navy)
+          for(const h of [.28,.85])for(const t of [.06,.5,.94]){
+            const p=at(a,s,h).lerp(at(c,s,h),t)
+            b.rod(p,p.clone().add(v(s*.01,.005,0)),.008,steel)
+          }
+        }
       }
     }
   }
@@ -206,10 +214,30 @@ function cabin(b:Yard){
   b.finish=1
   b.box(0,1.116,-.171,.64,.069,.551,rubber)
   b.box(0,1.153,-.171,.551,.021,.479,slate)
+  if(detail){
+    // Separate drop boards slip into two vertical channels, below the
+    // smoked top light. The hasp spans the joint with the sliding hatch.
+    for(const s of [-1,1]){
+      b.box(.302*s,.701,-.679,.028,.538,.025,wood)
+      b.ring(.115*s,1.159,-.401,.014,.031,steel)
+      b.box(.291*s,1.151,-.161,.023,.022,.51,steel)
+      for(const y of [.493,.71,.903]){
+        b.rod(v(.345*s,y,-.68),v(.345*s,y,-.69),.009,steel)
+      }
+    }
+    b.finish=2
+    for(let i=0;i<3;i++)b.box(0,.484+i*.119,-.67,.587,.113,.025,[teak,wood,0xa76539][i])
+    b.box(0,.79,-.673,.604,.026,.032,teak)
+    b.box(0,.956,-.679,.609,.024,.03,wood)
+    b.finish=1
+    b.box(0,.97,-.696,.056,.094,.016,steel)
+    b.rod(v(0,.948,-.703),v(0,.948,-.728),.011,slate)
+    b.rod(v(-.032,.948,-.729),v(.032,.948,-.729),.008,steel)
+  }
   b.rod(v(-.12,1.19,-.401),v(.12,1.19,-.401),.012,steel)
 }
 
-function rigging(b:Yard){
+function rigging(b:Yard,detail:boolean){
   b.finish=1
   b.ring(0,.823,.63,.081,8.71,steel,.037,20)
   b.ring(0,1.565,.63,.103,.156,slate)
@@ -231,7 +259,14 @@ function rigging(b:Yard){
     b.box(s*.93,.616,.028,.056,.035,1.02,navy)
     for(const z of [-2.89,-.883,.133,1.893]){
       const p=sloopSection(z)[4]
-      b.box(s*(p.x-.109),p.y+.032,z,.067,.061,.161,steel)
+      if(detail){
+        const x=s*(p.x-.109)
+        b.box(x,p.y+.012,z,.072,.022,.181,slate)
+        for(const d of [-1,1]){
+          b.ring(x,p.y+.02,z+d*.041,.024,.052,steel,.016)
+          b.ring(x,p.y+.02,z+d*.074,.009,.008,steel)
+        }
+      }else b.box(s*(p.x-.109),p.y+.032,z,.067,.061,.161,steel)
       b.rod(v(s*(p.x-.109),p.y+.064,z-.146),v(s*(p.x-.109),p.y+.064,z+.146),.022,steel)
     }
     // Toe rail, lifelines, bow pulpit and pushpit.
@@ -242,6 +277,11 @@ function rigging(b:Yard){
       const tip=v(foot.x,p.y+.46,z)
       b.rod(foot,tip,.0154,steel)
       b.ring(foot.x,p.y,foot.z,.036,.042,slate)
+      if(detail){
+        b.ring(foot.x,p.y+.035,z,.028,.024,steel,.019)
+        b.ring(foot.x,tip.y-.019,z,.021,.029,steel,.017)
+        b.ring(foot.x,tip.y-.23,z,.02,.023,slate)
+      }
       if(last){
         const guard=z===3.28||z===-2.07
         b.rod(last,tip,guard?.015:.0054,guard?steel:carbon)
@@ -257,16 +297,37 @@ function rigging(b:Yard){
       b.ring(x,.697,z,.091,.031,navy)
       b.ring(x,.728,z,.056,.028,steel)
       b.ring(x,.756,z,.037,.009,carbon)
+      if(detail){
+        b.ring(x,.605,z,.104,.009,steel)
+        b.ring(x,.716,z,.093,.007,steel)
+        b.ring(x,.761,z,.026,.011,steel)
+        b.ring(x,.771,z,.018,.002,rubber,.017,8)
+        b.pipe([v(x,.738,z+.046),v(x,.746,z+.092),v(x+.043*s,.735,z+.091)],.009,steel)
+      }
+      // Three turns of the jib sheet around the tapered winch drum.
+      const turns=[]
+      for(let i=0;i<=54;i++){
+        const az=tau*i/18,r=.092-i*.00025
+        turns.push(v(x+r*cos(az),.634+.00095*i,z+r*sin(az)))
+      }
+      b.pipe(turns,.0088,z===-1.33?cream:red)
+      b.rod(turns[0],v(x+.039*s,.706,z-.232),.0088,z===-1.33?cream:red)
     }
+    const coil=[]
+    for(let i=0;i<=125;i++){
+      const az=tau*i/25,r=.039+i*.00056
+      coil.push(v(s*(.546+r*cos(az)),.57+.002*sin(az*3),-2.482+r*1.8*sin(az)))
+    }
+    b.pipe(coil,.0074,s<0?cream:red)
     b.pipe([v(.86*s,.646,-1.31),v(.901*s,.626,-.53),v(.92*s,.633,.75)],.009,red)
   }
   b.rod(v(-.11,1.218,3.28),v(.11,1.218,3.28),.014,steel)
 }
 
 const carbon=0x213143
-export function sloopYard(){
-  const b=new Yard(11000)
-  hull(b);gear(b);cabin(b);rigging(b);fittings(b)
+export function sloopYard(wires?:BoatLines){
+  const b=new Yard(11000,wires)
+  hull(b);gear(b);cabin(b,!!wires);rigging(b,!!wires);fittings(b)
   return b.build()
 }
 

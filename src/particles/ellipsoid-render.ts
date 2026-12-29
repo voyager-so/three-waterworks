@@ -67,12 +67,11 @@ export const ellipsoidHit=wgslFn(`fn ellipsoidHit(
   let closest=dot(dir,centre)*inv;
   let delta=dir*closest-centre;
   let h=c.w*c.w-dot(delta,delta);
-  if(h<=0.){discard;}
   let halfDepth=sqrt(max(0.,h*inv));
   let d=textureLoad(solid,vec2i(st*vec2f(textureDimensions(solid))),0);
   let obstacle=clip.w/(d+clip.z);
   let front=max(clip.x,closest-halfDepth);
   let back=min(obstacle,closest+halfDepth);
-  if(back<=front){discard;}
+  if(h<=0. || back<=front){discard;}
   return vec4f(front,-clip.z+clip.w/front,(back-front)*length(ray),sqrt(h)/c.w);
 }`)
