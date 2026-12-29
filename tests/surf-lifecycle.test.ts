@@ -1,8 +1,8 @@
-import { testRenderer as renderer } from './frame-fixtures'
+import { makeTestRenderer, testRenderer as renderer } from './frame-fixtures'
 import { Scene, Group } from 'three/webgpu'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createSurf } from '../src'
+import { createOcean, createSurf, sampleWaves } from '../src'
 
 test('surf scrub is independent of incremental time and releases its own objects',()=>{
   const scene=new Scene()
@@ -29,4 +29,23 @@ test('the shelf blends below the translucent toe at high and ultra quality',()=>
     surf.dispose()
     assert.equal(scene.children.length,0)
   }
+})
+
+test('coupling the shoreline adds one pool pass and preserves the background water clock',()=>{
+  const scene=new Scene(),surf=createSurf(scene)
+  let calls=0
+  const device=makeTestRenderer(()=>{calls++})
+  surf.update(device,0)
+  const independent=calls
+  const ocean=createOcean(scene,{style:'reef',shoreline:surf.shoreline})
+  for(const t of [.85,1.24,.85]){
+    calls=0
+    surf.update(device,t,{spray:false,swellTime:0})
+    assert.equal(calls,independent+1)
+    assert.equal(ocean.time,0)
+    assert.equal(ocean.elevation(0,1.25),sampleWaves(0,1.25,0,'reef')*.5)
+  }
+  ocean.dispose()
+  surf.dispose()
+  assert.equal(scene.children.length,0)
 })

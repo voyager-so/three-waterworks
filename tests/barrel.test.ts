@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Mesh,Scene} from 'three/webgpu'
 import {createSurfEffects} from '../src/surf-effects'
-import {spitDrift} from '../src/surf-whitewater'
+import {spitDrift} from '../src/surf-spray'
 import {barrelCamera} from '../demo/barrel'
 import {breakerProfile} from '../src/breaker-profile'
 import {profileColumn,stride} from '../src/breaker-shape'
@@ -51,9 +51,9 @@ test('the quarter-speed side view stays shoreward of the airborne lip through co
 
 test('displaced air sends a plume through the opening during the barrel ride',()=>{
   const scene=new Scene(),effects=createSurfEffects(scene)
-  const veil=scene.getObjectByName('Offshore wind and barrel mist')
+  const veil=effects.air.particles
   assert.ok(veil instanceof Mesh)
-  const birth=veil.geometry.getAttribute('airSource'),velocity=veil.geometry.getAttribute('airDrift')
+  const birth=veil.geometry.getAttribute('lipBirth'),velocity=veil.geometry.getAttribute('lipKick')
   const t=.1,eye=barrelCamera(t)
   const {wind,drag,life}=spitDrift
   let visible=0

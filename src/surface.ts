@@ -155,12 +155,13 @@ export function createSurface(
   )
   const flow=history?varying(window?history.mul(weight):history)
     :varying(window?a.yz.mul(weight):vec2(a.yz))
-  const state = displacement({
+  const shelf = displacement({
     ...(shoaling?{incident:shoalNode(shoaling,style)(planar,time)}:{}),
     ...(window?{relative}:{}),
     p: planar,t: time,uv: fract(grid),a,b: cells.element(index.add(uint(1))),
     c: cells.element(index.add(uint(size))),d: cells.element(index.add(uint(size+1))),
   }) as Node<'vec4'>
+  const state=shoreProfile?.deform?.(planar,shelf)??shelf
   // Three renders the scene with an oblique near plane at sea level. Displace
   // screen UVs along the view-space surface slope and fade off-screen samples
   // back to analytic sky rather than stretching the edge pixels.

@@ -77,12 +77,12 @@ test('legacy rescue motion, idle, disabled spray and disposal leave the borrowed
   for(let i=1;i<60;i++){
     const t=i/30
     spray.update(t,motion.update(t))
-    assert.equal(visible(),4)
+    assert.equal(visible(),3)
   }
   spray.update(2,motion.update(2),false)
   assert.equal(visible(),0)
   spray.update(2.1,forward(0))
-  assert.equal(visible(),2)
+  assert.equal(visible(),1)
   spray.update(4,forward(0))
   assert.equal(visible(),0)
   spray.dispose();spray.dispose()
@@ -91,7 +91,7 @@ test('legacy rescue motion, idle, disabled spray and disposal leave the borrowed
   sea.dispose()
 })
 
-test('the gale carries a slam sheet and runoff on each rail and respects the spray control',()=>{
+test('both rails share a single spray composite and respect the spray control',()=>{
   const scene=new Scene()
   const sea=createBluewater(scene,{size:128})
   const n=scene.children.length
@@ -99,11 +99,28 @@ test('the gale carries a slam sheet and runoff on each rail and respects the spr
   try{
     for(const enabled of [true,false,true]){
       spray.update(.1,forward(8),enabled)
-      for(const name of ['Cutter slam sheet','Cutter deck runoff']){
-        const sheets=scene.children.filter(mesh=>mesh.name===name)
-        assert.equal(sheets.length,2)
-        assert.ok(sheets.every(mesh=>mesh.visible===enabled))
-      }
+      const layers=scene.children.slice(n)
+      assert.deepEqual(layers.map(mesh=>mesh.name).sort(),['Breaking bow shoulder','Breaking bow shoulder','Spray scattering'])
+      assert.ok(layers.every(mesh=>mesh.visible===enabled))
     }
   }finally{spray.dispose();assert.equal(scene.children.length,n);sea.dispose()}
+})
+
+test('cutter capture records skipped turns without counting presentation twice',()=>{
+  const scene=new Scene(),root=new Object3D()
+  const sea=createBluewater(scene,{size:128})
+  const spray=createBowSpray(scene,root,sea.waves,sea.sky)
+  try{
+    for(let i=0;i<=120;i++){
+      const t=i/60
+      root.rotation.y=t
+      root.position.set(-6*Math.cos(t),0,6*Math.sin(t))
+      const pose={vx:6*Math.sin(t),vz:6*Math.cos(t),heading:t,impact:.5}
+      spray.record(t,pose)
+      if(i===0||i===120)spray.update(t,pose)
+      const track=spray.record(t,pose)
+      close(track.distance,6*t)
+      if(i)close(track.yaw,1)
+    }
+  }finally{spray.dispose();sea.dispose()}
 })

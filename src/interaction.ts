@@ -11,8 +11,17 @@ import { createWakeWindow } from './wake-window.js'
 import { seedFoam, carryFoam, transportTerms } from './foam-history.js'
 import { orbitalWGSL, type WaterStyle } from './waves.js'
 
-export interface BoatState { x: number; z: number; vx: number; vz: number }
+export interface BoatState {
+  x: number; z: number; vx: number; vz: number
+  /** Immersion of the +X and -X bow shoulders, each in [0,1], with +Z
+   * forward along the velocity. Defaults to full contact on both sides. */
+  bowLoad?:readonly [number,number]
+}
 export interface Rock { x: number; z: number; radius: number }
+
+// A cascade replaces the analytic inflow. Submit its localized deposit
+// before each solver tick, including ticks caught up in the same frame.
+export const packetInflows=new WeakMap<InteractionField,(renderer:WebGPURenderer,t:number)=>void>()
 
 const WIDTH = 64
 const HZ = 60
@@ -22,7 +31,7 @@ const IMPULSE_CAPACITY = 16
 // A staggered finite difference grid avoids the checkerboarding of a centred
 // gradient followed by a centred divergence. A cell owns its +x and +z fluxes.
 // The source and destination stay separate throughout each dispatch.
-const wake=wgsl(`fn wakeForcing(p:vec2f,boat:vec4f,hullScale:f32)->vec3f{
+const wake=wgsl(`fn wakeForcing(p:vec2f,boat:vec4f,hullScale:f32,load:vec2f)->vec3f{
   var v=vec2f(0.);
   var foam=0.;
   // Displace fluid outwards along the bow shoulders, then feed a narrower
@@ -38,9 +47,12 @@ const wake=wgsl(`fn wakeForcing(p:vec2f,boat:vec4f,hullScale:f32)->vec3f{
     let y = boatP.y;
     let beam = abs(y);
     let shoulder = beam - clamp(0.8-0.28*x, 0.26, 0.8);
-    let bow = exp(-1.65*(x-1.15)*(x-1.15) - 7.5*shoulder*shoulder);
+    // Reduce bow pressure and aeration together as a shoulder lifts.
+    // Behind the step the propeller jets are independent of bow trim.
+    let contact=mix(load.x,load.y,smoothstep(-.24,.24,y));
+    let bow = contact*exp(-1.65*(x-1.15)*(x-1.15) - 7.5*shoulder*shoulder);
     let jets = exp(-1.35*(x+2.38)*(x+2.38) - 8.*(beam-0.31)*(beam-0.31));
-    let chine = exp(-0.26*x*x - 13.*(shoulder-0.18)*(shoulder-0.18));
+    let chine = mix(1.,contact,smoothstep(-1.2,.54,x))*exp(-0.26*x*x - 13.*(shoulder-0.18)*(shoulder-0.18));
     let kick = (bow*11.5 + jets*3.6) * clamp(4.*y,-1.,1.);
     v += power * inverseSqrt(hullScale) * (side*kick + fwd*(4.5*bow - 6.8*jets));
     // Large hulls dwell longer over a cell. Compensate before clamping
@@ -69,7 +81,7 @@ function consume(queue:Vector4[],value:Vector4,origin?:Vector2){
 const momentumKernel = (style: WaterStyle,capacity:number,rotor:boolean,pressure?:HullPressure,shoaling?:Shoaling) => wgslFn(`
 fn waterMomentum(i: u32, n: u32, grid: vec4f, cell: vec4f, east: vec4f, north: vec4f,
   shore: f32, rockE: f32, rockN: f32, hit: vec4f, paddle: vec4f, source: vec4f, t: f32, hullScale: f32,
-  ${Array.from({length:capacity},(_,j)=>`boat${j}:vec4f`).join(",")}${rotor?",washBox:vec4f,jet:vec4f":""}${pressure?.parameters??""}${shoaling?",incident:vec3f":""}) -> vec4f {
+  ${Array.from({length:capacity},(_,j)=>`boat${j}:vec4f,load${j}:vec2f`).join(",")}${rotor?",washBox:vec4f,jet:vec4f":""}${pressure?.parameters??""}${shoaling?",incident:vec3f":""}) -> vec4f {
   let coord = vec2u(i % n, i / n);
   if (shore < 0.0 || any(coord == vec2u(0u)) || any(coord == vec2u(n-1u))) {
     return vec4f(0.);
@@ -83,7 +95,7 @@ fn waterMomentum(i: u32, n: u32, grid: vec4f, cell: vec4f, east: vec4f, north: v
   var h = cell.x;
   var foam = cell.w;
 
-  ${Array.from({length:capacity},(_,j)=>j===0&&pressure?pressure.forcing:`let forcing${j}=wakeForcing(p,boat${j},hullScale);
+  ${Array.from({length:capacity},(_,j)=>j===0&&pressure?pressure.forcing:`let forcing${j}=wakeForcing(p,boat${j},hullScale,load${j});
   v+=dt*forcing${j}.xy;
   foam+=dt*forcing${j}.z;`).join('\n  ')}
 
@@ -292,6 +304,7 @@ class InteractionField {
     if(this.window)throw Error('Moving wake windows do not support inflow')
     if(![x,z,width,intensity].every(Number.isFinite)||width<=0||intensity<0||intensity>2)
       throw new RangeError('Invalid inflow')
+    packetInflows.delete(this)
     this.source.value.set(x,z,width*.5,intensity)
   }
 
@@ -395,6 +408,7 @@ class InteractionField {
       this.clock.value += this.dt
       this.pressure?.sample(back,this.window?.origin.value)
       this.rotor?.sample(back,this.clock.value,this.window?.origin.value)
+      packetInflows.get(this)?.(renderer,this.clock.value)
       renderer.compute(this.passes)
     }
     this.slots.finish(boat)
@@ -405,6 +419,7 @@ class InteractionField {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    packetInflows.delete(this)
     this.window?.dispose()
     for (const pass of this.passes) pass.dispose()
     this.field.dispose()
@@ -452,7 +467,7 @@ function makePasses(style: WaterStyle, size: number, params: Vector4, field: Sto
   const labels=history && storage(history,'vec4')
   const bubbles=air && storage(air,'vec4')
   const momentum = momentumKernel(style,slots.capacity,!!rotor,pressure,shoaling)
-  const forcing=[...slots.uniforms,...(rotor?[rotor.bounds,rotor.jet]:[]),...(pressure?.uniforms??[])]
+  const forcing=[...slots.uniforms.flatMap((slot,j)=>[slot,slots.loads[j]]),...(rotor?[rotor.bounds,rotor.jet]:[]),...(pressure?.uniforms??[])]
   const src = storage(field, 'vec4')
   const tmp = storage(scratch, 'vec4')
   const sdf = storage(distance, 'float').toReadOnly()

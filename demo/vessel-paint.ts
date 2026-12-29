@@ -60,7 +60,7 @@ fn topsides(c:vec3f,q:vec3f,p:vec3f,n:vec3f,v:vec3f,t:f32,
     +bounce*(.22*sea+.51*sky*base);
 }`,[grain])
 
-const salt=wgslFn(`fn salt(c:vec3f,q:vec3f,p:vec3f,n:vec3f,wear:f32)->vec3f{
+const salt=wgslFn(`fn salt(c:vec3f,q:vec3f,p:vec3f,n:vec3f,wear:f32,dynamic:f32)->vec3f{
   // Bleached enamel, streaks running down from the rail, salt at
   // the load line. Attach grain to the boat as it pitches and heels.
   let uv=vec2f(q.z+.47*q.x,q.y);
@@ -68,7 +68,7 @@ const salt=wgslFn(`fn salt(c:vec3f,q:vec3f,p:vec3f,n:vec3f,wear:f32)->vec3f{
   let patches=chalk(uv*4.5);
   let runs=chalk(uv*vec2f(38.,5.)+patches*.94);
   let scale=.55*patches+.28*runs+.17*flake;
-  let film=1.-smoothstep(.04,.28,p.y+.07*(scale-.5));
+  let film=(1.-dynamic)*(1.-smoothstep(.04,.28,p.y+.07*(scale-.5)));
   let panel=abs(fract((q.y+.005*patches)*8.)-.5);
   let seams=1.-smoothstep(.005,.048,panel);
   let rust=smoothstep(.52,.86,runs)*smoothstep(.31,.74,patches);
@@ -81,6 +81,6 @@ const salt=wgslFn(`fn salt(c:vec3f,q:vec3f,p:vec3f,n:vec3f,wear:f32)->vec3f{
   return (coat+stain)*grime+vec3f(.013,.031,.038)*film*flake;
 }`,[grain])
 
-export function saltPaint(paint:MeshBasicNodeMaterial,wear:number){
-  paint.colorNode=salt(paint.colorNode!,positionGeometry,positionWorld,normalWorld,wear) as Node<'vec3'>
+export function saltPaint(paint:MeshBasicNodeMaterial,wear:number,dynamic=false){
+  paint.colorNode=salt(paint.colorNode!,positionGeometry,positionWorld,normalWorld,wear,Number(dynamic)) as Node<'vec3'>
 }

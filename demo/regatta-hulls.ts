@@ -1,7 +1,7 @@
 import {bevel,garment} from './boat-fittings'
 import {gelcoat,grain} from './vessel-paint'
 import { CatmullRomCurve3, DoubleSide, MeshBasicNodeMaterial, Vector3 as V, type Node } from 'three/webgpu'
-import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, uniform, wgslFn } from 'three/tsl'
+import { attribute, cameraPosition, mix, normalWorld, positionGeometry, positionWorld, uniform, wgslFn } from 'three/tsl'
 import { SUN } from '../src/waves'
 import { hullProfile } from './hull-profile'
 import { Batch, ShellBatch } from './assets-geometry'
@@ -26,6 +26,7 @@ function raceRib([z,w,h,k]:number[],s=1){
     at(.98,.45),at(.984,.51),at(.995,.848),at(1,.895),at(.99,.96),at(.97,1),
     v(.8*w*s,h+w*.044,z),v(.51*w*s,h+w*.067,z),v(.38*w*s,h+w*.095,z),v(0,h+w*.122,z)]
 }
+export {stations as raceStations}
 export const raceContact=hullProfile(stations.map(r=>r[0]),stations.map(r=>raceRib(r).map(p=>[p.x,p.y])))
 
 function shell(b:Racer,paint:number,accent:number,detailed:boolean){
@@ -280,7 +281,7 @@ export function raceBoat(i:number,detailed=false){
   return b.build()
 }
 
-const finish=wgslFn(`fn raceFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,a:vec3f,t:f32)->vec3f{
+const finish=wgslFn(`fn raceFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,a:vec3f,t:f32,line:f32)->vec3f{
   let view=normalize(eye-p);
   let n=select(-a,a,dot(a,view)>0.);
   let sun=normalize(vec3f(${SUN.sunset.join(',')}));
@@ -306,7 +307,7 @@ const finish=wgslFn(`fn raceFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,a:vec3f,
   let ao=(1.-.7*seat-.58*mount)*(1.-.64*collar);
   let stripe=smoothstep(.275,.32,q.y)*(1.-smoothstep(.32,.36,q.y));
   let steel=tint.b>.49 && tint.r<.42;
-  let wet=1.-smoothstep(.054,.31,q.y+.089*(salt-.5));
+  let wet=1.-smoothstep(.054,.31,line+.089*(salt-.5));
   let film=mix(coat,.139,wet)*(1.+.36*(salt-.5));
   let varnish=select(film+.49*edge,.74,steel);
   // Split the sides with a swept livery and a fine contrasting pinstripe.
@@ -318,7 +319,7 @@ const finish=wgslFn(`fn raceFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,a:vec3f,
   let dye=livery*(.86+.13*salt-.13*wet)*(1.-.28*stripe);
   let color=ao*mix(dye*(bounce+key*saturate(dot(n,sun))),sky,varnish);
   let window=mix(vec3f(.006,.011,.019),sky,.24+.6*edge)+.16*exp(-32.*abs(level));
-  let skin=topsides(color,q,p,n,view,t,mix(q.y,p.y,.33),.44,clouds,vec3f(.022,.061,.067));
+  let skin=topsides(color,q,p,n,view,t,line,.44,clouds,vec3f(.022,.061,.067));
   let shell=mix(color,skin,(1.-smoothstep(.32,.46,q.y))*smoothstep(.33,.69,abs(q.x)));
   let horizon=level+.145+.47*(q.y-.57)+.026*sin(34.*r.x+17.*r.z);
   let image=mix(vec3f(.019,.04,.072),clouds,smoothstep(-.13,.03,horizon));
@@ -326,8 +327,12 @@ const finish=wgslFn(`fn raceFinish(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,a:vec3f,
   return select(shell,visor,pane)+key*(2.21*spec+.22*rim);
 }`,[grain,gelcoat])
 
+export function raceColor(t:Node<'float'>,line:Node<'float'>){
+  return finish({t,line,p:positionWorld,q:positionGeometry,a:normalWorld,eye:cameraPosition,tint:attribute('color','vec3')}) as Node<'vec3'>
+}
+
 export function racePaint(t=uniform(0)){
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
-  material.colorNode=finish({t,p:positionWorld,q:positionGeometry,a:normalWorld,eye:cameraPosition,tint:attribute('color','vec3')}) as Node<'vec3'>
+  material.colorNode=raceColor(t,mix(positionGeometry.y,positionWorld.y,.33))
   return material
 }

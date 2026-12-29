@@ -1,14 +1,15 @@
 import {weatherFirs} from './inland-firs'
+import { rapidAxis } from '../src/river-whitewater'
 import { streamBed } from './stream-bed'
-import { loadShore } from './materials/bay-maps'
+import { loadBoulders } from './materials/bay-maps'
 import { rockBatch,shape } from './materials/bay-rock'
 import { fullResolution } from './dive-quality'
 import { createPlants, shadePlants, type Plant } from './plants'
 import {
   BackSide, BufferAttribute, type BufferGeometry, Color, DoubleSide, Mesh, MeshBasicMaterial, MeshBasicNodeMaterial, PlaneGeometry,
-  SphereGeometry, Vector3 as V, type Node, type Scene,
+  SphereGeometry, Vector3 as V, type Node, type Scene, type StorageBufferAttribute,
 } from 'three/webgpu'
-import { attribute, cameraPosition, normalWorld, positionGeometry, positionWorld, texture, wgsl, wgslFn } from 'three/tsl'
+import { attribute, cameraPosition, mix, normalWorld, positionGeometry, positionWorld, storage, texture, uint, varying, vec2, wgsl, wgslFn } from 'three/tsl'
 import { frothTexture } from '../src/spectral/froth'
 import { outcrop } from './outcrop'
 import { Batch } from './assets-geometry'
@@ -25,6 +26,7 @@ const boulders=[
   [-2.6,-9.7,.85,.94,.52],[1.6,-8,.92,.99,.4],[-3.8,-5,1.28,1.81,1.44],
   [.46,-3.8,1.54,1.86,1.66],[-1.35,-3,.82,.87,.66],[2.74,-1.2,1.11,1.26,.46],
   [-2.1,1.78,1.2,1.16,1.34],[.2,3.84,.81,1.23,.53],[3.1,4.9,1.46,1.37,1.6],
+  [.78,5.98,1.08,1.04,.81],[-1.19,5.47,1.12,.94,.98],
   [-3.6,8,1.38,1.87,1.38],[.4,10,1.16,1.36,.68],[2,14.5,1.45,1.32,1.39],
   [-1.8,16,1.02,1.11,.57],[-3.7,20,1.41,1.66,1.65],[0,23.1,1.63,1.24,1.4],
   [2.6,26.3,1.51,1.35,1.32],
@@ -60,7 +62,22 @@ function bedHeight(x:number,z:number,candidates:typeof boulders) {
       rock=max(rock,b.h*(1-radius**3)**2*(top-notch))
     }
   }
-  return grade(z)+bank+gain*gravel+rock
+  // Scoured steps across the thalweg. The rounded approach and steep
+  // downstream edge accelerate a sheet into the deeper water below.
+  function step(cx:number,cz:number,span:number,height:number,skew:number){
+    // Outside the longest approach plus skew and both lip offsets the
+    // kernel is exactly zero. Skip its trigonometry on the rest of the bed.
+    if(abs(z-cz)>2.1+abs(skew)+.17+.09)return 0
+    const u=(x-cx)/span
+    if(abs(u)>=1)return 0
+    const lip=z-cz-skew*u-.17*sin(2.1*x)-.09*cos(4.8*x)
+    const v=lip/(lip>0?.76:2.1)
+    return height*max(0,1-u**4)**2*max(0,1-v*v)**2
+  }
+  const sill=max(step(-2,-8.3,3.1,.7,-.85),step(2.6,-2.1,2.9,.75,.61),
+    step(2.6,.95,2.4,.71,-.62),step(3.18,4.21,3.29,.75,.53),
+    step(2.1,6.79,1.52,.27,-.28))
+  return grade(z)+bank+gain*gravel+max(sill,rock)
 }
 
 // Beyond the simulated channel, continue the banks into a winding ravine
@@ -101,21 +118,25 @@ const air=wgslFn(`fn autumnSky(p:vec3f,eye:vec3f)->vec3f{
   return mix(sky,vec3f(1.72,1.05,.68),wisp*.62)+glow;
 }`,[textureNoise])
 
-const bedColor=wgslFn(`fn gravelBed(p:vec3f,n:vec3f,eye:vec3f,occlusion:f32,map:texture_2d<f32>,smp:sampler)->vec3f {
+const bedColor=wgslFn(`fn gravelBed(p:vec3f,n:vec3f,eye:vec3f,occlusion:f32,film:f32,map:texture_2d<f32>,smp:sampler)->vec3f {
   let a=mineral(p*.13,n,map,smp);
   let b=mineral(p*.72,n,map,smp);
   let c=mineral(p*3.48,n,map,smp);
   let level=p.y-1.5+p.z*(3./64.);
   let channel=abs(p.x-3.9*sin(.14*p.z+.45));
   let above=level+.19*(b.g-.5)+.073*(c.r-.5);
-  let wet=1.-smoothstep(1.09,1.23,above);
+  let stain=smoothstep(.042,.57,film+.29*(c.r-.5));
+  let wet=max(stain,1.-smoothstep(.89,1.16,above));
   let normal=normalize(n+.34*vec3f(b.r-.5,c.g-.5,c.r-.5));
   let sun=normalize(vec3f(-.45,.34,-.83));
   let shade=smoothstep(.41,.88,valleyNoise(.46*p.xz+vec2f(.27,.65)*p.y)+.31*a.r);
   let diffuse=max(0.,dot(normal,sun))*(.38+shade*.94);
   let light=vec3f(.39,.43,.54)*(.64+.36*normal.y)+vec3f(2.18,1.4,.54)*diffuse;
   let moss=smoothstep(1.06,1.53,above)*smoothstep(.41,.78,.43*a.g+.32*b.r+.25*c.g+.16*n.y);
-  let rock=vec3f(.244,.226,.204)*mix(vec3f(.96),bedding(p,a,b,c),.78);
+  let strata=bedding(p,a,b,c);
+  let joint=.47+.53*smoothstep(.08,.28,abs(sin(12.*p.y+4.3*p.x-2.9*p.z+1.6*a.r+.51*b.g)));
+  let relief=mix(1.,joint*(.58+1.02*c.g),stain);
+  let rock=vec3f(.244,.226,.204)*mix(vec3f(.96),strata,.94)*relief;
   let stone=mix(rock,vec3f(.14,.184,.036)*(.23+1.54*c.r),moss);
   let pebbles=textureSample(map,smp,p.xz*.53);
   let gravel=vec3f(.31,.228,.158)*(.37+.58*b.g+.68*c.r-.49*pebbles.b+.34*pebbles.a);
@@ -125,7 +146,10 @@ const bedColor=wgslFn(`fn gravelBed(p:vec3f,n:vec3f,eye:vec3f,occlusion:f32,map:
   let bed=mix(bank,turf,leaf)*light*occlusion;
   let gloss=pow(saturate(dot(reflect(normalize(p-eye),normal),sun)),38.);
   let sheen=pow(1.-saturate(dot(normalize(eye-p),normal)),4.)*.085;
-  return valleyHaze(p,eye,bed*(1.-.57*wet)+wet*(gloss*.41+sheen+.009));
+  let reflection=reflect(normalize(p-eye),normal);
+  let slick=stain*smoothstep(.74,1.12,level)*smoothstep(-.16,.29,reflection.y);
+  let sky=vec3f(.09,.14,.18)+vec3f(.72,.45,.19)*pow(saturate(dot(reflection,sun)),12.);
+  return valleyHaze(p,eye,bed*(1.-.62*wet)+wet*(gloss*.53+sheen+.009)+sky*slick*(.27+2.1*sheen));
 }`,[textureNoise,outcrop])
 
 const canopy=wgslFn(`fn valleyLand(p:vec3f,eye:vec3f,tint:vec3f,map:texture_2d<f32>,smp:sampler)->vec3f{
@@ -146,19 +170,45 @@ const canopy=wgslFn(`fn valleyLand(p:vec3f,eye:vec3f,tint:vec3f,map:texture_2d<f
   return valleyHaze(p,eye,shaded);
 }`,[textureNoise,outcrop])
 
-function valleyBed(map:ReturnType<typeof texture>,shade:Float32Array) {
-  // 12.5cm tessellation in the playable area, sparse beyond the banks.
-  const geometry=new PlaneGeometry(30,72,240,576).rotateX(-Math.PI/2)
+// Interpolate the recent wet front onto the finer rock mesh. Include a
+// narrow splash margin so the stain extends above the still-water line.
+function stain(field:StorageBufferAttribute){
+  const wet=storage(field,'float').toReadOnly()
+  const st=positionGeometry.xz.mul(4).add(vec2(63.5,127.5)).clamp(vec2(0),vec2(126.999,254.999))
+  const i=uint(st.y).mul(uint(128)).add(uint(st.x))
+  const sum=wet.element(i).add(wet.element(i.add(uint(1))))
+    .add(wet.element(i.add(uint(128)))).add(wet.element(i.add(uint(129))))
+  return varying(sum.mul(.25))
+}
+
+function valleyBed(map:ReturnType<typeof texture>,shade:Float32Array,wetness?:StorageBufferAttribute) {
+  // Subdivide the submerged ledges, retaining all original vertices.
+  // Interpolate contact shadows from the original 12.5 cm terrain grid.
+  const columns=rapidAxis(241,120+8*3.5,19,2)
+  const rows=rapidAxis(577,288+8*5.5,14,2)
+  const width=columns.length
+  const geometry=new PlaneGeometry(30,72,width-1,rows.length-1).rotateX(-Math.PI/2)
+  const shadow=new Float32Array(width*rows.length)
   const p=geometry.attributes.position
   const extend=(u:number,limit:number)=>u+Math.sign(u)*max(abs(u)-limit,0)**2*2
   // The entire row shares the same downstream station. Cull boulders
   // once per row using the exact support interval from bedHeight.
-  for(let row=0;row<p.count;row+=241){
-    const z=extend(p.getZ(row),32)
+  for(let row=0;row<rows.length;row++){
+    const v=rows[row]
+    const z=extend(v/8-36,32)
     const candidates=boulders.filter(b=>abs(z-b.z)<=b.rz)
-    for(let i=row;i<row+241;i++){
-      const x=extend(p.getX(i),11)
-      p.setXYZ(i,x,elevation(x,z,candidates),z)
+    for(let col=0;col<width;col++){
+      const i=row*width+col,u=columns[col]
+      const x=extend(u/8-15,11)
+      const a=Math.floor(v)*241,b=Math.ceil(v)*241
+      const l=Math.floor(u),r=Math.ceil(u)
+      shadow[i]=.25*(shade[a+l]+shade[a+r]+shade[b+l]+shade[b+r])
+      const y=elevation(x,z,candidates)
+      // Small strata break up the shoulders of the low, submerged ribs.
+      // Cut into the stone, leaving the solver and camera clearance intact.
+      const rock=max(0,min(1,(y-grade(z)-.47)*5))*max(0,min(1,(1.12-y+grade(z))*5))
+      const fold=sin(13*x+7*z)+.71*cos(6*x-14*z)
+      p.setXYZ(i,x,y-rock*(.042+.025*fold),z)
     }
   }
   // Use opposite neighbours so the diagonal of a bed cell doesn't
@@ -166,16 +216,16 @@ function valleyBed(map:ReturnType<typeof texture>,shade:Float32Array) {
   const normals=geometry.attributes.normal
   const normal=new V()
   for(let i=0;i<p.count;i++){
-    const l=i%241?i-1:i,r=i%241<240?i+1:i
-    const u=i>=241?i-241:i,d=i<p.count-241?i+241:i
+    const l=i%width?i-1:i,r=i%width<width-1?i+1:i
+    const u=i>=width?i-width:i,d=i<p.count-width?i+width:i
     normal.set((p.getY(l)-p.getY(r))/(p.getX(r)-p.getX(l)),1,
       (p.getY(u)-p.getY(d))/(p.getZ(d)-p.getZ(u))).normalize()
     normals.setXYZ(i,normal.x,normal.y,normal.z)
   }
-  geometry.setAttribute('shade',new BufferAttribute(shade,1))
+  geometry.setAttribute('shade',new BufferAttribute(shadow,1))
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
   material.colorNode=bedColor({p:positionWorld,n:normalWorld,eye:cameraPosition,
-    occlusion:attribute('shade','float'),map,smp:map}) as Node<'vec3'>
+    occlusion:attribute('shade','float'),film:wetness?stain(wetness):0,map,smp:map}) as Node<'vec3'>
   return new Mesh(geometry,material)
 }
 
@@ -409,7 +459,7 @@ export function indexCanopy(g:BufferGeometry){
   g.setIndex(new BufferAttribute(ids,1))
 }
 
-export function createRiverTerrain(scene:Scene){
+export function createRiverTerrain(scene:Scene,wetness?:StorageBufferAttribute){
   const skyMat=new MeshBasicNodeMaterial({side:BackSide,depthWrite:false})
   skyMat.positionNode=positionGeometry.add(cameraPosition)
   skyMat.colorNode=air({p:positionWorld,eye:cameraPosition}) as Node<'vec3'>
@@ -428,7 +478,7 @@ export function createRiverTerrain(scene:Scene){
   land.add(plates)
   // Keep the same dry-bank envelopes and clearance on the compact tier.
   // The outer apron is buried in the sloping bank on every side.
-  const scans=fullResolution(true)?loadShore(({rock,farRock},maps)=>{
+  const scans=fullResolution(true)?loadBoulders(({rock,farRock},maps)=>{
     const chunks=ledges.map(({p,r,height,angle})=>shape(abs(p.z)<16?rock:farRock,q=>{
       const u=q.x-.18,v=q.z+.19
       const x=p.x+r*.76*(cos(angle)*u-sin(angle)*v)
@@ -440,7 +490,7 @@ export function createRiverTerrain(scene:Scene){
       const crest=p.y+thickness*(1.45*q.y-.67)
       q.set(x,min(crest,local+thickness*(q.y*1.56-.69)),z)
     }))
-    const rocks=rockBatch(chunks,maps,2)
+    const rocks=rockBatch(chunks,maps,0)
     land.add(rocks)
     plates.visible=false
     return ()=>{
@@ -449,14 +499,25 @@ export function createRiverTerrain(scene:Scene){
       rocks.material.dispose()
     }
   }):undefined
-  const bed=valleyBed(map,shadow)
+  const bed=valleyBed(map,shadow,wetness)
+  const stone=bed.material.colorNode as Node<'vec3'>
   const gravel=fullResolution(true)?streamBed(bed.material,2.45,3/64):undefined
+  // Keep the bank and pool gravel, but never wrap its planar texture
+  // across the shoulders of a low rock just below the mean water line.
+  const bedReady=gravel?.ready.then(()=>{
+    const p=positionWorld
+    const channel=p.x.sub(p.z.mul(.14).add(.45).sin().mul(3.9)).abs()
+    const shoulder=p.y.add(p.z.mul(3/64)).smoothstep(1.76,2.06)
+    const weight=channel.smoothstep(3.8,4.65).oneMinus().mul(shoulder)
+    bed.material.colorNode=mix(bed.material.colorNode as Node<'vec3'>,stone,weight)
+    bed.material.needsUpdate=true
+  })
   const range=new Mesh(mountains(),new MeshBasicMaterial({vertexColors:true,side:DoubleSide}))
   const objects=[sky,bed,land,range]
   scene.add(...objects)
   indexCanopy(land.geometry)
   return {
-    ready:Promise.all([trees.ready,scans?.ready,gravel?.ready]).then(()=>{}),
+    ready:Promise.all([trees.ready,scans?.ready,bedReady]).then(()=>{}),
     update(t:number){trees.update(t);gravel?.update(t)},
     cameraFloor:(x:number,z:number)=>max(grade(z)+1.18,elevation(x,z)+.47,floor(x,z)),
     dispose(){

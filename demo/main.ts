@@ -1,3 +1,6 @@
+import {preloadStudy} from './preload'
+import {prepare} from './prepare'
+import {loadTiming} from './load-timing'
 import {createFinish} from './finish'
 import {viewerQuality} from './viewer-quality'
 import {flumeLayouts} from './flume-plan'
@@ -16,14 +19,16 @@ import { pickSurface } from './pick'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { SkyStyle } from '../src'
 import { BREAKER_PERIOD, breakerProfile } from '../src/breaker-profile'
-import { createRuntime, type Runtime } from './runtime'
-import { studies } from './studies'
-import {detectWaterCapabilities} from '../src/webgl/capabilities'
-import {showWaterPoster} from './water-poster'
+import type {Runtime} from './runtime'
+import {assemble,loadRuntime,type Builders} from './load-runtime'
+import { studies } from './catalog'
+import type {WaterCapabilities} from '../src/webgl/capabilities'
+import {posterTime,showWaterPoster,revealWater} from './water-poster'
 
 const el=<T extends HTMLElement=HTMLElement>(css:string)=>document.querySelector<T>(css)!
 const state=el('#state'), canvas=el<HTMLCanvasElement>('canvas')
 const params=new URLSearchParams(location.search)
+let timing:ReturnType<typeof loadTiming>|undefined
 const initialStudy=params.get('scene')??'coast'
 const explore=destination(initialStudy,params.get('mode'))
 const embed=params.get('embed')==='1'
@@ -110,7 +115,8 @@ async function fallback(reason:string,allowLive=true){
   const {presentUnsupported}=await import('./unsupported')
   presentUnsupported(substitute,params,studies,reason,allowLive)
 }
-async function init(){
+async function init(modules?:Builders,prepared?:Promise<void>){
+  state.textContent='Starting WebGPU…'
   const renderer=new WebGPURenderer({canvas,antialias:true,powerPreference:'high-performance'})
   renderer.toneMapping=ACESFilmicToneMapping
   await renderer.init()
@@ -162,20 +168,36 @@ async function init(){
   }
   resize()
   window.addEventListener('resize',resize)
+  timing?.attach(renderer,gpu,quality.level)
+  let active=false,ready=false
   let runtime:Runtime, detachGrab:(()=>void)|undefined
   releaseWebGPU=()=>{
     window.removeEventListener('resize',resize)
     controls.dispose()
-    detachGrab?.()
-    runtime?.dispose()
+    release()
     finish.dispose()
     renderer.dispose()
   }
   const manual=import.meta.env.DEV && params.has('manual')
+  const first=Math.max(0,studies.findIndex(s=>s.id===initialStudy))
+  const high=(id:string)=>quality.level==='high'&&quality.options(id).spacing===undefined
+  let builders=modules??await loadRuntime(studies[first].id,high(studies[first].id))
+  if(unsupported)return
+  let changing=false,serial=0,target=first
+  function release(){
+    if(!active)return
+    active=false
+    detachGrab?.()
+    detachGrab=undefined
+    helm?.detach()
+    timing?.stop()
+    runtime.dispose()
+  }
   let stopped=manual
   let phaseOffset=0
   const phase=el<HTMLInputElement>('#phase')
   phase.oninput=()=>{
+    if(changing)return
     if(!stopped)toggle()
     // Seek the crest, airborne effects and swash only. Preserve interactive impulses.
     phaseOffset+=(phase.valueAsNumber-breakerProfile(0,runtime.time+phaseOffset).phase)*BREAKER_PERIOD
@@ -191,8 +213,7 @@ async function init(){
   if(manual){stopped=false;toggle()}
   let explorer:ReturnType<typeof createExplorer>|undefined
   const sample=explore?bindInput(canvas,()=>{
-    load(current)
-    draw()
+    change(current)
   },()=>{
     const home=new URL('../',location.href)
     if(!embed&&location.pathname.endsWith('/scenes/')&&document.referrer===home.href){
@@ -259,15 +280,19 @@ async function init(){
     wake.parentElement!.firstChild!.textContent=id==='night'?'Hull and paddles':id==='ford'?'Vehicle drag':id==='airlift'?'Rotor wash':'Boat wake'
     wake.parentElement!.hidden=!available.wake
     glow.parentElement!.hidden=id!=='night'
-    detachGrab?.()
     foamControl.parentElement!.hidden=spray.parentElement!.hidden=id==='flume'||id==='tank'||id==='ballast'
     el('#restart').hidden=id!=='flume'&&id!=='tank'&&id!=='ballast'&&id!=='flood'&&id!=='beacon'&&id!=='ford'
     el('#restart').textContent=game?'Repeat drop':id==='flume'?'Restart surge':id==='ford'?'Restart crossing':id==='beacon'?'Restart storm':id==='flood'?'Drain and restart':id==='ballast'?'Reset ballast':'Restart dam break'
-    runtime?.dispose()
+    release()
     quality.reset()
     const {water,spacing,reflections,transmission}=quality.options(id)
     if(available.sky)water.storm=sky.value==='storm'&&quality.level==='high'
-    runtime=createRuntime(scene,id,transmission,reflections,{
+    if(!manual){
+      state.textContent='Building '+name+'…'
+      if(runtime||!prepared)preloadStudy(id,quality.level==='high')
+    }
+    const build=timing?performance.now():0
+    runtime=assemble(builders,scene,id,transmission,reflections,{
       highQuality:quality.level==='high',
       hullContact:quality.level==='high'&&!(import.meta.env.DEV&&params.get('contact')==='off'),
       explore:!!explore,
@@ -275,13 +300,20 @@ async function init(){
       flow:discharge(),layout:selectedLayout(),anisotropy:fit.value==='sheet',bounce:game&&experiment.value==='gpu'?'gpu':game,
       water,shoaling:id==='reef'&&shoaling.checked,
     })
+    active=true
+    timing?.build(build)
+    ready=!runtime.ready
     const loaded=runtime
     loaded.ready?.then(()=>{
-      if(runtime!==loaded)return
+      if(runtime!==loaded||!active)return
+      ready=true
+      // Late assets only need a redraw. A document transition here can
+      // replace the entire viewer, including its controls, with a blank snapshot.
+      if(!manual&&canvas.dataset.ready)state.hidden=true
       invalidate()
       // A manual caller may own the renderer across an async readback.
       if(manual&&canvas.dataset.ready&&!renderer.getRenderTarget())draw()
-    },fail)
+    },error=>{if(runtime===loaded&&active)fail(error)})
     detachGrab=runtime.grab?bindGrab(canvas,camera,runtime.grab):undefined
     helm?.attach(runtime)
     if(explore)explorer=createExplorer(explore,runtime)
@@ -297,12 +329,17 @@ async function init(){
     }
     el('#count').textContent='WATER STUDY   /   '+String(current+1).padStart(2,'0')
   }
-  load(Math.max(0,studies.findIndex(s=>s.id===initialStudy)),initialPreset.camera)
+  // Preload assets while the worker finishes. Constructing the scene earlier
+  // would trigger duplicate generation on the main thread.
+  if(prepared){
+    if(!manual)preloadStudy(studies[first].id,quality.level==='high')
+    state.textContent='Preparing scene…'
+    await prepared
+    if(unsupported)return
+  }
+  load(first,initialPreset.camera)
   function rebuildQuality(){
-    const mode=cameraMode.value
-    load(current,mode)
-    cameraMode.value=mode
-    draw()
+    change(target,cameraMode.value)
   }
   el('#quality').onchange=()=>{
     quality.choose()
@@ -321,7 +358,8 @@ async function init(){
       finish.render(camera,studies[current].id,sky.value,draw,runtime.sunDepth)
     }else draw()
   }
-  function draw(){
+  function update(){
+    const warm=timing?.pending?performance.now():0
     const foam=el<HTMLInputElement>('#foam').valueAsNumber
     const sceneTime=runtime.time+phaseOffset
     if(studies[current].id==='surf' && document.activeElement!==phase)
@@ -335,23 +373,89 @@ async function init(){
     helm?.display()
     if(explorer)explorer.place(camera)
     else rig.place(studies[current].id,cameraMode.value,runtime,phaseOffset)
+    if(warm)timing?.warm(warm)
+  }
+  function render(){
     present(()=>{
       if(runtime.render)runtime.render(renderer,camera)
       else renderer.render(scene,camera)
     })
+    timing?.frame(gpu,ready)
     dirty=false
+  }
+  function draw(){
+    update()
+    render()
   }
   function advance(dt:number){
     runtime.viewMode?.(cameraMode.value)
     if(explorer)explorer.advance(dt,sample!,()=>runtime.step(renderer,1/60,wake.checked,discharge(),camera))
     else runtime.step(renderer,dt,wake.checked,discharge(),camera)
   }
-  function change(i:number){
-    load(i)
-    saveSettings()
-    draw()
+  async function reveal(loaded:Runtime){
+    await gpu.queue.onSubmittedWorkDone()
+    if(!active||runtime!==loaded||unsupported)return
+    revealWater()
+    state.hidden=ready
+    state.textContent='Loading detail…'
+  }
+  function change(i:number,mode?:string){
+    target=(i+studies.length)%studies.length
+    if(manual){
+      load(target,mode)
+      if(mode)cameraMode.value=mode
+      saveSettings()
+      draw()
+      return
+    }
+    const turn=++serial
+    const {id,name}=studies[target]
+    const stale=()=>turn!==serial||unsupported
+    async function switchTo(){
+      const start=params.has('timing')?performance.now():0
+      changing=true
+      release()
+      if(timing){
+        el('#timing').remove()
+        timing=undefined
+      }
+      delete canvas.dataset.ready
+      menu.value=id
+      const poster=showWaterPoster(id,name)
+      const painted=start?posterTime(poster):undefined
+      state.hidden=false
+      state.textContent='Loading '+name+'…'
+      // Let the selection and poster paint before constructing the new scene.
+      const [next]=await Promise.all([loadRuntime(id,high(id)),prepare(id,quality.level==='high',!!painted),
+        new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))])
+      if(stale())return
+      if(painted){
+        timing=loadTiming(start)
+        timing.attach(renderer,gpu,quality.level)
+        void painted.then(timing.painted)
+      }
+      builders=next
+      load(target,mode)
+      if(mode)cameraMode.value=mode
+      saveSettings()
+      if(runtime.preview)await runtime.preview
+      if(stale())return
+      await new Promise(requestAnimationFrame)
+      if(stale())return
+      update()
+      // Give input a turn between the initial simulation and render passes.
+      await new Promise(requestAnimationFrame)
+      if(stale())return
+      render()
+      changing=false
+      last=performance.now()
+      canvas.dataset.ready='yes'
+      await reveal(runtime)
+    }
+    void switchTo().catch(error=>{if(!stale())fail(error)})
   }
   launch.onclick=()=>{
+    if(!active)return
     runtime.bounce?.launch(discharge())
     invalidate()
     if(manual)draw()
@@ -359,8 +463,8 @@ async function init(){
   el('#restart').onclick=()=>change(current)
   shoaling.onchange=experiment.onchange=fit.onchange=layout.onchange=()=>change(current)
   menu.onchange=()=>change(menu.selectedIndex)
-  el('#next').onclick=()=>change(current+1)
-  el('#prev').onclick=()=>change(current-1)
+  el('#next').onclick=()=>change(target+1)
+  el('#prev').onclick=()=>change(target-1)
   rain.oninput=()=>runtime.rain?.setIntensity(rain.valueAsNumber)
   lightning.onchange=()=>runtime.rain?.setLightning(lightning.checked)
   pause.onclick=toggle
@@ -371,7 +475,7 @@ async function init(){
   el('#reset').onclick=()=>{reset();saveSettings()}
   cameraMode.onchange=()=>{if(cameraMode.value==='orbit')reset()}
   window.addEventListener('keydown',e=>{
-    if(unsupported||explore||e.target!==document.body)return
+    if(unsupported||explore||e.target!==document.body||!document.body.dataset.waterBackend)return
     if(studies[current].id==='flood'&&e.code==='KeyG'&&!e.repeat){
       flow.valueAsNumber=flow.valueAsNumber===.25?1.5:.25
       gateLabel()
@@ -379,15 +483,15 @@ async function init(){
       invalidate()
     }
     if(e.code==='Space'){e.preventDefault();toggle()}
-    if(!embed&&e.code==='ArrowRight')change(current+1)
-    if(!embed&&e.code==='ArrowLeft')change(current-1)
+    if(!embed&&e.code==='ArrowRight')change(target+1)
+    if(!embed&&e.code==='ArrowLeft')change(target-1)
     if(e.code==='KeyH')el('#ui').hidden=!el('#ui').hidden
   })
   const start=new Vector2(), pointer=new Vector2(), ray=new Raycaster()
   const hit=new Vector3()
   canvas.addEventListener('pointerdown',e=>start.set(e.clientX,e.clientY))
   canvas.addEventListener('pointerup',e=>{
-    if(explorer||runtime.grab||start.distanceTo(pointer.set(e.clientX,e.clientY))>5)return
+    if(!active||changing||explorer||runtime.grab||start.distanceTo(pointer.set(e.clientX,e.clientY))>5)return
     ray.setFromCamera(pointer.set(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera)
     if(!runtime.pickSolid?.(ray,hit)&&!pickSurface(ray.ray,runtime.elevation,hit))return
     runtime.splash(hit.x,hit.z,1.4)
@@ -463,8 +567,19 @@ async function init(){
   }})
   if(params.has('clean'))el('#ui').hidden=true
   let last=performance.now(), startFPS=last, frames=0
+  if(!manual){
+    if(runtime!.preview){
+      state.textContent='Loading hull…'
+      try{await runtime!.preview}
+      catch(error){if(!serial)throw error}
+    }
+    if(!serial)state.textContent='Starting water…'
+    await new Promise(requestAnimationFrame)
+    if(unsupported)return
+  }
   function loop(now:number){
     if(unsupported)return
+    if(changing){requestAnimationFrame(loop);return}
     if(!stopped){
       const id=studies[current].id
       // A late particle frame must not make the next one pay for every
@@ -489,24 +604,32 @@ async function init(){
     frames++
     if(!manual)requestAnimationFrame(loop)
   }
-  state.hidden=true
+  document.body.dataset.waterBackend='webgpu'
+  if(serial){
+    // A switch took ownership while the first model was downloading.
+    requestAnimationFrame(loop)
+    return
+  }
+  last=startFPS=performance.now()
   loop(last)
   canvas.dataset.ready='yes'
-  document.body.dataset.waterBackend='webgpu'
-  el('#preview').hidden=true
+  if(manual){
+    state.hidden=true
+    el('#preview').hidden=true
+  }else await reveal(runtime!)
 }
-async function start(){
-  const first=studies.find(s=>s.id===initialStudy)??studies[0]
-  showWaterPoster(first.id,first.name)
-  const capability=await detectWaterCapabilities()
+export async function start(capability:WaterCapabilities,modules?:Builders,painted?:Promise<number>,prepared?:Promise<void>){
+  if(painted&&capability.backend==='webgpu'){
+    timing=loadTiming()
+    void painted.then(timing.painted)
+  }
   if(capability.backend!=='webgpu'){
     await fallback(capability.reason,capability.backend==='webgl2')
     return
   }
-  try{await init()}
+  try{await init(modules,prepared)}
   catch(error){
     console.warn('WebGPU water could not start.',error)
     await fallback('WebGPU water could not start.')
   }
 }
-start().catch(fail)

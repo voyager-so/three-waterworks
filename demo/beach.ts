@@ -3,8 +3,9 @@ import {
   MeshBasicNodeMaterial,PlaneGeometry,type Node,type Scene,Color,Vector3,InstancedMesh,Object3D,DoubleSide,
 } from 'three/webgpu'
 import { attribute,cameraPosition,positionWorld,wgslFn,texture,uv,normalWorld,uniform } from 'three/tsl'
+import {islandPositions,islandCache} from './relief'
 import {loadGrains} from './materials/bay-maps'
-import { swashFront } from '../src/swash'
+import { swashColumn } from '../src/swash'
 import {createPlants,type Plant} from './plants'
 import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js'
 
@@ -24,17 +25,12 @@ function islands(scene:Scene){
     return mix(rock,mist,1.-exp(-d*.0022-.19*exp(-max(0.,p.y)*.18)));
   }`)
   material.colorNode=haze({p:positionWorld,n:normalWorld,light:uniform(sun)}) as Node<'vec3'>
-  const ranges=[[-486,-126,227,34,.42],[-697,-311,321,75,.28],[313,-95,178,28,2.9],[574,-240,251,51,2.8],[144,79,61,16,2.97],[268,103,139,33,2.84]]
-  const meshes=ranges.map(([x,z,w,h,a])=>{
-    const g=new PlaneGeometry(2,2,400,24)
-    const p=g.attributes.position
-    for(let i=0;i<p.count;i++){
-      const u=p.getX(i),v=p.getY(i),l=w*u,r=h*v
-      const crag=noise.noise(l*.019,r*.026,a)*.37+noise.noise(l*.062,r*.054,a)*.14+
-        noise.noise(l*.182,r*.18,a)*.064+noise.noise(l*.63,r*.57,a)*.027
-      const y=h*(.85-1.38*Math.abs(v)-.91*u*u+crag)-2
-      p.setXYZ(i,x+l*Math.sin(a)+r*Math.cos(a),y,z+l*Math.cos(a)-r*Math.sin(a))
-    }
+  const positions=islandCache.positions??=islandPositions(noise)
+  const grid=new PlaneGeometry(2,2,400,24)
+  const meshes=positions.map(points=>{
+    const g=new BufferGeometry()
+    g.setIndex(grid.index)
+    g.setAttribute('position',new BufferAttribute(points,3))
     g.computeVertexNormals()
     const mesh=new Mesh(g,material)
     scene.add(mesh)
@@ -215,7 +211,7 @@ export function createBeach(scene:Scene,high=true){
   function bank(x:number,z:number){
     const inland=rise(10,16,z)
     const side=rise(26.2,32,Math.abs(x))*(1-.27*inland)
-    const hill=.46+.83*noise.noise(.16*x,.18*z,1)+.29*noise.noise(.52*x,.52*z,2)
+    const hill=inland===0?0:.46+.83*noise.noise(.16*x,.18*z,1)+.29*noise.noise(.52*x,.52*z,2)
     return .16*(z-6)-3*side+inland*hill-5*rise(18,20,z)
   }
   const roots:Plant[]=[]
@@ -249,6 +245,7 @@ export function createBeach(scene:Scene,high=true){
   const beach=new Mesh(ground,material)
   beach.renderOrder=-1
   scene.add(beach)
+  const columns=Array.from({length:n+1},(_,i)=>swashColumn(vertices.getX(i)))
   let last=NaN
   function update(t:number) {
     if(last===t)return
@@ -258,8 +255,8 @@ export function createBeach(scene:Scene,high=true){
     for(let i=0;i<=n;i++){
       const x=vertices.getX(i)
       if(Math.abs(x)>26.2)continue
-      const line=swashFront(x,t)
-      const trail=Math.max(line,swashFront(x,t-.54),swashFront(x,t-1.08)-.22,swashFront(x,t-1.62)-.6)
+      const front=columns[i],line=front(t)
+      const trail=Math.max(line,front(t-.54),front(t-1.08)-.22,front(t-1.62)-.6)
       fronts.setXY(i,line,trail)
     }
     // Each row has the same X coordinates. Copy the evaluated run-up in bulk.

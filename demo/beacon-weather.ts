@@ -74,7 +74,8 @@ const stone=`fn skerryStone(p:vec3f,eye:vec3f,n:vec3f,t:f32,sun:vec3f,wet:f32)->
   let view=normalize(eye-p);
   let normal=normalize(n+vec3f(.08*strata,0.,.11*(weathered-.65)));
   let key=towerSun(p,sun)*max(0.,dot(normal,sun));
-  let puddle=max(wet,1.-smoothstep(-.08,1.45,p.y));
+  let channels=smoothstep(.14,.69,wet+.19*streak-.1);
+  let puddle=max(mix(wet,channels,wall),1.-smoothstep(-.08,1.45,p.y));
   let base=mix(slate,concrete,platform)*mix(1.,.36,puddle);
   let ray=reflect(-view,normal);
   let sheen=.021+mix(.6,.24,platform)*pow(1.-saturate(dot(view,normal)),5.);
@@ -224,7 +225,10 @@ function foundation(){
     const [r,y]=profile[j],a=2*Math.PI*i/n
     const x=towerX+r*Math.cos(a),z=r*Math.sin(a),k=grid+j*n+i
     positions.setXYZ(k,x,y,z)
-    cells[k]=Math.floor(z/dx+height/2)*width+Math.floor(x/dx+width/2)
+    // Wall blocks drain from the last cells on top of the coping.
+    const radius=Math.min(r,platformRadius-.24)
+    const u=towerX+radius*Math.cos(a),v=radius*Math.sin(a)
+    cells[k]=Math.floor(v/dx+height/2)*width+Math.floor(u/dx+width/2)
     const next=grid+j*n+(i+1)%n
     if(j)quad(k-n,k,next-n,next)
   }

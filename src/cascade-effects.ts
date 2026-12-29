@@ -3,13 +3,15 @@ import {
   PlaneGeometry, Vector4, type Node, type Scene,
 } from 'three/webgpu'
 import {
-  attribute, cameraPosition, cameraWorldMatrix, positionGeometry, positionWorld, uniform, uv,
-  varying, vec3, texture, texture3D, wgsl, wgslFn,
+  attribute, instanceIndex, storage, uint, cameraProjectionMatrix, cameraWorldMatrix, screenUV,
+  positionGeometry, positionWorld, uniform, uv, varying, vec2, vec3, texture, texture3D, wgsl, wgslFn,
 } from 'three/tsl'
-import { noiseVolume } from './noise-volume.js'
+import { history, landingMap, type LandingMap } from './cascade-landing.js'
+import { bins, hz } from './cascade-launch.js'
 import { swashTexture } from './coast/swash.js'
 import { bindLighting, lightSpray } from './lighting.js'
-import { impactKernel } from './impact-spray.js'
+import { flight, sprayCloud, sprayParticles } from './spray-cloud.js'
+import { noiseVolume } from './noise-volume.js'
 import { cascadeConfig, impactZ, type CascadeSettings } from './cascade-config.js'
 
 // x: width/2, y: fall speed as a fraction of a ten-metre drop, z: flow,
@@ -29,31 +31,26 @@ fn poolNoise(q:vec2f)->f32{
 }
 `)
 
-const boil=wgslFn(`fn cascadeBoil(q:vec3f,t:f32,control:vec4f)->vec3f{
+// Fresh entrainment lifts a roller for about an eighth of a second.
+// The longer-lived film travels with the diverging surface current.
+const boil=wgslFn(`fn cascadeBoil(q:vec3f,t:f32,water:vec4f)->vec3f{
   let p=q.xz;
-  let spread=poolNoise(vec2f(p.x*.76,t*1.21));
-  let tail=max(abs(p.x)-control.x*.77,0.);
-  let dist=length(vec2f(tail*1.21,p.y-.46*(spread-.5)));
   let current=p-vec2f(.16*sin(1.8*p.x+2.1*t),1.34*t);
-  let lumps=poolNoise(current*1.73);
-  let curl=poolNoise(current*4.4+lumps);
-  let cap=poolNoise(current*8.1+curl);
-  let swell=poolNoise(vec2f(p.x*1.1,t*2.8));
-  let lift=exp(-dist*dist*.88)*control.z*control.y*(.61+.57*spread);
-  // Air entrainment lifts an irregular downstream ridge above the plunge.
-  let offset=p.y-.81-.68*(swell-.5);
-  let crest=exp(-2.2*offset*offset);
-  let h=.056+lift*(.04+.56*lumps*lumps+.28*curl+.14*cap+.26*swell+.37*crest)
-    +.14*exp(-dist*.39)*(curl+.57*lumps-.61);
+  let lumps=poolNoise(current*1.32);
+  let curl=poolNoise(current*2.63+lumps);
+  let cap=smoothstep(.13,.96,.6*lumps+.4*curl);
+  let lift=1.-exp(-1.58*water.x);
+  let film=1.-exp(-.92*water.y);
+  let h=water.z+.012+lift*(1.-.84*smoothstep(.04,.61,water.z))*(.1+.51*cap)
+    +.051*film*(curl+.57*lumps-.34);
   return vec3f(p.x,h,p.y);
 }`,[hash])
 
-const froth=(high:boolean)=>wgslFn(`fn cascadeFroth(p:vec3f,t:f32,control:vec4f,z0:f32,sun:vec3f
-  ${high?',tile:texture_2d<f32>,smp:sampler,volume:texture_3d<f32>,linear:sampler':''})->vec4f{
+const froth=(high:boolean)=>wgslFn(`fn cascadeFroth(p:vec3f,t:f32,control:vec4f,z0:f32,sun:vec3f,water:vec4f
+  ${high?',tile:texture_2d<f32>,smp:sampler':''})->vec4f{
   let q=p.xz-vec2f(0.,z0);
   let edge=max(abs(q.x)-control.x,0.);
-  let width=sqrt(control.z);
-  let core=length(vec2f(edge,q.y));
+
   // Coordinates following the diverging outflow. Downstream patches
   // stretch sideways as the plume slows and spreads into the pool.
   let along=max(0.,q.y);
@@ -66,195 +63,118 @@ const froth=(high:boolean)=>wgslFn(`fn cascadeFroth(p:vec3f,t:f32,control:vec4f,
   let drift=vec2f(outflow.x/(1.+.103*along),outflow.y+.09*along*along-1.64*t);
   let eddy=poolNoise(drift*.97);
   let fold=poolNoise(drift.yx*1.84+.76*eddy);
-  let warp=drift+vec2f(.48,-.76)*p.y+vec2f(.48,.37)*(vec2f(eddy,fold)-.5);
+  let warp=drift+vec2f(.26,-.47)*p.y+vec2f(.48,.37)*(vec2f(eddy,fold)-.5);
   let tuft=poolNoise(warp*2.76);
   let cell=poolNoise(warp*9.8+.46*tuft);
   let grain=poolNoise(warp*32.+.83*cell);
   let specks=mix(poolNoise(warp*93.+grain),.5,smoothstep(.005,.025,length(fwidth(warp))));
-  let reach=length(vec2f(edge*1.27,q.y*.74))+1.33*max(-q.y,0.);
-  let limit=1.-smoothstep(4.6,5.9,max(edge,abs(q.y)));
-  let impact=exp(-core*core/(1.75*width));
-  let path=exp(-reach/(2.62*width));
+  let limit=1.-smoothstep(4.46,5.86,max(edge,abs(q.y)));
+  let impact=1.-exp(-1.31*water.x);
+  let path=1.-exp(-1.42*water.y-.48*water.x);
   let mass=.41*eddy+.24*fold+.35*tuft;
   let breakup=.47*cell+.31*grain+.22*specks;
+  let cloud=impact*(.54*tuft+.46*grain-.5);
   ${high?`
-  // Resolve the vertical rolls in three dimensions. A projection onto
-  // the pool plane alone stretches one foam cell up a breaking face.
-  let st=vec3f(drift.x*.28,p.y*.57+t*.29,drift.y*.26);
-  let roll=textureSampleLevel(volume,linear,st,0.);
-  let fine=textureSampleLevel(volume,linear,st*3.46+.19*roll.rga,0.);
-  let cloud=(.53*roll.r+.32*fine.g+.15*roll.g-.5)*impact;
-  let pores=textureSample(tile,smp,(warp+.082*vec2f(tuft,cell)+.17*roll.rg)*.29);
+  let pores=textureSample(tile,smp,(warp+.082*vec2f(tuft,cell))*.29);
   let beads=textureSample(tile,smp,warp*.84+.045*vec2f(cell,tuft));
   let wall=.46-.6*pores.r-.3*pores.g-.1*beads.g;
   let rim=.32*(pores.a-.61*pores.b)+.17*(beads.a-.61*beads.b);
-  `:'let wall=0.; let rim=0.; let cloud=0.;'}
-  let density=.33*impact+.54*path+.95*(mass-.5)+.57*(breakup-.5)+.41*wall+.19*rim+cloud;
+  `:'let wall=0.; let rim=0.;'}
+  let density=.30*impact+.41*path+.95*(mass-.5)+.57*(breakup-.5)+.41*wall+.19*rim+cloud;
   let foam=smoothstep(.137,.307,density);
   let flakes=smoothstep(.66,.86,grain*.38+specks*.62+.42*rim);
   let cover=saturate(foam+.82*flakes);
   let normal=normalize(cross(dpdx(p),dpdy(p)));
   let diffuse=saturate(dot(normal*sign(normal.y),sun));
-  let relief=clamp(.32+.23*diffuse+.34*smoothstep(.06,.74,p.y)+.83*(breakup-.5)+.38*rim+1.36*cloud,.21,1.32);
+  let relief=clamp(.41+.12*diffuse+.27*impact+.67*(breakup-.5)+.38*rim+.91*cloud,.25,1.32);
   let bubbles=mix(vec3f(.29,.48,.5),vec3f(1.16,1.3,1.31),saturate(.36+.57*mass+.69*(grain-.5)));
   let tint=mix(vec3f(.052,.32,.28),bubbles*relief,cover);
-  let alpha=limit*saturate((.37*path+cover*smoothstep(.016,.29,path))*control.w);
+  let alpha=limit*saturate((.17*path+cover*smoothstep(.025,.49,path))*control.w);
   return vec4f(tint,alpha);
 }`,[hash])
 
-// All particle species derive age from absolute time. Distribution and
-// trajectory are deterministic, including when seeking the demo backwards.
-const slices=18
-const animate=wgslFn(`fn cascadeScatter(
-  p: vec3f,v: vec4f,r: vec4f,t:f32,cam:mat4x4f,control:vec4f,kind:f32,z0:f32
-) -> vec4f {
-  // A back-to-front stack of view-aligned sections through one
-  // volume. A section's opacity uses its physical spacing in metres.
-  if(kind>2.5&&r.w>0.){
-    let extent=vec3f(control.x+3.1,2.99,5.57);
-    let span=dot(abs(cam[2].xyz),extent);
-    let origin=vec3f(.0,2.95,3.42)+cam[2].xyz*(2.*r.x-1.)*span;
-    let right=cam[0].xyz;
-    let up=cam[1].xyz;
-    let size=vec2f(dot(abs(right),extent),dot(abs(up),extent));
-    // Clip the view-aligned rectangle to the plume's Z interval. On
-    // oblique views the outer sections only cross a corner of the bank.
-    let direction=vec2f(right.z,up.z);
-    let margin=abs(direction.yx)*size.yx;
-    let bound=select(vec2f(.00001),direction,abs(direction)>vec2f(.00001));
-    let a=(-2.01-origin.z-margin)/bound;
-    let b=(8.82-origin.z+margin)/bound;
-    let low=select(-size,clamp(min(a,b),-size,size),abs(direction)>vec2f(.00001));
-    let high=select(size,clamp(max(a,b),-size,size),abs(direction)>vec2f(.00001));
-    let uv=mix(low,high,p.xy+.5);
-    let point=origin+right*uv.x+up*uv.y;
-    return vec4f(point,2.*span*control.z/${slices}.);
-  }
-  let mist=kind>1.5;
-  let spume=mist&&r.w<0.;
-  let submerged=kind<.5;
-  let gain=clamp(control.y,.3,1.5)*sqrt(control.z);
-  let life=select(select(.97,3.25,mist && !spume),2.35,submerged)*(.68+.72*r.z);
-  let phase=fract(v.w+t/life);
-  let age=life*phase;
-  let activity=smoothstep(0.,.09,phase)*(1.-smoothstep(.66,1.,phase));
-  let velocity=vec3f(v.x,v.y,v.z)*gain;
-  let seed=vec3f(r.x*control.x,.045,r.y);
+// The incident record lives longer than its bubbles and mist. Every
+// particle keeps that record's time, origin and impulse for its whole life.
+const animate=wgslFn(`fn cascadeBubbles(
+  p:vec3f,v:vec4f,r:vec4f,t:f32,cam:mat4x4f,control:vec4f,z0:f32,
+  hit:vec4f,incident:vec4f,nominal:f32
+)->vec4f{
+  let age=t-hit.w;
+  let energy=incident.w*incident.y/13.65;
+  let life=2.22*(.68+.32*r.z);
+  if(age<0.||age>=life||energy<.032||abs(hit.w*60.-nominal)>42.){return vec4f(0.);}
+  let phase=age/life;
+  let activity=smoothstep(0.,.048,phase)*(1.-smoothstep(.52,1.,phase));
+  let strength=1.-exp(-1.17*energy);
+  let angle=v.w*6.283185+3.5*(poolHash(vec2f(nominal,r.x*97.))-.5);
+  let gain=clamp(incident.y/13.65,.32,1.45)*(.36+.81*strength);
+  let velocity=(vec3f(sin(angle)*v.x,0.,cos(angle)*v.x)+vec3f(incident.x,0.,incident.z*.33))*gain;
+  let seed=hit.xyz+vec3f(r.x-.5,.16,r.y-.5)*.27;
   let air=1.-exp(-age);
   let gust=sin(1.8*seed.x+1.6*t-2.1*age);
-  let side=vec3f(velocity.x,0.,velocity.z);
-  var center=seed+side*air;
-  var radius=r.w;
-  var alpha=activity;
-  var q=p.xy;
-  if(spume){
-    // Short-lived tufts obscure the geometric boundary of the roller.
-    let surge=poolNoise(vec2f(seed.x*.71,(t-age)*1.43));
-    center+=vec3f(0.,.12+age*(velocity.y*(.69+.54*surge)-4.905*age),1.29*age);
-    // Air strips the ends of the splash into an expanding fan.
-    // Its long axis follows the ejection, even from an oblique view.
-    let jet=vec3f(velocity.x,velocity.y*.79,velocity.z+1.29);
-    let v=vec2f(dot(cam[0].xyz,jet),dot(cam[1].xyz,jet));
-    let dir=v/max(.01,length(v));
-    q=.63*q+dir*dot(q,dir)*(.46+.78*r.z);
-    radius=-radius*(.53+.69*phase);
-    let burst=poolNoise(vec2f(seed.x*1.45,(t-age)*3.));
-    alpha*=(.079+.71*burst*burst)*(1.-smoothstep(.68,1.04,abs(center.x)/control.x))*smoothstep(.01,.29,center.y)*control.z;
-    if(alpha<=0.){return vec4f(center,0.);}
-  }else if(mist){
-    // A low rolling bank at the foot and long, thin veils downwind.
-    center+=vec3f(.71*age+.36*air*gust,air*velocity.y+.51*age,.32*age);
-    radius*=.58+.48*age;
-    alpha*=.026*control.z;
-  }else if(submerged){
-    // Ingress follows the falling jet before buoyancy brings bubbles up
-    // through downstream vortices. Draw before viewport transmission.
-    center.y=-.08-4.*phase*(1.-phase)*(.35+1.38*r.z)*gain;
-    center.x+=.19*gust;
-    center.z+=phase*1.28;
-    radius*=6.*activity;
-    alpha*=min(1.,control.w*control.z);
-  }else{
-    let born=t-age;
-    let pulse=poolNoise(vec2f(seed.x*1.42,born*3.));
-    let jet=velocity*(.64+.72*pulse);
-    let wind=vec3f(1.43+.56*sin(born),0.,.41);
-    let drop=impactDrop(seed,jet,control.z*(.42+.74*pulse),age,wind,
-      vec3f(r.z,v.w,r.w),p.xy*2.,cam);
-    if(drop.w*activity<=0.){return vec4f(seed,0.);}
-    return vec4f(drop.xyz,drop.w*activity);
-  }
-  let billboard=cam[0].xyz*q.x+cam[1].xyz*q.y;
+  var center=seed+velocity*air;
+  center.y-=.09+4.*phase*(1.-phase)*(.35+1.38*r.z)*gain;
+  center.x+=.19*gust*air;
+  center.z+=phase*1.28;
+  let billboard=cam[0].xyz*p.x+cam[1].xyz*p.y;
   let proximity=smoothstep(.26,1.72,distance(cam[3].xyz,center+vec3f(0.,0.,z0)));
-  return vec4f(center+billboard*radius,alpha*proximity);
-}`,[hash,impactKernel])
-
-const vapor=wgslFn(`fn cascadeVapor(uv:vec2f,s:f32,t:f32)->f32{
-  let q=uv*2.-1.;
-  let m=q*2.7+vec2f(s*19.,t*.43);
-  let grain=poolNoise(m)+.38*poolNoise(m*2.24);
-  if(s<0.){
-    let froth=poolNoise(m*6.+grain);
-    return (1.-smoothstep(.46,.98,length(q)))*smoothstep(.49,.96,.59*grain+.41*froth+.34-.69*length(q));
-  }
-  return (1.-smoothstep(.0,.96,length(q)))*(.14+.94*grain);
+  return vec4f(center+billboard*r.w*3.4*activity,activity*strength*min(1.,control.w)*proximity);
 }`,[hash])
 
-// Integrate the near and far sides of a broken pocket. The source
-// coordinates rotate with the world and rise with the parcel.
-const pocket=wgslFn(`fn cascadeAir(q:vec2f,p:vec3f,eye:vec3f,cam:mat4x4f,r:vec4f,
-    t:f32,sun:vec3f,z0:f32,halfWidth:f32,volume:texture_3d<f32>,smp:sampler)->vec4f{
-  if(r.w>0.){
-    let z=p.z-z0;
-    if(z<=-2. || z>=8.81 || p.y<=0. || p.y>=5.81){return vec4f(0.);}
-    let drift=vec3f(p.x-.49*t,p.y-.63*t,z-1.39*t);
-    let edge=max(0.,abs(p.x-.14*z)-halfWidth);
-    let reach=smoothstep(-2.,.26,z)*(1.-smoothstep(2.1,8.81,z));
-    let y=p.y-.92-.28*z;
-    let plume=reach*exp(-.48*edge*edge-y*y/(1.21+.69*max(.0,z)))
-      *smoothstep(0.,.62,p.y)*(1.-smoothstep(4.4,5.81,p.y));
-    if(plume<.005){return vec4f(0.);}
-    let gust=textureSampleLevel(volume,smp,drift*.065,0.);
-    let lace=textureSampleLevel(volume,smp,.183*drift+.19*gust.rga,0.);
-    let density=.167*plume*smoothstep(.27,.73,.54*gust.r+.32*lace.g+.14*gust.a);
-    if(density<=0.){return vec4f(0.);}
-    let view=normalize(p-eye);
-    let phase=pow(saturate(dot(view,sun)),5.);
-    let axis=p.xz-p.y*sun.xz/max(.18,sun.y);
-    let shaft=smoothstep(.49,.82,poolNoise(axis*.67)+.35*poolNoise(axis*2.31)-.13);
-    let light=vec3f(.31,.42,.48)+vec3f(1.34,1.13,.85)*(.77*phase+1.28*shaft);
-    let offset=(vec3f(.743,.753,.765)-dot(-view,sun))*119.;
-    let prism=exp(-offset*offset)*.63*shaft;
-    return vec4f(light+prism,density);
+// Resolve drops and entrained mist into the same optical depth. Broad
+// drops burst low over the impact. A fine tail escapes on a higher arc.
+const launch=wgslFn(`fn plungeSpray(hit:vec4f,incident:vec4f,nominal:f32,id:u32,
+    mist:bool,t:f32,z0:f32)->mat3x3f{
+  let age=t-hit.w;
+  let energy=incident.w*incident.y/13.65;
+  if(age<0.||energy<.032||abs(hit.w*60.-nominal)>42.){return mat3x3f();}
+  let r=spraySeed(id+bitcast<u32>(nominal)*47u);
+  let a=spraySeed(id*31u+bitcast<u32>(nominal)*13u);
+  let strength=1.-exp(-1.17*energy);
+  let angle=r.x*6.283185;
+  let radial=vec3f(sin(angle),0.,cos(angle));
+  let gain=clamp(incident.y/13.65,.32,1.45)*(.59+.6*strength);
+  let origin=hit.xyz+vec3f((a.x-.5)*.29,.054,z0+(a.y-.5)*.31);
+  let gust=sin(1.42*hit.x+1.8*hit.w);
+  let flow=vec3f(incident.x,0.,incident.z*.28);
+  if(mist){
+    let life=1.22+1.04*r.y;
+    if(age>=life){return mat3x3f();}
+    let f=age/life;
+    let fade=smoothstep(0.,.10,age)*(1.-smoothstep(.21,1.,f));
+    let wind=vec3f(.88+.36*gust,2.92+.81*a.z,.65);
+    let v=flow+gain*(radial*(.56+3.5*r.z)+vec3f(0.,1.71+3.62*r.w,0.));
+    let size=(.26+.34*a.w)*(.67+1.03*age);
+    return sprayFlight(origin,v,age,4.1,wind,size,.085*fade*strength/(1.+1.32*age));
   }
-  let r2=dot(q,q);
-  if(r2>=1.){return vec4f(0.);}
-  let phase=pow(saturate(dot(normalize(p-eye),sun)),5.);
-  let chord=sqrt(1.-r2);
-  let base=q.x*cam[0].xyz+q.y*cam[1].xyz;
-  let seed=r.xyz*2.31+vec3f(-.047,.081,-.039)*t;
-  var transmittance=1.;
-  var color=vec3f(0.);
-  for(var i=0;i<3;i++){
-    let point=base+cam[2].xyz*chord*(.64-.64*f32(i));
-    let st=seed+point*.21;
-    let lobe=textureSampleLevel(volume,smp,st,0.);
-    let fine=textureSampleLevel(volume,smp,st*3.71+.16*lobe.rga,0.);
-    let density=.48*lobe.r+.34*lobe.g+.18*fine.g+.56*(fine.b-.69);
-    let opacity=chord*.69*smoothstep(.41,.61,density-.29*r2);
-    let exposed=saturate(.54+.55*dot(point,sun)+.42*(lobe.r-.5));
-    let lit=smoothstep(.26,1.08,p.y+.53*(lobe.a-.5)+.39*exposed);
-    let body=mix(vec3f(.22,.38,.41),vec3f(.89,1.03,1.09),lit);
-    color+=body*(.61+.51*exposed+.26*phase+.45*(fine.g-.5))*opacity*transmittance;
-    transmittance*=1.-opacity;
-  }
-  return vec4f(color/max(.001,1.-transmittance),1.-transmittance);
-}`,[hash])
+  let plume=smoothstep(.60,1.,r.w);
+  // A packet throws a coherent fan. Neighbouring bursts expand
+  // together before the smallest droplets separate at the apex.
+  let burst=poolNoise(vec2f(2.1*hit.x,6.4*hit.w)+.7*hit.z);
+  let lift=(2.12+3.85*r.y*r.y-1.06*plume)*(.55+.78*burst);
+  let spread=radial*(.34+3.24*r.z*(1.-.48*plume));
+  let v=flow+gain*(spread+vec3f(0.,lift,.17+1.17*plume));
+  let life=min(.94,.18*v.y+.13);
+  if(age>=life){return mat3x3f();}
+  let fade=smoothstep(0.,.043,age)*(1.-smoothstep(.51,1.,age/life));
+  let size=.0028+.007*r.w*r.w+plume*(.056+.069*a.z+.082*age);
+  let tau=mix(2.15,.35,smoothstep(.0,.04,plume))*strength*fade*(.23+1.51*burst);
+  return sprayFlight(origin,v,age,.7+1.51*plume,vec3f(.98+.42*gust,0.,.39),size,tau);
+}`,[flight,hash])
 
-function poolState(config:CascadeSettings){
+const prism=wgslFn(`fn plungeLight(st:vec2f,cam:mat4x4f,projection:mat4x4f,sun:vec3f)->vec3f{
+  let xy=(st-.5)*vec2f(2.,-2.)/vec2f(projection[0].x,projection[1].y);
+  let view=normalize((cam*vec4f(xy,-1.,0.)).xyz);
+  let offset=(vec3f(.743,.753,.765)-dot(-view,sun))*119.;
+  // Keep the warm scattering local to the plume. A narrow spectral
+  // peak follows the antisolar angle as the camera moves.
+  return vec3f(.99,.99,1.02)+exp(-offset*offset)*.52;
+}`)
+
+function poolState(config:CascadeSettings,landings:LandingMap){
   return {
     tile:config.quality==='low'?undefined:texture(swashTexture()),
-    volume:config.quality==='low'?undefined:texture3D(noiseVolume()),
+    landings,
     time:uniform(0),
     control:uniform(new Vector4(config.width*.5,Math.sqrt(config.height/10),config.discharge,1)),
     z0:uniform(impactZ(config)),
@@ -263,13 +183,19 @@ function poolState(config:CascadeSettings){
 type Pool=ReturnType<typeof poolState>
 
 function aeration(pool:Pool,sun:Node<'vec3'>,low:boolean) {
-  const geometry=new PlaneGeometry(pool.control.value.x*2+12,12,low?128:384,low?84:240).rotateX(-Math.PI/2)
+  const geometry=new PlaneGeometry(pool.control.value.x*2+12,12,low?96:192,low?60:120).rotateX(-Math.PI/2)
   const material=new MeshBasicNodeMaterial({transparent:true,depthWrite:false})
   const {time:t,control,z0}=pool
-  material.positionNode=boil({q:positionGeometry,t,control}) as Node<'vec3'>
-  const {tile,volume}=pool
-  const c=froth(!!tile)({p:positionWorld,t,control,z0,sun,
-    ...(tile&&volume?{tile,smp:tile,volume,linear:volume}:{}),
+  // Filter the displacement across neighbouring impacts. Keep the
+  // incident dose sharp in the solver and soften only its visible surface.
+  const p=positionGeometry.xz
+  const at=pool.landings.at
+  const water=at(p).mul(.36).add(at(p.add(vec2(.17,0))).add(at(p.sub(vec2(.17,0))))
+    .add(at(p.add(vec2(0,.17)))).add(at(p.sub(vec2(0,.17)))).mul(.16))
+  material.positionNode=boil({q:positionGeometry,t,water}) as Node<'vec3'>
+  const {tile}=pool
+  const c=froth(!!tile)({p:positionWorld,t,control,z0,sun,water:varying(water),
+    ...(tile?{tile,smp:tile}:{}),
   }) as Node<'vec4'>
   material.colorNode=c.xyz
   material.opacityNode=c.w
@@ -280,9 +206,38 @@ function aeration(pool:Pool,sun:Node<'vec3'>,low:boolean) {
   return mesh
 }
 
-function scatter(pool:Pool,kind:0|1|2,count:number,sun:Node<'vec3'>){
-  let number=97991+kind
-  const random=()=> (number=Math.imul(number,1664525)+1013904223>>>0)/4294967296
+function arrival(pool:Pool,nominal:Node<'float'>,bin:Node<'float'>){
+  const index=uint(nominal.div(history).fract().mul(history).round().mod(history).mul(bins).add(bin)).mul(uint(2))
+  const hits=storage(pool.landings.hits,'vec4').toReadOnly()
+  return {nominal,hit:hits.element(index),incident:hits.element(index.add(uint(1)))}
+}
+
+function splash(scene:Scene,pool:Pool,settings:CascadeSettings,sun:Node<'vec3'>,low:boolean){
+  const drops=low?92:352,mist=low?3:5
+  // Reuse drop slots after 1.2 seconds. Mist can outlast the arc, so
+  // its slots span the full arrival history in the same draw.
+  const count=72*drops
+  const id=instanceIndex.toFloat()
+  const vapor=id.greaterThanEqual(count)
+  const slot=vapor.select(id.sub(count).div(mist),id.div(drops)).floor()
+  const span=vapor.select(history,72)
+  const nominal=pool.time.mul(hz).add(14).sub(slot).div(span).floor().mul(span).add(slot)
+  const jitter=wgslFn('fn plungeJitter(i:u32)->f32{return spraySeed(i).x;}',[flight])(instanceIndex) as Node<'float'>
+  const bin=vapor.select(id.sub(count).mod(mist).add(jitter).mul(bins/mist),
+    id.mod(drops).add(jitter).mul(bins/drops)).floor()
+  const sample=launch({...arrival(pool,nominal,bin),id:instanceIndex,mist:vapor,t:pool.time,z0:pool.z0}) as Node<'mat3'>
+  const noise=noiseVolume()
+  const source=sprayParticles(count+history*mist,sample,texture3D(noise),vec3(0,0,pool.z0))
+  const light=prism({st:screenUV,cam:cameraWorldMatrix,projection:cameraProjectionMatrix,sun}) as Node<'vec3'>
+  const cloud=sprayCloud(scene,source,!low,settings.lighting,sun,light,true)
+  cloud.mesh.name='Cascade • plunge spray'
+  return {mesh:cloud.mesh,source,dispose(){cloud.dispose();noise.dispose()}}
+}
+
+function submerged(pool:Pool,perTick:number){
+  const count=history*perTick
+  let number=97991
+  const random=()=> (number=Math.imul(1664525,number)+1013904223>>>0)/4294967296
   const geometry=new InstancedBufferGeometry()
   const plane=new PlaneGeometry()
   geometry.setIndex(plane.index)
@@ -291,83 +246,64 @@ function scatter(pool:Pool,kind:0|1|2,count:number,sun:Node<'vec3'>){
   const seed=new InstancedBufferAttribute(new Float32Array(count*4),4)
   const kick=new InstancedBufferAttribute(new Float32Array(count*4),4)
   for(let i=0;i<count;i++){
-    const x=random()*2-1, z=(random()-.4)*1.07
-    const angle=random()*Math.PI*2, drift=random()**1.5
-    const plume=kind===2
-    const tuft=plume&&(pool.volume?i>=slices:i%4!==0)
-    const power=drift*(plume?2.8:kind===1?4.8:1.51)
-    const lift=tuft ? 2.03+2.69*random() : plume ? .26+random()**2*1.4 : .62+random()**2*4.4
-    // A negative diameter tags the short-lived tuft subset of the mist draw.
-    const size=tuft ? -.15-random()*.43 : plume ? .77+random()*1.37
-      : kind===1 ? random() : .011+random()**2*.041
-    seed.setXYZW(i,plume&&pool.volume&&!tuft?(i+.5)/slices:x,z,random(),size)
-    kick.setXYZW(i,power*Math.sin(angle),lift,power*Math.cos(angle)+.8,random())
+    const power=random()**1.5*1.51
+    seed.setXYZW(i,random(),random(),random(),.011+random()**2*.041)
+    kick.setXYZW(i,power,0,0,random())
   }
   geometry.setAttribute('cascadeRandom',seed)
   geometry.setAttribute('cascadeKick',kick)
   geometry.instanceCount=count
   const mat=new MeshBasicNodeMaterial({transparent:true,depthWrite:false})
   const point=attribute('cascadeRandom','vec4')
+  const id=instanceIndex.toFloat()
+  const slot=id.div(perTick).floor()
+  const nominal=pool.time.mul(hz).add(14).sub(slot).div(history).floor().mul(history).add(slot)
+  const bin=id.mod(perTick).add(point.x).mul(bins/perTick).floor()
   const motion=animate({p:positionGeometry,r:point,v:attribute('cascadeKick','vec4'),
-    t:pool.time,cam:cameraWorldMatrix,control:pool.control,kind:uniform(kind===2&&pool.volume?3:kind),z0:pool.z0}) as Node<'vec4'>
+    t:pool.time,cam:cameraWorldMatrix,control:pool.control,z0:pool.z0,...arrival(pool,nominal,bin)}) as Node<'vec4'>
   mat.positionNode=motion.xyz
   const dist=uv().sub(.5).length().mul(2)
-  if(kind===0){
-    mat.color.setRGB(.21,1.18,1.05)
-    mat.opacityNode=dist.oneMinus().max(0).pow(2).mul(.38).mul(varying(motion.w))
-  }else if(kind===2&&pool.volume){
-    const volume=pool.volume
-    const air=pocket({q:uv().sub(.5).mul(2),p:positionWorld,eye:cameraPosition,cam:cameraWorldMatrix,
-      r:varying(point).setInterpolation('flat'),t:pool.time,sun,z0:pool.z0,halfWidth:pool.control.x,volume,smp:volume}) as Node<'vec4'>
-    mat.colorNode=air.rgb
-    mat.opacityNode=varying(motion.w).setInterpolation('flat').mul(air.w).saturate()
-  }else{
-    mat.color.setRGB(1.01,1.19,1.21)
-    if(kind===2){
-      const phase=positionWorld.sub(cameraPosition).normalize().dot(sun).max(0).pow(6)
-      mat.colorNode=vec3(.57,.75,.84).add(vec3(1.38,1.17,.92).mul(phase))
-    }
-    const footprint=kind===2
-      ? vapor({uv:uv(),s:point.w,t:pool.time}) as Node<'float'>
-      : dist.oneMinus().max(0).pow(.78)
-    mat.opacityNode=varying(motion.w).mul(footprint)
-  }
+  mat.color.setRGB(.21,1.18,1.05)
+  mat.opacityNode=dist.oneMinus().max(0).pow(2).mul(.38).mul(varying(motion.w))
   const mesh=new Mesh(geometry,mat)
   mesh.position.z=pool.z0.value
-  mesh.name=['Cascade • submerged bubbles','Cascade • ejected drops','Cascade • rolling mist'][kind]
-  mesh.renderOrder=kind===0 ? -1001 : kind+4
+  mesh.name='Cascade • submerged bubbles'
+  mesh.renderOrder=-1001
   mesh.frustumCulled=false
   return mesh
 }
 
 /** One-way visual response to a ballistic sheet over a near-flat pool. */
-export function createCascadeEffects(scene:Scene,options:Partial<CascadeSettings>={}){
+export function createCascadeEffects(scene:Scene,options:Partial<CascadeSettings>={},map?:LandingMap){
   const settings=cascadeConfig(options)
-  const pool=poolState(settings)
+  const pool=poolState(settings,map??landingMap(settings))
   const sun=bindLighting(settings.lighting)?.sun??vec3(-.60,.64,-.48).normalize()
   const low=settings.quality==='low'
-  const sheet=aeration(pool,sun,low), bubbles=scatter(pool,0,low?2304:4608,sun)
-  const spray=scatter(pool,1,low?8192:32768,sun), mist=scatter(pool,2,low?640:1600,sun)
-  for(const mesh of [sheet,bubbles,spray,mist])lightSpray(mesh.material,options.lighting)
-  scene.add(sheet,bubbles,spray,mist)
+  const sheet=aeration(pool,sun,low), bubbles=submerged(pool,low?12:24)
+  const spray=splash(scene,pool,settings,sun,low)
+  for(const mesh of [sheet,bubbles])lightSpray(mesh.material,options.lighting)
+  scene.add(sheet,bubbles)
   let disposed=false
   return {
+    source:spray.source,
     update(t:number,showSpray=true,foam=1,flow=pool.control.value.z){
       if(disposed)throw new Error('Cascade effects have been disposed')
       if(![t,foam,flow].every(Number.isFinite)||flow<.25||flow>1.5)throw new RangeError('Invalid cascade state')
+      if(!map)pool.landings.prime(t,flow)
       pool.time.value=t
       pool.control.value.z=flow
       foam*=options.lighting?.foam??1
       pool.control.value.w=Math.max(0,foam)
-      spray.visible=mist.visible=showSpray
+      spray.mesh.visible=showSpray
       sheet.visible=bubbles.visible=foam>0
     },
     dispose(){
       if(disposed)return
       disposed=true
       pool.tile?.value.dispose()
-      pool.volume?.value.dispose()
-      for(const mesh of [sheet,bubbles,spray,mist]){
+      if(!map)pool.landings.dispose()
+      spray.dispose()
+      for(const mesh of [sheet,bubbles]){
         mesh.removeFromParent()
         mesh.geometry.dispose()
         mesh.material.dispose()

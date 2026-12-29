@@ -104,7 +104,7 @@ For standalone effects, `downwashFootprint(hub, seconds)` evaluates the same mod
 
 ### Airborne spray
 
-For an airborne layer in your own scene, pass the same wind and interaction field to the surface and spray.
+Pass the same wind and interaction field to the surface and spray. The two emitters in `mist.particles` share a single transparent composite in `mist.objects`. Set `quality` to `medium` or `low` to reduce the particle count and use a half-resolution field.
 
 ```ts
 import { createBluewater, createRotorSpray } from 'three-waterworks'

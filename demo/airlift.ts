@@ -17,7 +17,7 @@ export function createAirlift(scene:Scene,reflections:boolean,high=true):Runtime
   const wind={windSpeed:7,direction:Math.PI/2-.8}
   const sea=createBluewater(scene,{interaction:pool,size,sky:'sunset',lighting:{environment:skies?.environment},reflections,shadow:aircraft.shadow,
     meshDensity:high?8:reflections?4:2,...wind,fetch:125000,choppiness:1.2})
-  const veil=createRotorSpray(scene,sea,{...wind,interaction:pool})
+  const veil=createRotorSpray(scene,sea,{...wind,interaction:pool,quality:high?'high':'medium'})
   skies?.install(sea.sky)
   const light=high?searchlight(sea,veil):undefined
   // Move the 60 m sky dome behind the visible sea (camera far = 1100 m).

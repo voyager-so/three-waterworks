@@ -1,6 +1,13 @@
+import type { Node } from 'three/webgpu'
+
 /** Mean sea level intersects a straight beach along the X axis at z = end.
  * Attenuate the bound ocean surface under the independent breaker geometry. */
-export interface Shoreline { start: number; end: number }
+export interface Shoreline {
+  start:number
+  end:number
+  /** Optional local displacement of the rendered height, slopes and foam. */
+  deform?:(xz:Node<'vec2'>,water:Node<'vec4'>)=>Node<'vec4'>
+}
 
 export function shorelineScale(z:number, shore?: Shoreline) {
   if (!shore) return 1

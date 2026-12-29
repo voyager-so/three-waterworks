@@ -212,6 +212,8 @@ export function createParticleField({spacing=.11,iterations=3,domain,fill,solids
   const check=()=>{if(disposed)throw Error('Particle field disposed')}
   return {
     positions,aeration,ellipsoids,count,spacing,radius:spacing*.5,
+    /** Borrowed vec4. World velocity in m/s in XYZ, W reserved. */
+    velocities,
     /** Last flushed world impulse in N s (xyz), sample duration in seconds (w). */
     reaction:body?undefined:meter?.reaction,
     /** Borrowed vec4s: world position and radius, velocity and zero,

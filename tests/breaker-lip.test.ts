@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { lipFromProfile, profileAtPhase } from '../src/breaker-profile'
-import { profileColumn, segments, stride, stripGeometry, writeStrips } from '../src/breaker-shape'
+import { lipWidth, lipFromProfile, profileAtPhase } from '../src/breaker-profile'
+import { profileColumn, segments, steps, stride, stripGeometry, writeStrips } from '../src/breaker-shape'
 
 test('the bead follows spray releases, turns back into the barrel and joins with continuous tangents',()=>{
   const a=new Float32Array(4*stride)
+  let thinnest=1
   for(let x=-20;x<=20;x+=.27)for(const phase of [.42,.51,.56,.61,.64,.68,.78]){
     const profile=profileAtPhase(x,phase)
     const tip=lipFromProfile(profile,x)
@@ -18,10 +19,13 @@ test('the bead follows spray releases, turns back into the barrel and joins with
     }
     if(phase>=.56&&phase<=.64){
       const width=Math.hypot(a[28]-a[52],a[29]-a[53])/profile.height
-      assert.ok(width>.016&&width<.028)
+      assert.ok(Math.abs(width*profile.height-lipWidth(profile,x))<1e-6)
+      assert.ok(width>(phase>=.64?.016:.0048)&&width<.028)
+      thinnest=Math.min(thinnest,width)
       assert.ok(a[52]>a[64]+.42*profile.height)
     }
   }
+  assert.ok(thinnest<.008)
 })
 
 test('the advancing sheet does not pierce the inner wall as the tube drains',()=>{
@@ -124,5 +128,29 @@ test('the incident ridge tapers on both shoulders without following individual t
     const length=ridge.slice(1).reduce((sum,h,i)=>sum+Math.abs(h-ridge[i]),0)
     const rise=2*Math.max(...ridge)-ridge[0]-ridge[120]
     assert.ok(length<rise*1.8,'excess short crests at '+t)
+  }
+})
+
+test('arc tables are monotone and resolve the pitching face in physical metres',()=>{
+  const a=new Float32Array(4*stride)
+  for(const x of [-10,-3,0,4,12])for(const phase of [.46,.51,.56,.61,.64]){
+    profileColumn(a,0,x,profileAtPhase(x,phase))
+    for(let j=0;j<6;j++){
+      const base=80+j*8
+      for(let i=1;i<8;i++)assert.ok(a[base+i]>a[base+i-1])
+      // Independently integrate a dense reference for each span.
+      const evalAt=(k:number,t:number)=>{
+        const v=1-t
+        return a[k]*v**3+3*a[k+4]*v*v*t+3*a[k+8]*v*t*t+a[k+12]*t**3
+      }
+      const k=4+j*12
+      let length=0
+      for(let i=1;i<=128;i++){
+        const d=(axis:number)=>evalAt(k+axis,i/128)-evalAt(k+axis,(i-1)/128)
+        length+=Math.hypot(d(0),d(1))
+      }
+      assert.ok(Math.abs(a[base+7]-length)<.012*length)
+      if(j===1||j===4)assert.ok(length/steps[j]<.099)
+    }
   }
 })

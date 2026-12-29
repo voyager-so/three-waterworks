@@ -52,7 +52,12 @@ export function viewerQuality(params:URLSearchParams,explore:boolean,vendor:stri
   const phone=matchMedia('(pointer: coarse)').matches||innerWidth<=650&&navigator.maxTouchPoints>0
   const initial=manual||tuned?'high':initialLevel(phone,navigator.hardwareConcurrency,vendor)
   const budget=frameBudget()
+  const requested=params.get('quality')
   let level=initial
+  if(requested==='high'||requested==='medium'||requested==='low'){
+    level=requested
+    select.value=level
+  }
   select.hidden=manual
   if(explore)document.querySelector('#explore .actions')!.prepend(select)
   const label=()=>{select.options[0].text='Auto · '+level}
@@ -66,6 +71,8 @@ export function viewerQuality(params:URLSearchParams,explore:boolean,vendor:stri
     },
     choose(){
       level=select.value==='auto'?initial:select.value as Level
+      if(select.value==='auto')params.delete('quality')
+      else params.set('quality',level)
       budget.reset()
       label()
     },

@@ -48,13 +48,21 @@ Both drawing layers require at least two cells along each axis, at most 4,194,30
 
 ## Standing waves and foam
 
-Set `detailedRapids: true` on `createRiverSurface` to raise the front of a surge and the pillow of water upstream of a rock. The surface compares flow speed with the shallow-water wave speed and uses the slope along the current to locate a jump. Turbulence and advected foam from the field control bubble clouds and rafts. The accelerating tongue upstream of the jump looks smoother. Over the turbulent roller, the top layer of foam can drift back against the current.
+Set `detailedRapids: true` on `createRiverSurface` to raise the front of a surge and the pillow of water upstream of a rock. The surface compares flow speed with the shallow-water wave speed and uses the slope along the current to locate a jump. Turbulence and advected foam from the field control bubble clouds and rafts. The accelerating tongue upstream of the jump looks smoother. Patches move with the hydraulic velocity and deform under local shear. Counter-rotating eddies disturb their paths in turbulent cells. Short-lived patches replenish fast jets. Longer-lived patches spread across the current as the wake breaks into rafts.
 
-For a silty flood, combine `detailedRapids: true` and `sediment: true`. The surface retains short reflective ripples across steep slopes and transmits more light at thin backlit crests. The extra crest displacement is 58% of the clear rapids setting. Two overlapping phases stretch the foam along the local current with four texture samples per phase. Breaking jumps gather dense caps while gaps between bubbles reveal the water below. Set the scattering and absorption in `lighting` to match the suspended material. The sediment switch has no effect without detailed rapids or when detailed swash takes precedence.
+Set `detailedRapids: 'whitewater'` for the raised jumps, standing waves and crest spray used in Amber Rapids. This mode is for clear, steep reaches flowing toward +Z. You can pass `staticBanks: () => true` to reuse the bank reflection while the camera is stationary. Return `false` whenever reflected scene content changes.
+
+For a silty flood, combine `detailedRapids: true` and `sediment: true`. The surface retains short reflective ripples across steep slopes and transmits more light at thin backlit crests. The extra crest lift is 21% of the clear rapids setting. The roller leans toward the inlet by at most 0.74 cells. Fresh caps gather into cream sheets that darken with age. Thin gaps reveal the water below, and fine grain fades with distance. Set the scattering and absorption in `lighting` to match the suspended material. The sediment switch has no effect without detailed rapids or when detailed swash takes precedence.
 
 The added displacement is visual. Hydraulic samples, vehicle forces and floating cargo keep using the original stage.
 
-This option uses two mipmapped textures on the existing mesh. If a backwash film and `detailedSwash` are also enabled, the shoreline treatment takes precedence. Use `lighting.absorption` to set attenuation per metre and `lighting.scattering` to tint deeper water. For clear shallows, provide opaque bed geometry and keep transmission enabled.
+Each solver tick updates a pool of patches on the GPU, including between draws. A single draw sums density, thickness and age-weighted mass over two overlapping squares of 12 and 32 metres near the camera. Its fourth channel keeps the tallest individual fold, so overlapping patches retain relief even under full coverage. The shader compares heights along the light direction at 3.6 and 14.6 cm to shade gaps between folds. Beyond these the surface uses the coarser hydraulic tracer. The first draw bakes the grain into a mipmapped atlas. Each patch keeps its grain pattern as it stretches and drains.
+
+The default high setting uses 131,072 patches and a 1920 × 960 half-float target. Silty rapids use a 1536 × 768 target for their broader sheets. Set `quality` to `'medium'` for 49,152 patches and 1536 × 768 or `'ultra'` for 196,608 patches and 4096 × 2048.
+
+For repeatable playback, create the surface before stepping the field and replay the same solver inputs from the start. If you supply raw buffers without a field, call `update` at 60 Hz. A seek on raw buffers reconstructs up to 152 ticks using the current buffers, so it cannot recover past changes in flow.
+
+If a backwash film and `detailedSwash` are also enabled, the shoreline treatment takes precedence. Use `lighting.absorption` to set attenuation per metre and `lighting.scattering` to tint deeper water. For clear shallows, provide opaque bed geometry and keep transmission enabled.
 
 ## Sliding sluice
 
@@ -146,7 +154,7 @@ Use `createBackwash(field.state)` in place of the basic wetness tracker. Pass `b
 
 The borrowed state must be a fixed bed. The owned vec4 stores moisture, aeration, deposited foam and previous depth. A shallow moving sheet excites the aeration channel. As the sheet drains, its depth change and residual air deposit foam that fades more slowly. Returning water clears the residue. Moisture dries separately over `drySeconds` (default 5.1). The history is visual and does not affect flow, water volume or collisions. Dispose the history after the surface and any receiving materials.
 
-On a close shoreline view, pass `detailedSwash: true` alongside `backwash` to `createRiverSurface`. This adds a raised, rippled wet edge and two overlapping phases of cellular foam. The surface samples the local velocity and material labels to stretch the sheet. Pass simulation seconds to `surface.update` so this detail stops when you pause the water. The surface owns two extra textures and leaves flow, film and probe depths unchanged. Without a backwash buffer the option has no effect.
+On a close shoreline view, pass `detailedSwash: true` alongside `backwash` to `createRiverSurface`. This adds a raised, rippled wet edge and the same carried foam as detailed rapids. Pass simulation seconds to `surface.update` so this detail stops when you pause the water. The surface leaves flow, film and probe depths unchanged. Without a backwash buffer the option has no effect.
 
 For a matching beach, sample the history and material coordinates at the same vertices as the river. The demo uses the same triangle diagonal and a small vertical offset. `backwashLace(positionWorld.xz, film, labels)` takes the interpolated history and `field.foam.yz` material labels. It returns coverage, relative foam brightness and a shallow edge cutoff in metres. The foam follows the moving labels in deeper water and anchors to sand as depth approaches zero.
 
@@ -253,7 +261,9 @@ Use `const plumes = createImpactPlumes(scene, field, { width, height, dx })` for
 
 After advancing the river, call `plumes.update(renderer, simulationSeconds, { enabled })` then `plumes.prepare(renderer, camera)`. For repeatable fast-moving impacts, prepare after each water tick even when skipping displayed frames. A paused update at the same time reuses the existing history. A rewind or a disabled interval resets the history. Call `plumes.dispose()` before disposing the river.
 
-Set `windTorn: true` at construction for exposed ledges. Strong impacts above the datum launch a dense column. Its shaded core splits into thinner ropes as the water slows and falls. A small fraction blows away in streaks along the projected velocity. This uses the same wall cells and two draws as sheltered spray. The effect reads depth, momentum and foam without feeding spray back into the solver.
+Set `windTorn: true` at construction for exposed ledges. Each wall cell records up to 48 impulses over four seconds. Momentum and run-up set the launch energy. Clumps, detached drops and windblown mist share an initial trajectory, then separate under different drag. The GPU projects them into one reduced-resolution density field and shades the result against the current scene depth. Two depth layers split around the world origin or an optional world-space `focus` node. Each accumulates its own optical thickness and distance. Plumes within one layer can still blend across a foreground object. The composite skips oblique planar reflections.
+
+High (default) and ultra render density at three quarters of each viewport dimension. Medium and low use half dimensions and fewer launches per impulse. Set `returnFoam: true` to deposit falling spray into the coverage channel of the borrowed river foam buffer. The default leaves the field unchanged. Neither mode changes water volume or momentum.
 
 ### Dynamic breaker lines
 
@@ -282,7 +292,7 @@ Use the same layout and extension settings for both constructors. Supply `sunAt`
 
 ## Wheel spray
 
-`createWheelSpray` records the wake of a two-axle vehicle in a RiverField. Each tire samples local water depth, elevation and discharge near its leading shoulder. Signed speed selects the leading axle and current direction influences the launch. The surface sheet and the finer droplets share their launch velocity. Airborne drops keep moving after a stop.
+`createWheelSpray` records the wake of a two-axle vehicle in a RiverField. Each tire samples local water depth, elevation and discharge near its leading shoulder. Signed speed selects the leading axle and current direction influences the launch. The bow wave and the tire spray share a density field. Drops separate from low clumps as the fans open. Airborne drops keep moving after a stop. A film on each tyre and the adjoining sill continues to shed water for up to 0.91 seconds after leaving the water.
 
 ```ts
 import { createWheelSpray } from 'three-waterworks'
@@ -313,7 +323,7 @@ spray.dispose()
 
 Use the centre between axles, with +Y up and local +Z forward. A heading of π/2 radians drives towards world +X at positive speed. Dimensions default to the example. The field is centred on the world origin. Keep the scene transform at identity.
 
-Use the same initialized WebGPU renderer throughout the effect's lifetime. Sample at 60 simulation ticks per second, including ticks skipped for capture. A ring of 96 four-wheel records uses 12 KiB and receives at most 80 samples per second. Repeating an unchanged time reuses the stored contacts. Disabling the effect, moving time backwards, jumping the vehicle or advancing more than 120 ms between samples clears the visible history. Use a continuous clock for slow motion.
+Use the same initialized WebGPU renderer throughout the effect's lifetime. Sample at 60 simulation ticks per second, including ticks skipped for capture. Medium and low quality use 128 particles per wheel sample at half resolution. High and ultra use 256 at three-quarter resolution. A ring of 96 four-wheel records uses 18 KiB and receives at most 80 samples per second. Repeating an unchanged time reuses the stored contacts. Disabling the effect, moving time backwards, jumping the vehicle or advancing more than 120 ms between samples clears the visible history. Use a continuous clock for slow motion.
 
 ## Moving a body through a river
 

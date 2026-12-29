@@ -38,7 +38,12 @@ color nodes. Its optional `sun` node points toward the light. Only the
 sunward edge catches broken glints. Call `disturb` on bobbing objects to
 seed short waves and trailing foam when they plunge. The interaction field
 carries these away, consuming at most one splash and one stroke per tick.
-Powered boats can use their existing swept wake instead.
+Powered boats can use their existing swept wake instead. For the motor
+wake, set `boat.bowLoad` to the two shoulder immersions in the range
+0 (clear of the water) to 1 (fully engaged). Order them +X then −X,
+taking +Z along the velocity. Measure against the unperturbed sea to
+avoid feeding wake height back into the source. Omitting the pair keeps
+both shoulders engaged. The stern jets are independent of bow load.
 
 Start with the default 9 mm contact width. If you override
 `add(object, shape, { width })`, use metres in the range `0 < width <= .15`.

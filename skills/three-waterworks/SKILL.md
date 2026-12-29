@@ -19,6 +19,10 @@ For automatic startup in a new scene, use `await startOcean({ look: 'sunset', qu
 
 Use `createCoast(scene, bed, { quality: 'high', barrel: true, level: 0 })` for a beach with plunging breakers and an adjustable tide. Supply `level` at construction to call `setLevel` later. Samples follow the underlying surface beneath the curling lip. For a rough spectral sea, use `bluewaterPreset('storm')`. Adjust `seaAge` for breaking and spray and `lowOvercast` for storm lighting.
 
+For carried foam in rapids, enable `detailedRapids: true` on `createRiverSurface`. Start with `quality: 'medium'` for a smaller patch pool. For a scripted barrel, create the surf first and pass `surf.shoreline` to `createOcean`. Update the surf before drawing and dispose of the ocean before the surf.
+
+Use `createParticleField` for public tank and spill simulations. The gallery's High-quality Dam Break and Impact Flume scenes use an internal PIC/FLIP solver.
+
 ## Float a model
 
 Use `createFloat(gltf.scene, { mass, pontoons, mask })`. Derive pontoons from rigid mesh bounds for a first pass. Use authored pontoons for irregular hulls, with object-local centers and radii in world metres. Feed a fixed-step physics engine via `loads(sample, motion, dt)`, or call `step(dt, ocean.sample)` for a simple float. Use `wake()` for the body's world XZ and velocity. Pass the float's `mask` to the sea when creating it and sync the mask after moving the hull externally.

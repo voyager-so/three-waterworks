@@ -42,7 +42,7 @@ export function createRegatta(scene:Scene,solo=false,contact?:ReturnType<typeof 
     racer.userData.hullContact=line?.id??-1
     return line
   })
-  if(contact)paint.colorNode=contact.paint(paint.colorNode as Node<'vec3'>,
+  if(contact&&!detailed)paint.colorNode=contact.paint(paint.colorNode as Node<'vec3'>,
     reference('userData.hullContact','float',null) as Node<'float'>)
   const gates=solo?sprintMarks:gateMarks
   const marks=gates.map(({x,z,flag})=>{
@@ -103,7 +103,7 @@ export function createRegatta(scene:Scene,solo=false,contact?:ReturnType<typeof 
   }
   update(0,()=>0)
   return {
-    boats:raceFleet,update,racers,
+    boats:raceFleet,update,racers,paint,time,
     cameraFloor(x:number,z:number){
       let height=floor(x,z)
       // The solo camera samples its entire sight line back to its own hull.

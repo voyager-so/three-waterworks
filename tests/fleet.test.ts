@@ -46,3 +46,13 @@ test('invalid wakes fail before advancing time, touching spray or submitting com
   } finally {ocean.dispose()}
   assert.equal(scene.children.length,0)
 })
+
+test('sweep bow contact independently on each side and reset across a jump',()=>{
+  const slots=new WakeSlots(1)
+  slots.finish({...hull(1),bowLoad:[1,0]})
+  slots.sample({...hull(2),bowLoad:[0,1]},.25)
+  assert.deepEqual(slots.loads[0].value.toArray(),[.25,.75])
+  slots.sample(hull(18),.5)
+  assert.deepEqual(slots.loads[0].value.toArray(),[1,1])
+  for(const value of [NaN,-.01,1.1])assert.throws(()=>slots.validate({...hull(2),bowLoad:[value,0]}),RangeError)
+})

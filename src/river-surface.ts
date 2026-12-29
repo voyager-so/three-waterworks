@@ -1,15 +1,20 @@
+import {rollerSpray} from './river-spray.js'
+import {boilLift,boilLight,rapidAxis,riverRollers,rollerCurve} from './river-whitewater.js'
 import {rapidLift,rapidWaves,rapidLight} from './river-rapids.js'
-import {swashFront,swashLift,swashTexture,swashWGSL} from './coast/swash.js'
+import {swashFront,swashLift} from './coast/swash.js'
+import {carriedWGSL,createCarriedFoam,swashPoresWGSL} from './carried-foam.js'
+import {windBands} from './wind-ripples.js'
+import {riverClock} from './river-field.js'
 import {foamLightWGSL,frothTexture} from './spectral/froth.js'
 import {bindLighting,environment,type WaterLightingOptions} from './lighting.js'
 import { planarFilter } from './planar-filter.js'
 import { backwashLace } from './backwash.js'
-import { type WebGPURenderer,
+import { type WebGPURenderer, type Camera, type NodeFrame, Matrix4, Vector2,
   Vector3, BufferAttribute, BufferGeometry, Mesh, MeshBasicNodeMaterial, NoBlending, type Node, type Scene, type StorageBufferAttribute,
 } from 'three/webgpu'
 import {
-  cameraPosition, reflect, cameraProjectionMatrix, cameraViewMatrix, positionGeometry, positionWorld, reflector,
-  screenSize, screenUV, storage, texture, mix, float, uint, vertexIndex, uniform, varying, vec3, vec4, wgsl, wgslFn,
+  attribute, cameraPosition, reflect, cameraProjectionMatrix, cameraViewMatrix, positionGeometry, positionWorld, reflector,
+  screenSize, screenUV, storage, texture, mix, float, uint, vertexIndex, uniform, varying, vec2, vec3, vec4, wgsl, wgslFn,
 } from 'three/tsl'
 import { createTransmission } from './transmission.js'
 
@@ -41,6 +46,8 @@ export const riverLevelWGSL=`fn riverLevel(
   return vec4f(stage-dz*grade,slope,c.x+(stage-h));
 }`
 const level=wgslFn(riverLevelWGSL)
+const surfaceStage=wgslFn('fn surfaceStage(q:mat3x3f)->vec3f{return q[0];}')
+const rollerHeight=wgslFn('fn rollerHeight(q:mat3x3f)->vec3f{return q[1];}')
 
 const optics=wgsl(`
 fn streamHash(p:vec2f)->f32{
@@ -62,8 +69,8 @@ fn streamGrad(p:vec2f)->vec3f{
 }
 `)
 
-// Local velocity flow mapping, cross-faded before shear would stretch the
-// texture. The solver's advected labels bend these ripples around obstacles.
+// Independent travelling wave bands survive in clear water. Shorter
+// turbulence attached to the current comes from the material patches.
 const waves=wgslFn(`fn riverWaves(
   p:vec3f,s:vec4f,momentum:vec2f,trail:vec4f,t:f32,grid:vec4f
 )->vec4f{
@@ -73,19 +80,21 @@ const waves=wgslFn(`fn riverWaves(
   let end=riverEndFade(p.z,grid,2.,0.);
   let energy=saturate(trail.w*.8+trail.x*.35+length(s.yz)*.85);
   let q=p.xz+.14*(1.-end)*(trail.yz-p.xz);
-  // Each phase is fully invisible at its reset. Offset successive cycles
-  // irrationally and stagger the resets along the reach to avoid pulsing.
-  let phase=t*.93+.11*p.z+vec2f(0.,.5);
-  let age=fract(phase)-.5;
-  let a=q-v*age.x/.93+fract(floor(phase.x)*vec2f(.618,.382))*7.;
-  let b=q-v*age.y/.93+vec2f(1.1,7.2)+fract(floor(phase.y)*vec2f(.414,.732))*7.;
-  let blend=abs(age.x)*2.;
-  let large=mix(streamGrad(a*vec2f(2.2,3.8)),streamGrad(b*vec2f(2.2,3.8)),blend);
-  let small=mix(streamGrad(11.*a+large.x),streamGrad(11.*b+large.x),blend);
-  let pixel=length(fwidth(p.xz));
-  let chop=large.yz*(.085+.018*speed+.084*energy)
-     +small.yz*(.068+.082*energy)*(1.-smoothstep(.02,.12,pixel));
-  return vec4f(large.x,s.yz+wet*chop,energy);
+  let dx=dpdx(q);
+  let dy=dpdy(q);
+  var chop=vec2f(0.);
+  var light=.5;
+  ${windBands.map(({kx,kz,omega,phase,slope},index)=>`{
+    let k=vec2f(${kx},${kz});
+    let footprint=vec2f(dot(k,dx),dot(k,dy));
+    let crest=cos(dot(k,q)-t*${omega}+${phase})*exp(-.13*dot(footprint,footprint));
+    chop+=normalize(k)*(${slope}*crest);
+    ${index<6?'light+=.086*crest;':''}
+  }`).join('\n  ')}
+  // Short wind ripples break up the reflection between whitecaps.
+  let ripple=streamGrad(14.*q+vec2f(1.61,-4.39)*t);
+  chop+=.096*ripple.yz*(1.-smoothstep(.021,.091,length(fwidth(q))));
+  return vec4f(light,s.yz+wet*(.81+.13*speed+.59*energy)*chop,energy);
 }`,[optics,riverEnd])
 
 const project=wgslFn(`fn riverMirror(uv:vec2f,grade:f32,view:mat4x4f,s:vec4f,p:vec3f,eye:vec3f,size:vec2f,width:f32)->vec4f{
@@ -116,7 +125,7 @@ const elevated=wgslFn(`fn riverProjected(
   return vec3f(clamp(q,vec2f(0.),vec2f(1.)),valid*smoothstep(-.06,.08,up));
 }`)
 
-const stream=(rapids:boolean,silt:boolean)=>wgslFn(`fn streamColor(
+const stream=(rapids:boolean,silt:boolean,carried:boolean)=>wgslFn(`fn streamColor(
   p:vec3f,eye:vec3f,s:vec4f,depth:f32,trail:vec4f,bed:vec4f,reflection:vec3f,confidence:f32,amount:f32,grid:vec4f,sun:vec3f,exposure:f32,
   sunTint:vec3f,skyLight:vec3f,deep:vec3f,extinction:vec3f,widthExtra:f32
 )->vec3f{
@@ -151,11 +160,10 @@ const stream=(rapids:boolean,silt:boolean)=>wgslFn(`fn streamColor(
   let gloss=mix(water*tint+backlight,rough,.037+.68*fresnel+.123*sheen)
     +sunTint*(.78*sparkling+lobe)*direct;
   `:`let gloss=mix(water*tint,reflected,fresnel)+sunTint*sparkling*direct;`}
+  ${carried?'return gloss;':`
   // Cellular spacing in the solver's material coordinates. A small Eulerian
   // component preserves fine detail where vortices compress the labels.
   let labels=mix(trail.yz,p.xz,riverEndFade(p.z,grid,3.,0.));
-  // The wave signal s.x already crossfades velocity-mapped samples.
-  // Fixed downstream scrolling would slide uphill through return eddies.
   // At a stagnation line a single cell can span metres of labels.
   // Limit that stretch so the same filament cannot span the whole rock.
   let drift=labels-p.xz;
@@ -179,8 +187,8 @@ const stream=(rapids:boolean,silt:boolean)=>wgslFn(`fn streamColor(
   if(foam<=0.){return gloss;}
   let shade=.24+.73*dot(sun,n)+.28*s.x;
   let cap=foamLight(vec3f(.47,.55,.61)*tint,sunTint*direct,water,foam,.61+.81*fine,shade,saturate(dot(-view,sun)));
-  return mix(gloss,cap,foam);
-}`,[optics,riverEnd,wgsl(foamLightWGSL)])
+  return mix(gloss,cap,foam);`}
+}`,carried?[]:[optics,riverEnd,wgsl(foamLightWGSL)])
 
 // Resolve the capillary band independently of the hydraulic labels.
 // The two travelling components cross, rather than translating in lockstep.
@@ -194,32 +202,50 @@ const swashRipples=wgslFn(`fn swashRipples(p:vec3f,wave:vec4f,h:f32,t:f32,flow:v
   return normalize(vec3f(-slope.x,1.,-slope.y));
 }`)
 
-// Spread the wave face over its height as it pitches towards +Z.
-// Keep material travel short where the hydraulic labels converge.
-const swashLight=wgslFn(`fn swashLight(p:vec3f,flow:vec2f,history:vec4f,trail:vec4f,t:f32,front:vec4f,
+const swashLight=wgslFn(`fn swashLight(p:vec3f,history:vec4f,trail:vec4f,front:vec4f,
     base:vec3f,sun:vec3f,key:vec3f,exposure:f32,amount:f32,
-    froth:texture_2d<f32>,smp:sampler,tile:texture_2d<f32>,linear:sampler)->vec3f{
-  let cycle=t*1.37;
-  let age=fract(cycle+vec2f(0.,.5))-.5;
-  let blend=1.-smoothstep(0.,.5,abs(age.x));
-  let slip=trail.yz-p.xz;
-  let shift=.24*slip/(1.+1.18*length(slip));
-  let drift=flow*.73/(1.+.15*length(flow));
-  let q=vec2f(p.x,p.z-.76*p.y)-shift;
+    region:vec4f,field:texture_2d<f32>,linear:sampler,tile:texture_2d<f32>,smp:sampler)->vec3f{
   let h=max(0.,front.w);
   let shallow=1.-smoothstep(.09,.36,h);
   let rim=(1.-smoothstep(.006,.026,h))*smoothstep(.04,.68,history.y);
   let source=shallow*max(.38*history.y,.29*history.z);
-  let mass=max(.92*trail.x,source);
-  let mat=washSheet(q,drift*age.x,drift*age.y,blend,mass,trail.w,rim,cycle,sun.xz,froth,smp,tile,linear);
-  let cover=saturate(amount*max(mat.x*1.17,rim));
-  let relief=mat.y;
-  let sunlight=saturate(dot(front.xyz,sun)+relief*.88);
-  let fill=vec3f(.29,.38,.49)*clamp(.93+relief,.44,1.23);
-  let white=fill+key*exposure*(.24+.78*sunlight)*clamp(1.+relief,.43,1.53);
+  let sheet=washSheet(p.xz,region,max(trail.x,source),trail.w,sun.xz,field,linear);
+  let mat=swashPores(sheet,p.xz,trail.yz,tile,smp);
+  let cover=saturate(amount*max(mat.x*1.17,.59*rim+.26*source));
+  let sunlight=saturate(dot(front.xyz,sun)+mat.y*.88);
+  let fill=vec3f(.29,.38,.49)*clamp(.93+mat.y,.44,1.23);
+  let white=fill+key*exposure*(.24+.78*sunlight)*clamp(1.+mat.y,.43,1.53);
   let shadow=1.-.33*mat.z*saturate(amount)*shallow;
-  return mix(base*shadow,white,cover*(.56+.44*smoothstep(.01,.91,cover+.47*relief)));
-}`,[wgsl(swashWGSL)])
+  return mix(base*shadow,white,cover*(.56+.44*mat.w));
+}`,[wgsl(carriedWGSL+swashPoresWGSL)])
+
+// Keep the planar image while the banks and camera are fixed. Surface
+// distortion, roughness and refraction still use the current wave field.
+function reuseBanks(mirror:ReturnType<typeof reflector>,stable:()=>boolean){
+  const base=mirror.reflector, render=base.updateBefore.bind(base)
+  const eye=new Matrix4(), projection=new Matrix4(), plane=new Matrix4()
+  const size=new Vector2(), current=new Vector2()
+  let last:Camera|null=null, owner:NodeFrame['renderer']=null, scene:Scene|null=null
+  base.updateBefore=frame=>{
+    const {camera,renderer}=frame
+    if(camera&&renderer&&stable()){
+      renderer.getDrawingBufferSize(current)
+      if(last===camera&&owner===renderer&&scene===frame.scene&&base.hasOutput&&!base.forceUpdate
+        &&size.equals(current)&&eye.equals(camera.matrixWorld)&&projection.equals(camera.projectionMatrix)
+        &&plane.equals(base.target.matrixWorld))return
+      size.copy(current)
+      eye.copy(camera.matrixWorld)
+      projection.copy(camera.projectionMatrix)
+      plane.copy(base.target.matrixWorld)
+      owner=renderer
+      scene=frame.scene
+      last=camera
+    }else last=null
+    const result=render(frame)
+    if(result===false)last=null
+    return result
+  }
+}
 
 export interface RiverOptics extends RiverLayout {
   /** Shared optical controls, including the off-screen reflection. */
@@ -234,12 +260,17 @@ export interface RiverOptics extends RiverLayout {
   sunAt?:(position:Node<'vec3'>)=>Node<'float'>
   /** Optional borrowed field returned by createBackwash. */
   backwash?:StorageBufferAttribute
-  /** Raise moving edges and resolve cell walls on the backwash film. */
+  /** Patch budget for detailed swash and rapids. Defaults to high. */
+  quality?:'medium'|'high'|'ultra'
+  /** Raise moving edges and carry bubbles on the backwash film. */
   detailedSwash?:boolean
-  /** Add standing rollers, aeration and cellular foam on turbulent reaches. */
-  detailedRapids?:boolean
+  /** Add standing rollers, aeration and carried foam. The whitewater
+   * mode adds a wave train and spray on steep reaches flowing toward +Z. */
+  detailedRapids?:boolean|'whitewater'
   /** Stretch dirty foam along the current when detailed rapids are enabled. */
   sediment?:boolean
+  /** Reuse a fixed view of static banks. Return false when reflected content changes. */
+  staticBanks?:()=>boolean
   reflections?:boolean
   transmission?:boolean
   /** X in metres at a given Z, used only outside the simulated reach. */
@@ -266,44 +297,73 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
   if(film&&(film.itemSize!==4||film.count!==nx*nz||!(film.array instanceof Float32Array)))
     throw RangeError('Expected one float32 backwash vec4 per cell')
   const grid=uniform(layout)
+  const refined=options.detailedRapids==='whitewater'&&!options.sediment&&!(film&&options.detailedSwash)
+  const steps=options.quality==='medium'?2:3
+  const cols=refined?rapidAxis(nx,(nx-1)/2,Math.min(24,5.75/dx),steps):null
+  const lines=refined?rapidAxis(rows,before+(nz-1)/2,Math.min(32,7.75/dx,(nz-1)/2),steps):null
+  const width=cols?.length??nx,length=lines?.length??rows
+  const coordinates=refined?new Float32Array(2*width*length):null
   // Direct typed arrays avoid large intermediate JS arrays for dense grids.
-  const p=new Float32Array(3*nx*rows)
-  const indices=nx*rows<=65535?Uint16Array:Uint32Array
-  const triangles=new indices(6*(nx-1)*(rows-1))
+  const p=new Float32Array(3*width*length)
+  const indices=width*length<=65535?Uint16Array:Uint32Array
+  const triangles=new indices(6*(width-1)*(length-1))
   const edge=(nz-1)*dx/2
   let cursor=0
-  for(let row=0;row<rows;row++){
-    const j=row-before
+  for(let row=0;row<length;row++){
+    const j=(lines?.[row]??row)-before
     const z=Math.max(-edge-up,Math.min(edge+down,(j+.5-nz/2)*dx))
     const shift=j<0||j>=nz?centerline(z)-centerline(Math.sign(z)*edge):0
     if(!Number.isFinite(Math.fround(Math.abs(shift)+nx*dx)))throw new RangeError('Invalid river centerline')
-    for(let col=0;col<nx;col++){
-      const i=row*nx+col
-      p[3*i]=(col+.5-nx/2)*dx+shift
+    for(let col=0;col<width;col++){
+      const i=row*width+col
+      const column=cols?.[col]??col
+      if(coordinates){
+        coordinates[2*i]=column
+        coordinates[2*i+1]=Math.max(0,Math.min(nz-1,j))
+      }
+      p[3*i]=(column+.5-nx/2)*dx+shift
       p[3*i+2]=z
-      if(col===nx-1||row===rows-1)continue
-      triangles[cursor++]=i;triangles[cursor++]=i+nx;triangles[cursor++]=i+1
-      triangles[cursor++]=i+nx;triangles[cursor++]=i+nx+1;triangles[cursor++]=i+1
+      if(col===width-1||row===length-1)continue
+      triangles[cursor++]=i;triangles[cursor++]=i+width;triangles[cursor++]=i+1
+      triangles[cursor++]=i+width;triangles[cursor++]=i+width+1;triangles[cursor++]=i+1
     }
   }
   const geometry=new BufferGeometry()
   geometry.setAttribute('position',new BufferAttribute(p,3))
   geometry.setIndex(new BufferAttribute(triangles,1))
+  if(coordinates)geometry.setAttribute('column',new BufferAttribute(coordinates,2))
   const slope=uniform(grade)
   const live=bindLighting(options.lighting),sky=environment(options.lighting)
   const localFoam=uniform(1)
   const amount=live?localFoam.mul(live.foam):localFoam
   const field=storage(state,'vec4').toReadOnly()
   const labels=storage(foam,'vec4').toReadOnly()
-  // Exact integer row/column before clamping the repeated end sections.
-  const x=float(vertexIndex.mod(uint(nx)))
-  const z=float(vertexIndex.div(uint(nx))).sub(before).clamp(0,nz-1)
+  // Anchor the spline on the nearest simulation cell. Interpolate
+  // transported quantities separately so they stay bounded at shocks.
+  const rollers=refined?riverRollers(source,nx,nz,dx):undefined
+  const coord=refined?attribute('column','vec2'):null
+  const x=coord?coord.x.round():float(vertexIndex.mod(uint(nx)))
+  const z=coord?coord.y.round():float(vertexIndex.div(uint(nx))).sub(before).clamp(0,nz-1)
   const at=(dx:number,dz:number)=>field.element(uint(
     z.add(dz).clamp(0,nz-1).mul(nx).add(x.add(dx).clamp(0,nx-1))))
   const i=uint(z.mul(nx).add(x))
-  const cell=field.element(i)
-  const trail=varying(labels.element(i))
-  const sample=level({p:positionGeometry.xz,grade:slope,grid,c:cell,
+  const f=coord?.sub(vec2(x,z))
+  const interpolate=(buffer:typeof field)=>{
+    if(!f)return buffer.element(i)
+    const u=x.add(f.x.sign()).clamp(0,nx-1),v=z.add(f.y.sign()).clamp(0,nz-1)
+    const a=buffer.element(uint(z.mul(nx).add(u)))
+    const b=buffer.element(uint(v.mul(nx).add(x)))
+    const c=buffer.element(uint(v.mul(nx).add(u)))
+    return mix(mix(buffer.element(i),a,f.x.abs()),mix(b,c,f.x.abs()),f.y.abs())
+  }
+  const cell=interpolate(field)
+  const trail=varying(interpolate(labels))
+  const tap=(u:number,v:number)=>rollers!.field.element(uint(
+    z.add(v).clamp(0,nz-1).mul(nx).add(x.add(u).clamp(0,nx-1))))
+  const curve=rollers&&f?rollerCurve({f,grid,p:positionGeometry.xz,grade:slope,
+    a:tap(-1,-1),b:tap(0,-1),c:tap(1,-1),d:tap(-1,0),e:tap(0,0),g:tap(1,0),
+    h:tap(-1,1),j:tap(0,1),k:tap(1,1)}) as Node<'mat3'>:undefined
+  const sample=curve?vec4(surfaceStage(curve) as Node<'vec3'>,cell.x):level({p:positionGeometry.xz,grade:slope,grid,c:cell,
     w:at(-1,0),e:at(1,0),n:at(0,-1),s:at(0,1),ne:at(1,-1),sw:at(-1,1),
   }) as Node<'vec4'>
   const stateHere=varying(sample)
@@ -312,23 +372,38 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
   const chop=waves({p:positionWorld,s:stateHere,momentum,trail,t,grid}) as Node<'vec4'>
   const history=film&&storage(film,'vec4').toReadOnly().element(i)
   const swash=history&&options.detailedSwash
-  const rapids=options.detailedRapids&&!swash
+  const rapids=!swash&&options.detailedRapids
   const silt=!!(rapids&&options.sediment)
-  const detail=swash||rapids?{froth:texture(frothTexture()),tile:texture(swashTexture())}:undefined
+  const clock=riverClock(foam)
+  const grain=swash||rapids?frothTexture():undefined
+  const patches=grain?createCarriedFoam(clock?.state??state,foam,{width:nx,height:nz,dx},options.quality??'high',grain,
+    silt?'silt':rollers?'whitewater':rapids?'river':'film'):undefined
+  const detail=patches&&{region:patches.region,field:patches.map,linear:patches.map}
   const flow=momentum.div(stateHere.w.max(.025))
-  const air=rapids&&detail?rapidLift({p:positionGeometry.xz,s:sample,c:cell,trail:labels.element(i),
-    grid,t,grade:slope,froth:detail.froth,smp:detail.froth}) as Node<'vec4'>:undefined
-  const original=detail&&swash?swashRipples(positionWorld,chop,stateHere.w,t,flow,detail.froth,detail.froth) as Node<'vec3'>:undefined
-  const front=detail&&history&&original?swashFront(positionWorld.xz,stateHere.w,original,flow,varying(history.y),t,
-    detail.froth,detail.froth) as Node<'vec4'>:undefined
+  const direction=live?.sun??uniform(sun.clone().normalize())
+  const lightStep=direction.xz.div(direction.xz.length().max(.1)).mul(2.24).round()
+  const toward=(d:number)=>uint(z.add(lightStep.y.mul(d)).clamp(0,nz-1).mul(nx)
+    .add(x.add(lightStep.x.mul(d)).clamp(0,nx-1)))
+  const air=rollers&&curve&&detail?boilLift({p:positionGeometry.xz,roll:rollerHeight(curve),t,grid,stage:sample.x,
+    near:field.element(toward(1)),far:field.element(toward(2)),sun:direction,
+    rise:vec2(rollers.field.element(toward(1)).x,rollers.field.element(toward(2)).x),...detail}) as Node<'vec4'>
+    :rapids&&detail?rapidLift({p:positionGeometry.xz,s:sample,c:cell,trail:labels.element(i),
+    grid,grade:slope,...detail}) as Node<'vec4'>:undefined
+  const froth=grain&&texture(grain)
+  const original=froth&&swash?swashRipples(positionWorld,chop,stateHere.w,t,flow,froth,froth) as Node<'vec3'>:undefined
+  const front=froth&&history&&original?swashFront(positionWorld.xz,stateHere.w,original,flow,varying(history.y),t,
+    froth,froth) as Node<'vec4'>:undefined
   const wave=front?vec4(chop.x,front.xz.negate().div(front.y.max(.18)),chop.w)
-    :air&&detail?rapidWaves(silt)(positionWorld,stateHere,chop,varying(air),flow,t,detail.froth,detail.froth) as Node<'vec4'>:chop
-  const mirror=reflections?reflector({resolutionScale:.56,bounces:false,generateMipmaps:true}):null
+    :air&&detail?rapidWaves(silt,refined)({p:positionWorld,s:stateHere,wave:chop,air:varying(air),flow,...detail}) as Node<'vec4'>:chop
+  // Whitewater breaks up reflected detail below the foam scale.
+  const resolutionScale=refined?.42:.56
+  const mirror=reflections?reflector({resolutionScale,bounces:false,generateMipmaps:true}):null
   const planar=height===undefined?project({uv:screenUV.flipX(),grade:slope,view:cameraViewMatrix,
-    s:wave,p:positionWorld,eye:cameraPosition,size:screenSize.mul(.56),width:live?.roughness??float(0)}) as Node<'vec4'>:null
+    s:wave,p:positionWorld,eye:cameraPosition,size:screenSize.mul(resolutionScale),width:live?.roughness??float(0)}) as Node<'vec4'>:null
   const coords=planar??elevated({grade:slope,stage:uniform(stage),height:uniform(height!),view:cameraViewMatrix,
     proj:cameraProjectionMatrix,s:wave,p:positionWorld,eye:cameraPosition}) as Node<'vec3'>
   if(mirror){
+    if(options.staticBanks)reuseBanks(mirror,options.staticBanks)
     mirror.target.rotation.x=-Math.PI/2+Math.atan(grade)
     mirror.target.position.y=stage
     mirror.uvNode=coords.xy
@@ -336,27 +411,33 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
   }
   const refraction=transmission?createTransmission(wave):null
   const material=new MeshBasicNodeMaterial({transparent:transmission,blending:NoBlending,alphaTest:.012})
-  const lift=swash&&history?swashLift(sample.w,cell,history.y) as Node<'float'>:silt?air?.x.mul(.58):air?.x
-  material.positionNode=vec3(positionGeometry.x,lift?sample.x.add(lift):sample.x,positionGeometry.z)
+  const lift=swash&&history?swashLift(sample.w,cell,history.y) as Node<'float'>:silt?air?.x.mul(.21):air?.x
+  // Lean the roller back into the incoming stream.
+  const zLip=rollers&&air?positionGeometry.z.sub(air.x.mul(.34).clamp(-.14*dx,.53*dx))
+    :silt&&air?positionGeometry.z.sub(air.x.mul(.56).min(.74*dx)):positionGeometry.z
+  material.positionNode=vec3(positionGeometry.x,lift?sample.x.add(lift):sample.x,zLip)
   const exposure=options.sunAt?.(positionWorld)??float(1)
   const lace=history&&!swash?backwashLace(positionWorld.xz,varying(history),trail.yz):null
-  material.opacityNode=front?front.w.greaterThan(.002).select(1,0):stateHere.w.greaterThan(lace?lace.z:float(.018)).select(1,0)
+  material.opacityNode=front?front.w.greaterThan(.002).select(1,0):stateHere.w.greaterThan(lace?lace.z:float(refined?.004:.018)).select(1,0)
   const ray=reflect(positionWorld.sub(cameraPosition).normalize(),vec3(wave.y.negate(),1,wave.z.negate()).normalize())
-  const direction=live?.sun??uniform(sun.clone().normalize()),key=live?.key??vec3(1,.65,.27)
+  const key=live?.key??vec3(1,.65,.27)
+  const spray=rollers?rollerSpray(scene,source,layout,rollers.waves,options.quality!=='medium',options.lighting,direction):undefined
   const deep=live?.scatter??live?.deep??vec3(.012,.144,.132)
-  const radiance=stream(!!rapids,silt)({p:positionWorld,eye:cameraPosition,s:wave,depth:stateHere.w,trail,
+  const radiance=stream(!!rapids,silt,!!detail)({p:positionWorld,eye:cameraPosition,s:wave,depth:stateHere.w,trail,
     bed:refraction?.sample??vec4(0,0,0,-1),reflection:mirror?.rgb??vec3(0),confidence:mirror?coords.z:uniform(0),amount:detail?float(0):amount,grid,
     sun:direction,exposure,sunTint:key,
     skyLight:sky?sky(ray):vec3(-1),deep,
     extinction:live?.absorption??vec3(2.86,1.32,1.04),widthExtra:live?.roughness??float(0)}) as Node<'vec3'>
-  const color=air&&detail?rapidLight(silt)({p:positionWorld,h:stateHere.w,flow,trail,air:varying(air),wave,t,
-    base:radiance,deep,sun:direction,key,exposure,amount,froth:detail.froth,smp:detail.froth,
-    tile:detail.tile,linear:detail.tile}) as Node<'vec3'>:radiance
+  let color=radiance
+  if(air&&detail){
+    const light={p:positionWorld,h:stateHere.w,flow,trail,air:varying(air),wave,eye:cameraPosition,
+      base:radiance,deep,sun:direction,key,exposure,amount,...detail}
+    color=(rollers&&froth?boilLight({...light,t,tile:froth,smp:froth}):rapidLight(silt)(light)) as Node<'vec3'>
+  }
   material.colorNode=options.shade?.(positionWorld,color)??color
-  if(detail&&front&&history){
-    const {froth,tile}=detail
-    material.colorNode=swashLight({p:positionWorld,flow,history:varying(history),trail,t,front,
-      base:material.colorNode,sun:direction,key,exposure,amount,froth,smp:froth,tile,linear:tile}) as Node<'vec3'>
+  if(detail&&front&&history&&froth){
+    material.colorNode=swashLight({p:positionWorld,history:varying(history),trail,front,
+      base:material.colorNode,sun:direction,key,exposure,amount,tile:froth,smp:froth,...detail}) as Node<'vec3'>
   }else if(lace){
     const shade=mix(vec3(.34,.50,.58),vec3(1.27,1.21,1.08),exposure.saturate()).mul(lace.y)
     material.colorNode=mix(material.colorNode as Node<'vec3'>,shade,lace.x.mul(amount).saturate())
@@ -366,22 +447,37 @@ export function createRiverSurface(scene:Scene,source:RiverSource,
   mesh.frustumCulled=false
   if(transmission)mesh.renderOrder=-1000
   if(mirror)mesh.add(mirror.target)
+  if(patches){
+    clock?.listeners.add(patches.step)
+    mesh.onBeforeRender=(renderer,_scene,camera)=>patches.resolve(renderer as unknown as WebGPURenderer,camera)
+  }
   scene.add(mesh)
-  let disposed=false
+  let disposed=false,rawFrame=-1
   return {
     mesh,foam:localFoam,
     get time(){return t.value},
-    update(_renderer:WebGPURenderer,time:number,{foam=1}:{foam?:number}={}){
+    update(renderer:WebGPURenderer,time:number,{foam=1,spray:show=true}:{foam?:number;spray?:boolean}={}){
       if(disposed)throw new Error('River surface has been disposed')
       if(!Number.isFinite(time))throw new RangeError('Invalid river time')
       if(!Number.isFinite(foam)||foam<0)throw new RangeError('Invalid foam amount')
+      // Raw attributes have no solver clock. On a seek, replay at most
+      // one maximum lifetime against the caller's current velocity field.
+      if(patches&&!clock){
+        const frame=Math.min(0xffffffff,Math.max(0,Math.round(time*60)))
+        const start=Math.max(frame<rawFrame?0:rawFrame+1,frame-152)
+        for(let i=start;i<=frame;i++)patches.step(renderer,i)
+        rawFrame=frame
+      }
+      rollers?.update(renderer,time)
+      spray?.update(renderer,time,show)
       localFoam.value=foam
       t.value=time
     },
     dispose(){
       if(disposed)return
       mirror?.dispose()
-      detail?.tile.value.dispose();detail?.froth.value.dispose()
+      if(patches)clock?.listeners.delete(patches.step)
+      spray?.dispose();rollers?.dispose();patches?.dispose();grain?.dispose()
       refraction?.dispose()
       mesh.removeFromParent()
       geometry.dispose()

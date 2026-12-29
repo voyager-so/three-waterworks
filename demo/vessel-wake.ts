@@ -72,8 +72,11 @@ export function vesselWake(material:MeshBasicNodeMaterial,pool:InteractionField,
   const boat=uniform(new Vector4(0,0,0,1)),drive=uniform(0),time=uniform(0)
   const noise=texture(frothTexture()),cells=texture(foamStructure())
   const surface=material.positionNode as Node<'vec3'>
-  const wave=ridge(surface,boat,drive,scale) as Node<'vec3'>
-  material.positionNode=surface.add(vec3(0,wave.x,0))
+  // The cutter has a separate displaced shoulder. Only shade its
+  // advected stern wash here, without a second bow ridge.
+  const aft=surface.xz.sub(boat.xy).dot(boat.zw).div(scale).negate().add(3.12)
+  const wave=radius?vec3(0,0,aft):ridge(surface,boat,drive,scale) as Node<'vec3'>
+  if(!radius)material.positionNode=surface.add(vec3(0,wave.x,0))
   const {field,size,origin,focus}=pool
   const foam=storage(field,'vec4').toReadOnly()
   // The jets entrain surrounding water as they age. Spread their
@@ -92,7 +95,7 @@ export function vesselWake(material:MeshBasicNodeMaterial,pool:InteractionField,
   const row=(j:number)=>mix(foam.element(i.add(uint(j))).w,foam.element(i.add(uint(j+1))).w,f.x)
   const range=(focus?point.sub(focus):point).abs()
   const fade=range.x.max(range.y).smoothstep(focus?21:27,focus?27:32).oneMinus()
-  const mass=mix(row(0),row(size),f.y).mul(fade)
+  const mass=mix(row(0),row(size),f.y).mul(fade).mul(radius?aft.smoothstep(2,5):1)
   material.colorNode=wash({rgb:material.colorNode!,p:positionWorld,wave:varying(wave),mass:varying(mass),
     amount,t:time,scale,noise,smp:noise,cells,linear:cells}) as Node<'vec3'>
   return {

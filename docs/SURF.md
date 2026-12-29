@@ -7,11 +7,11 @@ Open `?scene=surf`. Orbit starts on the shoulder. Choose Low for the view from t
 ```ts
 import { createOcean, createSurf } from 'three-waterworks'
 
+const surf=createSurf(scene,{quality:'high'})
 const ocean=createOcean(scene,{
-  style:'reef', shoreline:{start:-3,end:5.5},
+  style:'reef', shoreline:surf.shoreline,
   reflections:true, transmission:true
 })
-const surf=createSurf(scene,{quality:'high'})
 function tick(dt:number){
   ocean.step(renderer,dt)
   surf.update(renderer,ocean.time)
@@ -23,15 +23,23 @@ function tick(dt:number){
 Provide an opaque sand plane rising at 0.16 m per metre toward +Z, with sea level at z=6. The breaker spans ±26 m in X and is designed for this slope. Place the camera above mean water looking toward negative Z. In the interactive example the ground shader also uses `swashFront(x,t)` to compute a drying film.
 
 - The 8-second clock includes local delay and curvature along the crest. `breakerProfile(x,t)` returns crest height, horizontal location, phase and curl. `breakerLip(x,t)` locates the tip.
-- Two strips let successive wave fronts coexist across the cycle seam. The vertex shader evaluates the sections, including the overhang. The ocean draws before the translucent crest so submerged geometry cannot contaminate the copied color and depth.
-- `surf.update(renderer, t, { spray, foam, swellTime })` allows independent seeking. Keep swellTime tied to the actual ocean clock while previewing a wave at a different t. The slider changes the crest, airborne spray, run-up and damp sand. It leaves the interaction field and background swell alone.
+- Two strips let successive wave fronts coexist across the cycle seam. A compute pass resamples the sections by arc length and displaces them with crossing wave packets. The ocean draws before the translucent crest so submerged geometry cannot contaminate the copied color and depth.
+- `surf.update(renderer, t, { spray, foam, swellTime })` allows independent seeking. Keep swellTime tied to the actual ocean clock while previewing a wave at a different t. The slider changes the crest, local drawdown and impact, airborne spray, run-up and damp sand. It leaves the interaction field and background swell alone.
 - This is a prescribed trajectory with ballistic effects. A click disturbs the underlying water, but the breaker does not respond to changes in bathymetry or collide with arbitrary obstacles. Spray and run-up do not conserve volume. The analytic ocean attenuation is separate from the local wave solver.
 
-The phase and lip repeat every eight seconds. Each section starts to pitch and reaches the water on a local schedule shared with the drop emitters. Slower modulation changes the crown and the vault from one wave to the next. Surface labels travel up the face and under the fold, stretching bubble streaks along the flow. The shader measures the distance between paired faces of the fold to control how much light passes through it. At high and ultra quality a second refraction uses the opposite face normal to estimate where the ray leaves the sheet. A filtered transition around the critical angle blends the view through the lip into internal reflection. This approximates the light from the hollow without tracing scene geometry. The roller, entrained air and swash sample the same noise texture. Close to the camera the projected size of individual crest drops is limited so they do not fill the barrel view.
+Pass `surf.shoreline` to `createOcean` for a trough and a crater at impact. This adds a local height and slope correction to the rendered ocean. Ocean height queries and the interaction solver still describe the underlying sea. An ordinary `{start:-3,end:5.5}` shoreline still works without that correction. Call `surf.update` before drawing and dispose of the ocean before releasing its borrowed surf field.
 
-At impact, overlapping pockets of aerated water expand from the line of strikes. Each pocket integrates density along a view chord, with light attenuation estimated toward the sun. At high and ultra quality, neighbouring billows share a moving density field for shadows. Fine drops fan out above the roller with launch speeds bounded by the falling height of the lip. The ocean depth hides submerged fragments. The pockets blend in draw order, so intersecting plumes approximate extinction. The roller follows the local swell even when airborne spray is disabled.
+### Edge sampling
 
-The spray switch controls the airborne layers. At `quality: 'high'` (the default) or `'ultra'`, successive rows released from the lip stretch under gravity into a torn curtain. Offshore wind lifts fine spray from the crown. At impact, mist blows along the hollow while heavier drops land near the roller. The roller leaves patches of foam on the background swell. They drift through the cycle boundary as the older bubbles drain. Use `'low'` or `'medium'` to omit the extra sheet, trailing foam and mist layers and reduce the drop count. Foam strength controls the sheet pattern, roller and wash.
+`breakerEdge(x,t)` returns the tip position and velocity at fixed alongshore x, the width of the rounded turn in the vertical section, and the scheduled `impactTime` and `impactZ` for that section's local cycle. `impactEnergy` is incoming vertical kinetic energy per square metre of sheet, estimated just before contact using a density of 1000 kg/m³. Use SI units throughout. Use it as a source for newly released particles. Sample the half-open span `[-26,26)` with stable indices. For a drop of age `a`, query `breakerEdge(x,t-a)` at release.
+
+### Light and whitewater
+
+The phase and lip repeat every eight seconds. Slower modulation changes the crown and vault from one wave to the next. The free edge falls on a local schedule shared with the emitters. The moving surface carries oblique waves up the face. A filtered short-wave spectrum supplies slopes and residual roughness. The shader intersects the displaced opposite branch in each vertical section, then corrects the path against the exit tangent plane. Absorption, refraction at both interfaces and internal reflection use this local approximation. The transmitted view uses analytic sky and water light. It does not trace scene objects or distant folds.
+
+Thin sections drain between thicker lobes. Short streams follow the mesh at their roots while their heads fall freely. At pinch-off a drop inherits the head position and velocity. The spray switch hides the particle cloud and leaves the streams on the wave.
+
+At impact the crest moves forward and down while the pool rebounds. Overlapping pockets of entrained air rise and turn with the bore. Their density and lighting use a noise volume shared with the swash. Pockets blend in draw order, so intersecting plumes approximate extinction. A connected sheet rises along the impact line, then drains and returns within a second. It shares a draw with the roller. The same launch times and trajectories drive fine drops along the torn upper edge. The impact also feeds mist, forward boil and spray blown out of the tube. These particles accumulate in a shared density buffer. At high and ultra quality the roller leaves patches drifting across the shelf. Low and medium omit this trail and use fewer drops.
 
 ## Inside the curl
 
@@ -39,4 +47,4 @@ Open `?scene=surf&camera=barrel&phase=.55`. The camera follows a periodic path a
 
 ## Filming the landing
 
-Open `?scene=surf&camera=follow&speed=.25` for a quarter-speed view along the falling curtain. The camera stays shoreward of the lip as it tracks the strike. Use `?scene=surf&camera=orbit` for the shoulder or `?scene=surf&camera=barrel` to ride through the opening at normal speed.
+Open `?scene=surf&camera=follow&speed=.25` for a quarter-speed view along the falling lip. The camera stays shoreward of the lip as it tracks the strike. Use `?scene=surf&camera=orbit` for the shoulder or `?scene=surf&camera=barrel` to ride through the opening at normal speed.

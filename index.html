@@ -1,13 +1,14 @@
 <!doctype html>
 <html lang="en"><head>
+<style>html,body,canvas{background-color:#0b1922}</style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cg fill=%27none%27 stroke=%27%23159aa8%27 stroke-width=%273%27%3E%3Cpath d=%27M2 9q7 0 14-4t14 4M2 18q7 0 14-4t14 4M2 27q7 0 14-4t14 4%27/%3E%3C/g%3E%3C/svg%3E">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Explore breaking surf, sailing ships, a coral reef, rapids and particle tanks in the Three Waterworks scene viewer.">
 <title>Three Waterworks / Water studies</title>
 <link rel="stylesheet" href="/demo/style.css">
 </head><body>
-<img id="preview" hidden alt="">
 <canvas aria-label="Ocean simulation. Drag to orbit, scroll to zoom and click the water to splash."></canvas>
+<img id="preview" hidden fetchpriority="high" alt="">
 <div id="ui">
 <header>
   <div class="brand"><svg width="35" height="28" viewBox="0 0 35 28" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M1 11Q9 11 15 5T34 5M1 18Q9 18 15 12T34 12M1 25Q9 25 15 19T34 19"/></svg>Three Waterworks</div>
@@ -67,5 +68,5 @@
   <div id="stick" aria-hidden="true"><i></i></div>
 </div>
 </div>
-<output id="state">Preparing the coast…</output>
-<script type="module" src="/demo/main.ts"></script></body></html>
+<output id="state">Loading viewer…</output>
+<script type="module" src="/demo/boot.ts"></script></body></html>

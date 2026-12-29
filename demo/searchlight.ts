@@ -95,11 +95,10 @@ export function searchlight(sea:ReturnType<typeof createBluewater>,veil:ReturnTy
   const args={lamp,axis,p:positionWorld}
   const water=sea.mesh.material
   water.colorNode=flood({...args,eye:cameraPosition,sea:water.colorNode!,wash,t,foam}) as Node<'vec3'>
-  for(const mesh of veil.objects){
+  for(const mesh of veil.particles){
     const material=mesh.material
-    const jet=mesh.name==='Rotor spray'
-    material.opacityNode=(material.opacityNode as Node<'float'>).mul(jet?1.61:mesh.name==='Rotor mist'?.084:.21).mul(spinUp)
-    material.colorNode=(material.colorNode as Node<'vec3'>).mul(spray(args) as Node<'vec3'>)
+    const incident=(spray(args) as Node<'vec3'>).g
+    material.fragmentNode=(material.fragmentNode as Node<'vec4'>).mul(incident.mul(.43).add(.51)).mul(spinUp)
   }
   const up=new Vector3(0,1,0)
   return {

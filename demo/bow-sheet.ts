@@ -1,3 +1,5 @@
+import {flight} from '../src/spray-cloud'
+import type {sprayField} from './spray-field'
 import {
   DataTexture,DoubleSide,FloatType,InstancedBufferAttribute,InstancedBufferGeometry,Matrix4,
   Mesh,MeshBasicNodeMaterial,PlaneGeometry,RGBAFormat,Vector3,type Node,type Object3D,type Scene,
@@ -8,7 +10,7 @@ import {
 } from 'three/tsl'
 import {createLocalSampler} from '../src/spectral/local'
 import {foamStructure} from '../src/detail/foam-structure'
-import {SUN,swellWGSL,type WaterStyle} from '../src/waves'
+import {swellWGSL,type WaterStyle} from '../src/waves'
 import type {BoatState,createOcean} from '../src'
 import {bowRate,bowRows,createBowHistory} from './bow-history'
 
@@ -74,34 +76,24 @@ const surface=wgslFn(`fn bowSkin(p:vec3f,eye:vec3f,q:vec2f,t:f32,amount:f32,ligh
 // including the yaw velocity of the propeller about the pilot.
 const rooster=`
   if(stern){
-    let rate=smoothstep(2.1,8.,motion.z);
+    let rate=smoothstep(2.1,8.,motion.z)*smoothstep(-.44,.01,water-source.y);
     let pulse=stemFlow(.71,z*.28,t);
     let lift=select(.94+1.84*r.z,1.76+1.98*r.z,core)*rate*(1.+.23*pulse);
     let spread=select(1.91+2.16*r.z+.87*jitter,.19+1.36*r.y,core);
     let aft=select(.19-.28*jitter,-.09-.28*jitter,core);
     let velocity=motion.xy*aft+port.xz*(r.x*spread*rate+z*motion.w*.36);
-    let height=.089+age*(lift-4.905*age);
-    let mist=fract(r.y*613.);
-    let diameter=mix(.007,.048,mist*mist)*(1.+age*.41);
-    let stretch=vec3f(velocity.x,lift-9.81*age,velocity.y);
-    let smear=.008*stretch*dot(side,stretch)/max(.5,dot(stretch,stretch));
-    let pos=vec3f(source.x,water+height,source.z)+vec3f(velocity.x,0.,velocity.y)*age;
-    let fade=smoothstep(0.,.039,age)*smoothstep(.0,.104,height)*(1.-smoothstep(.32,.72,age));
-    return vec4f(pos+side*diameter+smear,rate*fade*mix(.96,.21,mist));
+    let fade=smoothstep(.0,.021,age)*(1.-smoothstep(.38,.91,age));
+    return sprayFlight(vec3f(source.x,water+.058,source.z),vec3f(velocity.x,lift,velocity.y),age,
+      drag,wind,radius,rate*fade*mass);
   }`
-const backlight=wgslFn(`fn racingMist(p:vec3f,eye:vec3f,l:vec3f)->vec3f{
-  let forward=pow(saturate(dot(normalize(p-eye),normalize(l))),6.);
-  let scatter=mix(vec3f(.71,.61,.55),vec3f(2.24,1.38,.67),forward);
-  return scatter*(.77+.33*smoothstep(.0,.86,p.y));
-}`)
 
 // Interpolate launch transforms at the time of separation. Airborne
 // spray inherits only part of the hull velocity and falls in world Y.
 function dropsFor(style:WaterStyle,scale:number,sprint:boolean){
-  return wgslFn(`fn stemDrop(r:vec4f,clock:f32,tab:texture_2d<f32>,sloop:f32,cam:mat4x4f,quad:vec3f)->vec4f{
+  return wgslFn(`fn stemDrop(r:vec4f,clock:f32,tab:texture_2d<f32>,sloop:f32${sprint?')->mat3x3f':',cam:mat4x4f,quad:vec3f)->vec4f'}{
   let stern=${sprint?'r.w>.28':'false'};
   let life=select(.49+.23*r.z,.97+.175*r.y,stern);
-  let age=fract(clock/life+select(r.w,fract(13.*r.w),stern))*life;
+  let age=fract(clock/life+${sprint?'fract(41.*r.w)':'r.w'})*life;
   let row=age*${bowRate}.;
   let j=i32(row);
   let a=fract(row);
@@ -121,30 +113,75 @@ function dropsFor(style:WaterStyle,scale:number,sprint:boolean){
   var swell=vec3f(0.);
   ${swellWGSL(style)}
   let water=swell.x*${scale.toFixed(2)};
-  let entry=smoothstep(-.19,.05,water-src.y+.15*k);
+  ${sprint?`// Raked runner from the transom pad to the lifted stem.
+  let keel=-.19+.073*max(0.,station.y-.19)+.184*max(0.,station.y-.81);
+  let entry=smoothstep(-.028,.082,water-src.y-keel);`:'let entry=smoothstep(-.19,.05,water-src.y+.15*k);'}
   let drive=smoothstep(.4,mix(5.,2.9,sloop),motion.z)*entry;
   let lateral=r.x*vec2f(port.w,-center.w);
   let jitter=fract(736.4*r.z);
-  let side=cam[0].xyz*quad.x+cam[1].xyz*quad.y;
+  ${sprint?`let family=fract(613.*r.y);
+  let mist=family<.079;
+  let radius=select(select(.002+.006*jitter*jitter,.006+.013*jitter,family>.75),.063+.121*age,mist);
+  let mass=select(select(.87,.28,family>.75),.012,mist);
+  let drag=select(.56,3.7,mist);
+  let wind=vec3f(-1.7,0.,.45);`:'let side=cam[0].xyz*quad.x+cam[1].xyz*quad.y;'}
   ${sprint?rooster:''}
   let impact=stemFlow(.68,k,t);
   let lift=(.54+1.41*r.z*r.z+.52*impact)*drive;
   let speed=motion.xy*(.21+.52*jitter)+lateral*(.56+1.65*r.z)*drive;
-  let rise=(.14+.092*sloop+.09*impact)*drive+age*(lift-4.905*age);
+  ${sprint?`let fade=smoothstep(.0,.018,age)*(1.-smoothstep(.29,.49,age));
+  return sprayFlight(vec3f(src.x,water+(.083+.067*impact)*drive,src.z),
+    vec3f(speed.x,lift,speed.y),age,drag,wind,radius,fade*drive*mass);`:`let rise=(.14+.092*sloop+.09*impact)*drive+age*(lift-4.905*age);
   let velocity=vec3f(speed.x,lift-9.81*age,speed.y);
   let width=.003+.013*jitter*jitter;
   let billboard=side*width+.009*velocity*dot(side,velocity)/max(1.,dot(velocity,velocity));
   let pos=src+vec3f(speed.x*age,water-src.y+rise,speed.y*age)+billboard;
   let fade=smoothstep(.0,.052,age)*smoothstep(.0,.135,rise)*(1.-smoothstep(.41,.49,age));
-  return vec4f(pos,fade*drive);
-}`,[stem])
+  return vec4f(pos,fade*drive);`}
+}`,[stem,flight])
 }
 
-export function bowSheet(scene:Scene,ocean:ReturnType<typeof createOcean>,root:Object3D,form:Form,style:WaterStyle,seedOffset=0){
+export function bowSheet(scene:Scene,ocean:ReturnType<typeof createOcean>,root:Object3D,form:Form,style:WaterStyle,seedOffset=0,field?:ReturnType<typeof sprayField>){
   const sloop=Number(form==='sloop')
   const strength=uniform(0),time=uniform(0),hull=uniform(new Matrix4())
-  const sample=createLocalSampler(ocean.simulation)
   const scale=sloop?1.21:form==='sprint'?.64:1
+  const history=createBowHistory()
+  const poses=new DataTexture(history.data,4,bowRows,RGBAFormat,FloatType)
+  const count=field?(field.high?49152:16384):sloop?7168:3584
+  let seed=19471+seedOffset
+  const random=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
+  const seeds=new InstancedBufferAttribute(new Float32Array(count*4),4)
+  for(let i=0;i<count;i++)seeds.setXYZW(i,i%2?1:-1,random(),random(),random())
+  const forward=new Vector3()
+  function record(t:number,pose:BoatState){
+    root.updateWorldMatrix(true,false)
+    forward.setFromMatrixColumn(root.matrixWorld,2)
+    const heading=Math.atan2(forward.x,forward.z)
+    return history.update(t,root.matrixWorld,{...pose,heading,impact:0})
+  }
+  if(field){
+    const particle=dropsFor(style,scale,true)(attribute('spraySeed','vec4'),time,texture(poses),sloop) as Node<'mat3'>
+    const pivot=uniform(new Vector3())
+    const source=field.add(count,particle,pivot)
+    source.geometry.setAttribute('spraySeed',seeds)
+    source.visible=false
+    return {
+      record,
+      update(t:number,pose:BoatState|undefined,wake:boolean,spray:boolean){
+        source.visible=false
+        if(pose&&wake){
+          const track=record(t,pose)
+          pivot.value.setFromMatrixPosition(root.matrixWorld)
+          time.value=t
+          poses.needsUpdate=true
+          source.visible=spray&&track.speed>.15
+        }
+        field.update()
+      },
+      dispose(){poses.dispose()},
+    }
+  }
+  const sample=createLocalSampler(ocean.simulation)
   const swell=wgslFn(`fn bowSwell(p:vec2f,t:f32)->f32{
     var swell=vec3f(0.);
     ${swellWGSL(style)}
@@ -165,25 +202,17 @@ export function bowSheet(scene:Scene,ocean:ReturnType<typeof createOcean>,root:O
     mat.opacityNode=skin.w.mul(varying(hit.w))
     return new Mesh(sheet,mat)
   })
-  const history=createBowHistory()
-  const poses=new DataTexture(history.data,4,bowRows,RGBAFormat,FloatType)
   const plane=new PlaneGeometry()
   const g=new InstancedBufferGeometry()
   g.setIndex(plane.index)
   g.setAttribute('position',plane.attributes.position)
   g.setAttribute('uv',plane.attributes.uv)
-  const sprint=form==='sprint'
-  const count=sprint?14336:sloop?7168:3584
-  let seed=19471+seedOffset
-  const random=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
-  const seeds=new InstancedBufferAttribute(new Float32Array(count*4),4)
-  for(let i=0;i<count;i++)seeds.setXYZW(i,i%2?1:-1,random(),random(),random())
   g.setAttribute('spraySeed',seeds)
   g.instanceCount=count
   const jet=new MeshBasicNodeMaterial({transparent:true,depthWrite:false})
-  const arc=dropsFor(style,scale,sprint)(attribute('spraySeed','vec4'),time,texture(poses),sloop,cameraWorldMatrix,positionGeometry) as Node<'vec4'>
+  const arc=dropsFor(style,scale,false)(attribute('spraySeed','vec4'),time,texture(poses),sloop,cameraWorldMatrix,positionGeometry) as Node<'vec4'>
   jet.positionNode=arc.xyz
-  jet.colorNode=sprint?backlight(positionWorld,cameraPosition,vec3(...SUN.sunset)) as Node<'vec3'>:light.mul(1.14)
+  jet.colorNode=light.mul(1.14)
   jet.opacityNode=uv().sub(.5).length().smoothstep(.04,.5).oneMinus().mul(varying(arc.w))
   const drops=new Mesh(g,jet)
   const parts=[...sides,drops]
@@ -192,13 +221,6 @@ export function bowSheet(scene:Scene,ocean:ReturnType<typeof createOcean>,root:O
     mesh.renderOrder=mesh===drops?5:3
     mesh.visible=false
     scene.add(mesh)
-  }
-  const forward=new Vector3()
-  function record(t:number,pose:BoatState){
-    root.updateWorldMatrix(true,false)
-    forward.setFromMatrixColumn(root.matrixWorld,2)
-    const heading=Math.atan2(forward.x,forward.z)
-    return history.update(t,root.matrixWorld,{...pose,heading,impact:0})
   }
   return {
     record,

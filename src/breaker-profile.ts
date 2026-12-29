@@ -59,46 +59,101 @@ export function breakerProfile(x:number,t:number) {
 function tongue(x:number){
   const patch=crestBand(.76*x+2.1)
   const seam=crestBand(2.14*x+.28*patch)
-  return smooth(-.92,.92,.83*patch+.79*seam+.41*crestBand(4.1*x))
+  return smooth(-.92,.92,1.11*patch+.36*seam+.10*crestBand(4.1*x))
 }
 
 function strikeAt(x:number,fold:number){
-  return .661-.017*fold+.004*crestBand(1.91*x-.4)
+  return .660-.015*fold+.0018*crestBand(1.91*x-.4)+.0017*crestBand(5.17*x-.56)
 }
 
 export function strikePhase(x:number){
   return strikeAt(x,tongue(x))
 }
 
-/** Position formula shared by the mesh column, wind ribbons and roller. */
-export function lipFromProfile({height:h,curl,phase,z}:BreakerProfile,x:number) {
-  const fold=phase>.52&&phase<.68?tongue(x):0
-  const strike=strikeAt(x,fold)
-  const plunge=smooth(.545+.012*crestBand(.64*x),strike,phase)
-  const throwRatio=.08+curl*(.572+.176*plunge)
-  const level=.87-.034*curl-.764*plunge*curl
-  // After contact the spent tongue advances as a low toe. Simply
-  // reversing the curl would lift it back into the air and reopen the tube.
+// Follow the thrown material rather than a fixed noise band. Thick patches
+// pull out broad lobes. The necks between them retreat as the sheet drains.
+function lobe(x:number,phase:number){
+  const age=(phase-.54)*BREAKER_PERIOD
+  const across=x-.28*age+.09*Math.sin(2.7*x-2.4*age)
+  const swell=crestBand(1.38*across+.25*age)
+  const rim=crestBand(3.15*across+.27*swell)
+  return .61*swell+.31*rim+.08*crestBand(5.1*across-1.2*age)
+}
+
+/** Diameter of the rounded turn in the vertical section, in metres. */
+export function lipWidth({height,phase}:BreakerProfile,x:number,patch?:number){
+  const fold=smooth(.37,.56,phase)*(1-smooth(.667,.714,phase))
+  if(!fold)return height*.05
+  const bulge=Math.tanh(2.8*(patch??lobe(x,phase)))
+  const drain=smooth(.515,.568,phase)*(1-smooth(.60,.64,phase))
+  return height*(.05+fold*(.022-.05+.0059*bulge-.0056*drain*(1-bulge)))
+}
+
+/** Position formula shared by the mesh column, drop sources and roller. */
+export function lipFromProfile(s:BreakerProfile,x:number) {
+  const fold=tongue(x)
+  return tipAt(s,x,fold,strikeAt(x,fold),.534+.013*crestBand(.64*x))
+}
+
+// The mesh returns to the same alongshore samples on every draw. Only
+// the moving lobe needs re-evaluation for both diameter and position.
+export function lipColumn(x:number){
+  const fold=tongue(x),strike=strikeAt(x,fold)
+  const start=.534+.013*crestBand(.64*x)
+  return (s:BreakerProfile)=>{
+    const patch=s.phase>.37&&s.phase<.714?lobe(x,s.phase):0
+    return {strike,tip:tipAt(s,x,fold,strike,start,patch),width:lipWidth(s,x,patch)}
+  }
+}
+
+function tipAt({height:h,curl,phase,z}:BreakerProfile,x:number,fold:number,strike:number,start:number,band?:number){
+  const u=Math.max(0,Math.min(1,(phase-start)/(strike-start)))
+  // Retain vertical speed right up to touchdown. A smoothstep to rest
+  // would brake the jet in mid-air and leave it hanging above the pool.
+  const plunge=u*u
+  const level=.87-.034*curl
   const roll=smooth(.64,.70,phase)
   const toe=.50*h+.37*Math.min(1,h*3)
-  const reach=h*throwRatio*(1-roll)+toe*roll
-  const land=smooth(strike-.012,strike,phase)
-  const elevation=h*(level*(1-land)+.092*land)
-  if(phase<=.52||phase>=.68)return {z:z+reach,y:elevation,phase,curl,height:h}
-  const rib=smooth(.52,.605,phase)*(1-smooth(.646,.68,phase))*Math.min(1,h)
-  // Phase-local strain opens narrow lips between slower, broader drapes.
-  // The field travels along the crest but retraces exactly on rewind.
+  const reach=h*(.08+curl*(.572+.176*smooth(0,1,u)))*(1-roll)+toe*roll
+  const envelope=smooth(.46,.565,phase)*(1-smooth(strike-.036,strike,phase))*Math.min(1,h)
+  if(!envelope)return {z:z+reach,y:h*level*(1-plunge),phase,curl,height:h}
   const age=(phase-.54)*BREAKER_PERIOD
-  const warp=x-.15*age+.038*Math.sin(5.4*x-2.8*age)+.012*Math.sin(11*x+.6)
-  const lace=Math.sin(12.3*warp)+.53*Math.sin(21.2*warp-3.6*age+.73)
-  const finger=smooth(-.35,1.48,lace)
-  const stretch=smooth(.528,.598,phase)*(1-smooth(strike-.043,strike,phase))
-  const web=stretch*Math.min(1,h*.6)*(.64+.56*crestBand(1.13*x+.41*age))
-  const throwZ=rib*(.081*(fold-.25)+.041*Math.sin(2.77*x))+
-    web*(.018*lace+.019*Math.sin(17.6*x+3.2*age))
-  return {z:z+reach+throwZ,y:elevation-web*(.127*finger**2-.029+.029*Math.sin(29*x-5*age)),phase,curl,height:h}
+  const crest=crestBand(.43*x-.58*age)
+  const patch=band??lobe(x,phase)
+  // Drain the gaps over several columns. The thinnest parts can
+  // stretch across the notch before they pull back into the bead.
+  const flap=crestBand(4.32*x-1.67*age+.21*patch)
+  const gap=1-smooth(-.68,.09,patch+.17*flap)
+  const web=smooth(-.53,.55,crestBand(1.93*x-.89*age))
+  const snap=smooth(.54,.595,phase)*envelope
+  const neck=crestBand(5.84*x-1.72*age+.18*flap)
+  const throwZ=envelope*(.127*crest+.084*(fold-.5))+.068*snap*(patch+.34*flap)
+  const drop=snap*(.067*Math.tanh(2.1*patch)+.037*crest+.022*flap-gap*(.073-.064*web)+.014*neck)
+  return {z:z+reach+throwZ,y:h*level*(1-plunge)-drop,phase,curl,height:h}
 }
 
 export function breakerLip(x:number,t:number){
   return lipFromProfile(breakerProfile(x,t),x)
+}
+
+/** Instantaneous edge at fixed alongshore x. Velocity is in m/s and
+ * thickness in metres. The incoming kinetic energy per unit sheet area
+ * (J/m²) uses the last free-flight interval, before the rim submerges. */
+export function breakerEdge(x:number,t:number){
+  const profile=breakerProfile(x,t)
+  const tip=lipFromProfile(profile,x)
+  const dt=1/240
+  const previous=breakerLip(x,t-dt)
+  const strike=strikePhase(x)
+  const arrival=profileAtPhase(x,strike)
+  const before=lipFromProfile(profileAtPhase(x,strike-dt/BREAKER_PERIOD),x)
+  const speed=before.y/dt
+  return {
+    position:{x,y:tip.y,z:tip.z},
+    velocity:{x:0,y:(tip.y-previous.y)/dt,z:(tip.z-previous.z)/dt},
+    thickness:lipWidth(profile,x),
+    impactEnergy:500*lipWidth(arrival,x)*speed*speed,
+    impactTime:t+(strike-tip.phase)*BREAKER_PERIOD,
+    impactZ:lipFromProfile(arrival,x).z,
+  }
 }

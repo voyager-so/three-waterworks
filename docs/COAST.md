@@ -1,6 +1,6 @@
 # Waves on a beach
 
-Start the [demo](README.md#run-the-demos) and open `?scene=coast` for Breakwater Bay. Try `camera=aerial` to see waves bend around the outcrop, `camera=follow` for a view from the sand and `camera=low` to watch the wave arrive at eye level. Add `&medium` to disable local reflections, screen-space refraction and rollers, or `&spectrum` for a three-band spectral sea. On the Vite development server, `&coarse` selects the lower-resolution grid.
+Start the [demo](README.md#run-the-demos) and open `?scene=coast` for Breakwater Bay. Try `camera=aerial` to see waves bend around the outcrop, `camera=follow` for a view from the sand and `camera=orbit` to watch the foam run up the beach. Add `&medium` to disable local reflections and screen-space refraction, or `&spectrum` for a three-band spectral sea. On the Vite development server, `&coarse` selects the lower-resolution grid.
 
 ## Add a coast
 
@@ -41,11 +41,13 @@ Pass a static Object3D subtree or a function `(x, z) => heightInMetres`. For exa
 
 ## Plunging breakers
 
-Try `?scene=coast&camera=low` in the demo. Breakwater Bay enables barrels
+Try `?scene=coast&camera=orbit` in the demo. Breakwater Bay enables barrels
 on high and ultra. Add `&ultra` for the larger ripple tiles or `&barrel=0`
 to compare the unfolded surface. In the library the effect defaults to
 off. Set `barrel: true` in `createCoast` on `high`, `full` or `ultra`.
 The other quality levels keep the standard surface.
+
+For Breakwater Bay's rolling bores and swash that drains into the beach, set `shorebreak: true` at medium quality or above and leave `level` unset. This opt-in uses a separate roller and near-shore spray. The launch limits are 256 groups per tick at high and above and 160 at medium. The option defaults to `false`.
 
 A fast, steep wave running up a moderately sloping bed can throw a lip.
 The renderer follows the moving drop in water level, bends the existing
@@ -128,7 +130,7 @@ Offshore probes report stage at the original grid coordinates before horizontal 
 
 ## Natural colour
 
-Compare `?scene=coast&camera=low` with `?scene=coast&camera=low&look=natural`. The second link uses a cooler, less saturated sea, a softer key light and more neutral sand. To reproduce the water and sky lighting, use these linear RGB values for the `lighting` object in [Add a coast](#add-a-coast).
+Compare `?scene=coast&camera=orbit` with `?scene=coast&camera=orbit&look=natural`. The second link uses a cooler, less saturated sea, a softer key light and more neutral sand. To reproduce the water and sky lighting, use these linear RGB values for the `lighting` object in [Add a coast](#add-a-coast).
 
 ```ts
 import { Color, Vector3 } from 'three/webgpu'
@@ -148,8 +150,8 @@ The sand belongs to the terrain material. The demo uses linear RGB `(.56, .472, 
 
 This is a forced visual model. Depth is truncated offshore, and extreme depths and speeds are limited for stability. Deep pockets are forced even behind islands. There is numerical diffusion, no frequency dispersion inside the shallow band, no closed mass budget and no overturned fluid columns. The optional barrel deforms only the rendered surface. Spray does not feed momentum back. On high, advancing fronts drive overlapping displaced foam lobes that fade between 17 and 32 metres from the camera. Sunward noise samples approximate self-shadowing on those lobes. On steep wave faces, three samples toward the sun estimate how far light travels through water before the cosmetic lean is applied.
 
-On high and ultra the shoreline uses a cubic reconstruction of the sampled bed near the wet edge. Two overlapping flow maps carry the distances to foam cell walls. Combining them before drawing the edges keeps a single set of strands as the maps take turns resetting. Thick patches shade the bed. As the foam thins, the cells open, leaving small rafts of bubbles. A moving sheet can lift the visible surface by up to 3 cm at its leading edge. With `barrel` enabled, the adaptive mesh also refines around moving shallow water. It selects tiles for the current camera at draw time, including while simulation time is paused. These details leave the hydraulic depth, wetness and probe results unchanged. Steep faces switch to a separate projection to reduce stretching.
+On medium and above, the solver advects foam patches through the moving fronts and backwash. Compression concentrates them and shear stretches them. The view uses the same [patch budgets](RIVER.md#standing-waves-and-foam) as the river surface. Thick patches shade the bed. On high and ultra the shoreline uses a cubic reconstruction of the sampled bed near the wet edge. A moving sheet can lift the visible surface by up to 3 cm at its leading edge. With `barrel` enabled, the adaptive mesh also refines around moving shallow water. It selects tiles for the current camera at draw time, including while simulation time is paused. These details leave the hydraulic depth, wetness and probe results unchanged. The foam follows each column through the cosmetic lean. With a tidal `level`, the backwash drains between scattered clots that stay with their columns. Otherwise, at a breaking front the shader also projects the patches over the height of the face along the incident wave direction. The raised lip and the foot of the wave gather whitewater while thinner gaps reveal the water between them.
 
 In the shallows the refracted view ray locates the sand. A short trace from the hit towards the eye checks for dry bars that would obscure it. Where a bar blocks the view, the shader falls back to the colour behind the original surface pixel. Screen-space refraction and reflection can still miss narrow obstacles or pick up foreground colour.
 
-Each ripple tile refracts bundles of sun rays onto receivers 12, 27, 51 and 88 cm below the surface. The solver slope shifts the lookup at the bed. The shader blends these independent light maps by depth, so folds within a tile can overlap but interactions between tiles are approximate. Focus fades in between 1.2 and 13 cm of water. Deeper receivers favour the longer ripple tile. Filtering the incident slopes and the receiver footprint reduces shimmer. A short terrain trace estimates sun visibility. Foam coverage and the relief of nearby cell walls darken the bed and reduce caustic contrast.
+Each ripple tile refracts bundles of sun rays onto receivers 12, 27, 51 and 88 cm below the surface. The solver slope shifts the lookup at the bed. The shader blends these independent light maps by depth, so folds within a tile can overlap but interactions between tiles are approximate. Focus fades in between 1.2 and 13 cm of water. Deeper receivers favour the longer ripple tile. Filtering the incident slopes and the receiver footprint reduces shimmer. A short terrain trace estimates sun visibility. Foam thickness and the shadows of nearby patches darken the bed and reduce caustic contrast.

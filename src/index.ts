@@ -205,7 +205,7 @@ export function createOcean(scene: Scene, options: OceanOptions = {}) {
     }
   }
 }
-export { createSurf, breakerLip, breakerProfile, swashFront } from './surf.js'
+export { createSurf, breakerEdge, breakerLip, breakerProfile, swashFront } from './surf.js'
 export { createCascade } from './cascade.js'
 export { createFeeder, type FeederOptions, type FeederRock } from './cascade-feeder.js'
 export { impactZ, type CascadeSettings } from './cascade-config.js'

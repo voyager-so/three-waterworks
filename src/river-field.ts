@@ -154,6 +154,12 @@ function boundaryControls({inletStage,inletSpeed,outletStage,outletClosed,sluice
   }
 }
 
+// Surfaces may render a modified stage while sharing the same tracer.
+// Observe the hydraulic state after each tick, including skipped draws.
+type Tick=(renderer:WebGPURenderer,frame:number)=>void
+const clocks=new WeakMap<StorageBufferAttribute,{state:StorageBufferAttribute;listeners:Set<Tick>}>()
+export function riverClock(foam:StorageBufferAttribute){return clocks.get(foam)}
+
 /** Advance a finite volume grid in pairs of 1/120 s steps so consumers
  * can bind stable buffers. The caller must maintain a stable CFL regime. */
 class RiverField {
@@ -167,6 +173,7 @@ class RiverField {
   readonly width:number
   readonly height:number
   readonly dx:number
+  private readonly listeners=new Set<Tick>()
   private ticks=0
   private pending=0
   private disposed=false
@@ -197,6 +204,7 @@ class RiverField {
       this.foam.array[4*i+1]=(i%width+.5-width/2)*dx
       this.foam.array[4*i+2]=(Math.floor(i/width)+.5-height/2)*dx
     }
+    clocks.set(this.foam,{state:this.state,listeners:this.listeners})
     this.passes=[
       createPass(this.state,this.scratch,this.foam,this.air,config,this.controls),
       createPass(this.scratch,this.state,this.air,this.foam,config,this.controls),
@@ -243,12 +251,15 @@ class RiverField {
       this.controls.hit.value.z=0
       this.pending-=1/60
       this.ticks++
+      for(const notify of this.listeners)notify(renderer,this.ticks)
     }
   }
 
   dispose(){
     if(this.disposed)return
     this.disposed=true
+    clocks.delete(this.foam)
+    this.listeners.clear()
     for(const pass of this.passes)pass.dispose()
     for(const buffer of [this.state,this.foam,this.scratch,this.air])buffer.dispose()
   }

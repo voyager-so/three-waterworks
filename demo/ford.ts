@@ -1,7 +1,6 @@
 import {Color,type Scene} from 'three/webgpu'
 import {createRiverField,createWetness,createRiverSurface,createRiverDrag,createWheelSpray} from '../src'
 import {createFordTerrain,fordGrid,fordBed,fordGrade} from './ford-bed'
-import {fordCurtains} from './ford-spray'
 import {createTruck} from './truck'
 import {createTruckShadow} from './ford-light'
 import {createFordMotion,truckSections} from './ford-motion'
@@ -10,7 +9,7 @@ import {createValley,valleySun} from './valley'
 import {fordStones} from './ford-rocks'
 import type {Runtime} from './runtime'
 
-export function createFord(scene:Scene,transmission:boolean,reflections:boolean,high=true):Runtime{
+export function createFord(scene:Scene,transmission:boolean,reflections:boolean,high=true,medium=false):Runtime{
   const stones=fordStones()
   const {geometry,state}=createFordTerrain(stones.mesh)
   const field=createRiverField(state,{...fordGrid,manning:.055,
@@ -23,10 +22,10 @@ export function createFord(scene:Scene,transmission:boolean,reflections:boolean,
   stones.addTo(scene,shadow.sunAt)
   const truck=createTruck(scene,high),motion=createFordMotion()
   const drag=createRiverDrag(field.state,{...fordGrid,sections:truckSections})
-  const curtains=high?fordCurtains(scene):undefined
-  const wheels=createWheelSpray(scene,field.state,fordGrid)
+  const wheels=createWheelSpray(scene,field.state,{...fordGrid,quality:high?'high':'medium'})
   const surface=createRiverSurface(scene,field,{
-    detailedRapids:high,lighting:{scattering:new Color(.013,.082,.064),absorption:new Color(1.46,.74,.59)},
+    detailedRapids:high||medium,quality:medium?'medium':'high',
+    lighting:{scattering:new Color(.013,.082,.064),absorption:new Color(1.46,.74,.59)},
     ...fordGrid,grade:fordGrade,
     sun:valleySun,sunAt:shadow.sunAt,shade:valley.shade,reflectionHeight:1.4,transmission,reflections})
   let tick=0,carry=0,pose=motion.initial,initialized=false,show=true
@@ -50,10 +49,6 @@ export function createFord(scene:Scene,transmission:boolean,reflections:boolean,
         film.step(renderer,1/60)
         tick++
         initialized=true
-        if(curtains){
-          place()
-          curtains.step(truck.root,tick/60,pose.speed)
-        }
         if(show){
           wheels.update(renderer,tick/60,{vehicle:pose})
           wheels.prepare(renderer,camera)
@@ -63,7 +58,6 @@ export function createFord(scene:Scene,transmission:boolean,reflections:boolean,
     },
     prepare(renderer,camera,enabled){
       show=enabled
-      curtains?.show(enabled)
       if(!initialized){film.step(renderer,0);initialized=true}
       wheels.update(renderer,tick/60,{vehicle:pose,enabled})
       if(enabled)wheels.prepare(renderer,camera)
@@ -79,7 +73,7 @@ export function createFord(scene:Scene,transmission:boolean,reflections:boolean,
     splash(x,z,strength){if(Math.abs(z)<13.9&&Math.abs(x)<10)field.splash(x,z,strength)},
     grid:[fordGrid.width,fordGrid.height],transmission,reflections,
     dispose(){
-      curtains?.dispose();surface.dispose();wheels.dispose();drag.dispose()
+      surface.dispose();wheels.dispose();drag.dispose()
       terrain.dispose();stones.dispose();valley.dispose();truck.dispose()
       geometry.dispose();film.dispose();field.dispose()
     },

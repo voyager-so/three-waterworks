@@ -109,6 +109,12 @@ Reflection scale applies to each dimension. Bluewater vessel reflections also ne
 
 ## Diagnose startup
 
+In the WebGPU demo, open `?scene=galleon&quality=high&timing` and take a screenshot once **Full** appears. Set `quality` to `low`, `medium` or `high` to start directly at that tier. Omit it for Auto. The optional timing panel shows the active tier and drawing buffer size in pixels. It measures locally and resets on scene and quality changes. It sends no measurements or device identifiers.
+
+Times are in milliseconds and overlap. Network counts concurrent resource requests once, including cache reads. JS estimates startup after the last entry script arrives, so it misses parsing during download. Device includes initialization and reads zero on switches that reuse the device. Build covers synchronous scene construction, including terrain, meshes and procedural textures. Worker measures procedural generation off the main thread when available. Warm covers the first simulation update and camera setup, including any shader work inside them. TSL + WGSL times node builds. Shader, pipeline and upload times measure WebGPU calls on the CPU. Async pipeline times sum overlapping waits. The browser does not expose all driver compilation time.
+
+Slowest identifies the longest measured stage. Picture estimates when the thumbnail can paint. Live and Full run from navigation or the start of a switch through GPU queue completion for the first frame and the first frame with settled scene assets. Screen presentation can be later.
+
 | Error | What to check |
 | --- | --- |
 | WebGPU unavailable or initialization failed | Serve from localhost or HTTPS. Check graphics acceleration and adapter availability, or [select a WebGL 2 fallback](FIRST-SCENES.md#an-ocean-with-a-webgl-2-fallback). |

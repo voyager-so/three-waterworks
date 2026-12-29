@@ -1,7 +1,7 @@
 import { makeTestRenderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { InstancedBufferGeometry, Mesh, Scene } from 'three/webgpu'
+import { FrontSide, InstancedBufferGeometry, Mesh, PerspectiveCamera, Scene } from 'three/webgpu'
 import { bluewaterPreset, createBluewater, createInteractionField } from '../src'
 
 test('spectral ocean owns its sky, textures and drift while borrowing a pool',()=>{
@@ -125,7 +125,7 @@ test('breaking waves advance once per time and backend, independent of spray',()
   assert.notEqual(passes[0],passes[1])
 })
 
-test('overturning strips borrow the hull spectrum and survive disabling free spray',()=>{
+test('thick crest strips borrow the hull spectrum and survive disabling free spray',()=>{
   const scene=new Scene(),renderer=makeTestRenderer()
   const preset={...bluewaterPreset('gale'),size:128 as const}
   const plain=createBluewater(new Scene(),{...preset,breakingWaves:false})
@@ -138,9 +138,13 @@ test('overturning strips borrow the hull spectrum and survive disabling free spr
     const lip=scene.getObjectByName('Overturning gale crests')
     assert.ok(lip instanceof Mesh&&lip.visible)
     assert.ok(lip.geometry instanceof InstancedBufferGeometry)
-    assert.equal(lip.material.forceSinglePass,true)
+    assert.equal(lip.material.side,FrontSide)
     assert.ok(lip.geometry.index!.count*lip.geometry.instanceCount/3<=208896)
     assert.equal(scene.getObjectByName('Crest droplets')?.visible,false)
+    const wet=scene.getObjectByName('Wet spectral lens')
+    assert.ok(wet instanceof Mesh&&!wet.visible)
+    gale.prepare(renderer,new PerspectiveCamera())
+    assert.equal(wet.visible,true)
   }finally{plain.dispose();gale.dispose()}
   assert.equal(scene.children.length,0)
 })

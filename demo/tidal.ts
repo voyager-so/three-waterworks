@@ -11,7 +11,7 @@ import { createStacks } from './stacks'
 import { createIntertidal } from './tidal-sand'
 import type { Runtime } from './runtime'
 
-export function createCove(scene:Scene,transmission:boolean,reflections:boolean,high=true):Runtime{
+export function createCove(scene:Scene,transmission:boolean,reflections:boolean,high=true,medium=false):Runtime{
   const field=createRiverField(tidalState(),{...cove,inletStage:0,inletSpeed:0,outletClosed:true})
   const film=createBackwash(field.state,{drySeconds:5.1})
   const pores=createWetness(field.state,{drySeconds:14400})
@@ -25,7 +25,7 @@ export function createCove(scene:Scene,transmission:boolean,reflections:boolean,
   const lighting={sun:{direction,color:new Color(1.48,.84,.32)},environment:sky?.environment,scattering:new Color(.034,.122,.12),foam:.83,
     absorption:new Color(.477,.1752,.1268).addScalar(2*sandExtinction(40))}
   const surface=createRiverSurface(scene,field,{...cove,transmission,reflections,backwash:film.film,lighting,
-    detailedSwash:high,sunAt:rocks.sunAt})
+    detailedSwash:high||medium,quality:medium?'medium':'high',sunAt:rocks.sunAt})
   const spray=createRiverSpray(scene,field,cove)
   const drops=high?frothTexture():undefined
   if(drops){

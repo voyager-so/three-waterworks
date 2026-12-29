@@ -12,7 +12,7 @@ import { marketSun } from './town-light'
 import { createQuay } from './quay'
 import type { Runtime } from './runtime'
 
-export function createFlood(scene:Scene,transmission:boolean,reflections:boolean,high=true):Runtime{
+export function createFlood(scene:Scene,transmission:boolean,reflections:boolean,high=true,medium=false):Runtime{
   const solver=createFloodField(high)
   const {field,width,height,dx}=solver
   const skin=high?floodWater(field.state):undefined
@@ -26,7 +26,7 @@ export function createFlood(scene:Scene,transmission:boolean,reflections:boolean
   const cargo=createFlotsam(scene,field.state,town.sunAt,{...FLOOD_GRID,wakeFoam:field.foam,
     sluice:{row:height/2+GATE_Z/dx,left:0,right:0}},high)
   const surface=createRiverSurface(scene,{state:water,foam:field.foam},{
-    detailedRapids:high,sediment:high,
+    detailedRapids:high||medium,quality:medium?'medium':'high',sediment:high||medium,
     lighting:{sun:{direction:sun,color:new Color(1.37,.85,.47)},
       scattering:high?new Color(.096,.079,.05):new Color(.184,.127,.078),
       absorption:high?new Color(6.4,7.1,7.8):new Color(4.9,5.3,5.7)},

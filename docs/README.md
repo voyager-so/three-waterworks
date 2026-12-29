@@ -13,6 +13,6 @@ Start with [installation and setup](GETTING-STARTED.md) or copy a [complete scen
 
 ## Run the demos
 
-From the repository root, use Node.js 24 and run `npm ci` followed by `npm run dev`. Open the localhost URL Vite prints. Try `?scene=coast&camera=low` for breaking waves, `?scene=offshore&camera=low` for open sea or `?scene=cargo` for floating objects.
+From the repository root, use Node.js 24 and run `npm ci` followed by `npm run dev`. Open the localhost URL Vite prints. Try `?scene=coast&camera=orbit` for breaking waves, `?scene=offshore&camera=low` for open sea or `?scene=cargo` for floating objects.
 
 `npm run build` produces a static demo in `dist/`. To embed the assets and code in one file, run `npm run standalone` and use `dist/three-waterworks.html`.

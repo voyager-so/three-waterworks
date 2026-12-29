@@ -1,7 +1,7 @@
 import {Color,FrontSide,Vector3,type Scene,type Node} from 'three/webgpu'
-import {cameraPosition,mix,positionWorld,texture,uniform,varying,vec3,wgslFn} from 'three/tsl'
+import {cameraPosition,mix,positionWorld,uniform,vec3} from 'three/tsl'
 import {bluewaterPreset,createBluewater,createInteractionField,createSpectralProbe} from '../src'
-import {frothTexture} from '../src/spectral/froth'
+import {rockWash} from './rock-wash'
 import {createRain} from '../src/rain'
 import {createSpray} from '../src/spray'
 import {createLaunch} from './assets-launch'
@@ -25,8 +25,9 @@ const reefs=[[-2,0,6.1],[1,6,2.8],[3,14,2.9],[6,28,3.4],[12,41,2.8],
   [4,-24,4.7],[10,-42,3.5],[39,-48,5.4],[66,-22,4.3],[62,19,4.3]]
 export const skerries=reefs.map(([x,z,r])=>({x,z,radius:r*.7}))
 
-function harbour(scene:Scene,rain:ReturnType<typeof createRain>){
-  return loadShore((meshes,maps)=>{
+function harbour(scene:Scene,rain:ReturnType<typeof createRain>,wash:ReturnType<typeof rockWash>,t:Node<'float'>){
+  let history:ReturnType<typeof wash.bake>|undefined
+  const port=loadShore((meshes,maps)=>{
     const faces=Array.from({length:18},(_,i)=>{
       const a=2*Math.PI*i/18+.06*Math.sin(i*23)
       const h=.39+1.68*(.5+.5*Math.sin(i*2.47))**2
@@ -54,7 +55,9 @@ function harbour(scene:Scene,rain:ReturnType<typeof createRain>){
       const r=3.81-.43*height+.16*p.z+.19*Math.sin(a*7)
       p.set(-2+r*Math.cos(a),height,r*Math.sin(a))
     }))
-    const land=[rockBatch(faces,maps,0),rockBatch(stones,maps,2)]
+    history=wash.bake([...stones,faces[faces.length-1]])
+    const coating={mark:wash.sample(positionWorld.xz).xy,t}
+    const land=[rockBatch(faces,maps,0,coating),rockBatch(stones,maps,2,coating)]
     for(const mesh of land){
       mesh.material.colorNode=(mesh.material.colorNode as Node<'vec3'>).mul(vec3(.28,.39,.48))
       mesh.material.colorNode=mix(mesh.material.colorNode,rain.haze(mesh.material.colorNode),.31)
@@ -63,27 +66,8 @@ function harbour(scene:Scene,rain:ReturnType<typeof createRain>){
     for(const g of [...faces,...stones,...Object.values(meshes)])g?.dispose()
     return ()=>{for(const mesh of land){mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose()}}
   })
+  return {ready:port.ready,get history(){return history},dispose(){history?.dispose();wash.dispose();port.dispose()}}
 }
-
-// Measure the distance from the closest ledge at mesh vertices. A
-// broken wash line follows the moving surface around exposed rock.
-const ledge=wgslFn(`fn stormLedge(p:vec3f)->f32{
-  var gap=100.;
-  ${reefs.map(([x,z,r])=>`gap=min(gap,distance(p.xz,vec2f(${x}.,${z}.))-${(r*.79).toFixed(3)});`).join('\n')}
-  return gap;
-}`)
-const surf=wgslFn(`fn stormSurf(sea:vec3f,p:vec3f,dist:f32,t:f32,foam:f32,
-    tile:texture_2d<f32>,smp:sampler)->vec3f{
-  let uv=(p.xz-vec2f(.13,.36)*t)*.23;
-  let cells=textureSample(tile,smp,uv);
-  let foamlet=textureSample(tile,smp,uv*2.9+cells.xy*.05);
-  let lip=dist+.54*sin(t*2.67+dist*1.78+p.x*.75)+2.1*(cells.x-.5)-.91*p.y;
-  let wall=1.-smoothstep(.12,2.86,lip);
-  let air=wall*(cells.y+.56*foamlet.x-.36*foamlet.z+.19*foamlet.w);
-  let color=mix(sea,vec3f(.09,.238,.253),.37*wall);
-  return mix(sea,mix(color,vec3f(.49,.61,.66)*(.51+.78*foamlet.y),
-    smoothstep(.21,.78,air)),saturate(foam));
-}`)
 
 export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettings):Runtime{
   const clock=uniform(0),rain=createRain({wind:[2.6,6.1],capacity:23000})
@@ -92,7 +76,7 @@ export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettin
   const range=positionWorld.sub(cameraPosition).length()
   streak.opacityNode=(streak.opacityNode as Node<'float'>).mul(range.smoothstep(1.25,6).mul(.54).add(.22))
   scene.add(rain.mesh)
-  const port=harbour(scene,rain),tower=createLighthouse(scene),beam=createLighthouseBeam(scene,5.4)
+  const tower=createLighthouse(scene),beam=createLighthouseBeam(scene,5.4)
   const launch=createLaunch('storm',rain)
   const finish=launch.finish.colorNode as Node<'vec3'>
   launch.finish.colorNode=finish.mul(vec3(.61,.69,.73))
@@ -111,9 +95,7 @@ export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettin
   sea.sky.mesh.geometry.scale(16,16,16)
   sea.sky.mesh.renderOrder=1000
   sea.mesh.material.side=FrontSide
-  const froth=frothTexture(),tile=texture(froth)
-  const dist=varying(ledge({p:positionWorld}) as Node<'float'>)
-  sea.mesh.material.colorNode=surf({sea:sea.mesh.material.colorNode!,p:positionWorld,dist,t:clock,foam:sea.foam,tile,smp:tile}) as Node<'vec3'>
+  const port=harbour(scene,rain,rockWash(scene,sea,pool,clock),clock)
   const strikes=reefs.map(([x,z,r])=>({x:x-.23*r,z:z-.79*r,previous:1,next:0}))
   const probe=createSpectralProbe(sea.waves.bands.map(b=>b.spectrum),{maxModes:2048})
   const elevation=(x:number,z:number)=>probe.sample(x,z,clock.value,{modeLimit:512}).height
@@ -140,6 +122,7 @@ export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettin
       pool.follow(renderer,b.x,b.z)
       const input={boat:wake?b:null}
       pool.step(renderer,dt,input)
+      port.history?.step(renderer,clock.value)
       spray.step(renderer,dt,input)
       for(const ledge of strikes){
         const {x,z,previous,next}=ledge
@@ -170,6 +153,7 @@ export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettin
       skies?.update(renderer,t,'storm')
       sea.setVessel(x,z,angle,y,4.36,1.52)
       sea.update(renderer,t,{spray:show})
+      port.history?.step(renderer,t)
       skies?.key()
       enabled=show
     },
@@ -178,7 +162,7 @@ export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettin
     splash(x,z,strength){pool.splash(x,z,strength);spray.splash(x,z,strength)},
     dispose(){
       launch.dispose();rain.dispose();beam.dispose();tower.dispose();port.dispose()
-      froth.dispose();spray.dispose();sea.dispose();pool.dispose();skies?.dispose()
+      spray.dispose();sea.dispose();pool.dispose();skies?.dispose()
     },
   }
 }

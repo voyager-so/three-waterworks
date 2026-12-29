@@ -1,6 +1,7 @@
 import { wgslFn } from 'three/tsl'
 import { Color, type Node, type Scene } from 'three/webgpu'
 import { createParticleCaustics } from '../src/particles/caustics'
+import { createGridField } from '../src/particles/flip'
 import { createParticleField } from '../src/particles/field'
 import { createParticleRenderer } from '../src/particles/renderer'
 import { createParticleView, laboratorySky } from './particle-view'
@@ -21,10 +22,13 @@ const stroke=wgslFn(`fn flumeStroke(p:vec3f,v:vec3f,t:f32)->vec3f{
   return (jet-v)*(61.*flow*pulse);
 }`)
 
-export function flumeExperiment(layout?:FlumeLayout,spacing=.125,anisotropy=true){
+export function flumeExperiment(layout?:FlumeLayout,spacing?:number,anisotropy=true){
   const plan=flumePlan(layout,spacing)
-  const field=createParticleField({...plan,anisotropy,
-    acceleration:(p,v,t)=>stroke(p,v,t) as Node<'vec3'>})
+  // Fit an even number of layers between the two long panes.
+  if(spacing===undefined)plan.spacing=3.4/66
+  const options={...plan,anisotropy,
+    acceleration:(p:Node<'vec3'>,v:Node<'vec3'>,t:Node<'float'>)=>stroke(p,v,t) as Node<'vec3'>}
+  const field=spacing===undefined?createGridField(options):createParticleField(options)
   return {field,plan}
 }
 
@@ -33,11 +37,11 @@ export function createFlume(scene:Scene,layout?:FlumeLayout,spacing?:number,anis
   const light=createParticleCaustics(field.positions,{spacing:field.spacing,...plan.domain})
   const lab=createFlumeLab(scene,plan,light.sample)
   const surface=createParticleView(scene,field,flumeSun,(positions,options)=>
-    createParticleRenderer(positions,{...options,
+    createParticleRenderer(positions,{...options,velocities:field.velocities,
       glass:spacing===undefined?{...plan.domain,get time(){return field.time}}:undefined,
       microbubbles:'spray',lighting:{
         environment:spacing===undefined?laboratorySky(true):undefined,
-        foam:.64,absorption:new Color(.31,.092,.064),scattering:new Color(.009,.039,.055),
+        foam:spacing===undefined?.34:.64,absorption:new Color(.31,.092,.064),scattering:new Color(.009,.039,.055),
       }}))
   let previous=-1
   return {

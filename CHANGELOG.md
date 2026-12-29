@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.0
+
+### New
+
+- Foam patches stretch, gather and drain as they travel with the current in [rivers and floods](docs/RIVER.md#standing-waves-and-foam) and across the [coast](docs/COAST.md#plunging-breakers). Ocean whitecaps break into drifting patches.
+- Shared spray shading combines soft mist, clumps and drops for [impact plumes](docs/RIVER.md#impact-plumes), wheel spray, surf and waterfall spray.
+- Point Break couples a rebuilt barrel to the drawdown, pool rebound and foam roller. Use [`breakerEdge(x, t)`](docs/SURF.md#edge-sampling) to sample drop release positions and velocities.
+- Amber Rapids has four submerged ledges, standing waves and foam that turns over the crests. Breakwater Bay has rolling beach breaks, clear swash over pebbles and bubbles left on the draining beach.
+- Basalt Falls connects the feeder, falling water and pool impacts through timed launches. Water climbing rocks in Northern Swell and Storm Watch leaves wet surfaces and runoff. Bow spray and drainage follow hull immersion in Rescue Run, Outer Passage and Sunset Sprint.
+- At High quality, Dam Break and Impact Flume use an internal PIC/FLIP solver that produces sheets, ligaments and overflow above the rim. The [public particle field](docs/PARTICLES.md#demo-solvers-and-limits), Ballast Tank, the ball-drop experiments and the lower quality tiers use particle constraints.
+
+### Changed
+
+- The viewer shows the selected scene's thumbnail during startup, loads that scene's code and generates terrain and textures in a worker when available. Scene switches cancel superseded loads. Add [`?timing`](docs/GETTING-STARTED.md#diagnose-startup) for a local breakdown, and set `quality` to `low`, `medium` or `high` to override Auto.
+- `createCoast` draws carried foam from Medium upward. `shorebreak: true` opts into the beach roller and swash treatment on a coast without a tidal level. In `createRiverSurface`, `detailedRapids: 'whitewater'` selects the refined surface on clear rapids, `quality` sets the [patch budget](docs/RIVER.md#standing-waves-and-foam) and defaults to `'high'`, and `staticBanks` can opt into reflection reuse while the camera is stationary.
+- Pass `surf.shoreline` to `createOcean` to couple its visible surface to the barrel. Dispose of the ocean before the surf field it borrows. The rebuilt crest adds a compute pass and stores the resampled sections for both the main draw and its reflection.
+- `createImpactPlumes` uses a reduced-resolution spray field. Set `focus` to split its two depth layers around a world-space position. Opt into `returnFoam` to write coverage to a separate river foam buffer. Impact and wheel spray default to three-quarter resolution. Low and Medium use half resolution and fewer launches. Wheel contact history uses 18 KiB.
+- `boat.bowLoad` accepts port and starboard shoulder immersion for wake coupling. Tank rendering estimates water support in two depth intervals for sheet refraction. Its optional `velocities` buffer supplies one float32 vec4 per particle for blur on dense spray.
+- Call `fall.drive(pool.simulation, { discharge })` before stepping the pool. Update the feeder and fall with the resulting pool clock. [Waterfall integration](docs/FOAM.md#waterfalls) describes the source lifetime and replay rules.
+
 ## 0.3.1
 
 - Coastal breakers no longer push water sideways over steep banks, which could expose the seabed inside a wave.

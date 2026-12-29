@@ -12,7 +12,7 @@ import { ellipsoidCorner, ellipsoidHit, principalAxes } from './ellipsoid-render
 import type { ParticleEllipsoids } from './ellipsoids.js'
 import { churn, corner, relax, sphere } from './surface.js'
 import {bindLighting,environment,type WaterLightingOptions} from '../lighting.js'
-import { type TankBox, validTriple } from './model.js'
+import { gridPositions,type TankBox, validTriple } from './model.js'
 import { runoff } from './runoff.js'
 import { glazing, paneColumn, illuminate, reflected } from './optics.js'
 import { createMicrobubbles } from './micro.js'
@@ -27,6 +27,8 @@ export interface ParticleRenderOptions {
   ellipsoids?:ParticleEllipsoids
   /** Optional borrowed float32 gas fraction per particle in [0,1]. */
   aeration?:StorageBufferAttribute
+  /** Optional borrowed float32 vec4 with XYZ velocity in m/s for tank spray. */
+  velocities?:StorageBufferAttribute
   /** Attach fine optical bubbles to particles with entrained air.
    * 'spray' resolves detached parcels as beads outside the liquid surface. */
   microbubbles?:boolean|'spray'
@@ -71,14 +73,18 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     !(aeration.array instanceof Float32Array)))throw RangeError('Expected one float32 air fraction per particle')
   if(!(spacing>=.0001&&spacing<=1000))throw RangeError('Invalid particle spacing')
   if(!Number.isFinite(sun.lengthSq())||sun.lengthSq()<1e-12)throw RangeError('Invalid sun direction')
-  const {glass,submerged}=options
+  const {glass,submerged,velocities}=options
+  if(velocities&&(velocities.itemSize!==4||velocities.count!==positions.count||
+    !(velocities.array instanceof Float32Array)))throw RangeError('Expected one float32 vec4 velocity per particle')
   if(submerged&&(!submerged.isObject3D||!options.tracedRefraction))
     throw RangeError('A submerged object requires traced refraction')
   if(glass&&(!validTriple(glass.min)||!validTriple(glass.max)||glass.min.some((a,i)=>a>=glass.max[i])))
     throw RangeError('Expected ordered glass bounds')
-  const axes=options.ellipsoids?principalAxes(options.ellipsoids,positions.count):null
   const beads=options.microbubbles==='spray'
+  const fine=!!glass&&beads&&gridPositions.has(positions)
   const points=options.ellipsoids?.centers??positions
+  const particle=storage(points,'vec4').toReadOnly().element(instanceIndex)
+  const axes=options.ellipsoids?principalAxes(options.ellipsoids,positions.count):null
   const live=bindLighting(options.lighting),sky=environment(options.lighting)
   const light=uniform(sun.clone().normalize())
   const frustum=uniform(new Vector4()),clip=uniform(new Vector4())
@@ -97,7 +103,6 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   geometry.setIndex(plane.index)
   geometry.setAttribute('position',plane.attributes.position)
   geometry.instanceCount=positions.count
-  const particle=storage(points,'vec4').toReadOnly().element(instanceIndex)
   const centre=cameraViewMatrix.mul(vec4(particle.xyz,1))
   function splats(volume:boolean){
     const material=new MeshBasicNodeMaterial({depthWrite:!volume,depthTest:!volume,transparent:volume})
@@ -108,34 +113,47 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
     }
     // Isolated tips have no neighbors to replace the missing liquid.
     // Reduce their projected optical mass as well as their silhouette.
-    // Retain enough support for the half-resolution integration grid.
-    const dense=glass&&beads?smoothstep(.52,.84,particle.w):axes?smoothstep(.43,.82,particle.w):smoothstep(.51,.82,particle.w)
+    // Fine grid fields already fit a volume-preserving short axis.
+    // Keep the support of connected one-particle sheets on both passes.
+    // Integrate a radial kernel in the bulk. Its unit integral is
+    // independent of the orientation of the surface ellipsoid.
+    const shape=volume&&fine?null:axes
+    const dense=fine?smoothstep(.47,.72,particle.w):glass&&beads?smoothstep(.52,.84,particle.w):axes?smoothstep(.43,.82,particle.w):smoothstep(.51,.82,particle.w)
     // Stable variation for isolated spray only. Dense support and the
     // integration kernel stay independent of particle ordering.
     const drop=instanceIndex.mul(uint(2654435761)).shiftRight(24).toFloat().mul(.07/255).add(.04)
     const gas=aeration?storage(aeration,'float').toReadOnly().element(instanceIndex):null
-    const size=volume?mix(.39,1.21,dense):mix(drop,.84,dense)
+    const kernel=fine?1.22:1.21
+    // Narrow isolated links, retaining overlap across the two
+    // long axes once there are several neighbours in a sheet.
+    const radiusScale=fine?mix(.51,.94,smoothstep(.56,.78,particle.w)):.84
+    const size=volume?mix(.39,kernel,dense):mix(drop,radiusScale,dense)
     // Airborne beads in the micro pass must not inherit the integrated
     // path through a disconnected pool behind them.
-    const spray=beads&&gas?smoothstep(.16,.4,gas).mul((glass?smoothstep(.49,.68,particle.w):smoothstep(.38,.54,particle.w)).oneMinus()):null
+    const spray=!fine&&beads&&gas?smoothstep(.16,.4,gas).mul((glass?smoothstep(.49,.68,particle.w):smoothstep(.38,.54,particle.w)).oneMinus()):null
     const fade=spray&&live?spray.mul(smoothstep(0,.2,live.foam)):spray
     const radius=(fade?size.mul(fade.oneMinus()):size).mul(spacing)
     const c=vec4(centre.xy,centre.z.negate(),radius)
     const bounds={c,q:positionGeometry.xy,projection:cameraProjectionMatrix,clip}
     const ray={c:varying(c),st:screenUV,frustum,clip,solid:volume&&plate?texture(plate.depthTexture!):solid}
-    material.vertexNode=(axes?ellipsoidCorner({...bounds,...axes}):corner(bounds)) as Node<'vec4'>
-    const hit=(axes?ellipsoidHit({...ray,u:varying(axes.u),v:varying(axes.v),w:varying(axes.w)}):
+    const vertex=(shape?ellipsoidCorner({...bounds,...shape}):corner(bounds)) as Node<'vec4'>
+    if(fine&&!volume){
+      // Deep particles contribute to extinction but cannot define the
+      // first hit. Preserve a shell along every inspection pane.
+      material.vertexNode=particle.w.greaterThan(1.5).select(vec4(2,2,2,1),vertex)
+    }else material.vertexNode=vertex
+    const hit=(shape?ellipsoidHit({...ray,u:varying(shape.u),v:varying(shape.v),w:varying(shape.w)}):
       sphere(ray)) as Node<'vec4'>
     if(volume){
       // Dense projected kernel 4s³/(πR²) (1-r²/R²)³ integrates to the
       // particle volume. Factor out one chord so opaque solids clip it.
       // Smooth support removes lattice bands from the path integral.
-      const weight=2/(Math.PI*1.21**3)
+      const weight=2/(Math.PI*kernel**3)
       const path=hit.z.mul(weight).mul(hit.w.pow(5))
       const air=gas?varying(gas):float(0)
-      const stretch=axes?varying(max(axes.u.w,max(axes.v.w,axes.w.w))):float(1)
-      const visibility=churn({stretch,depthMap:texture(front.texture),st:screenUV,z:hit.x,air,spacing}) as Node<'vec3'>
-      material.fragmentNode=vec4(visibility.mul(path),1)
+      const stretch=shape?varying(max(shape.u.w,max(shape.v.w,shape.w.w))):float(1)
+      const visibility=churn({stretch,depthMap:texture(front.texture),st:screenUV,z:hit.x,air,spacing}) as Node<'vec4'>
+      material.fragmentNode=visibility.mul(path)
     }else{
       material.depthNode=hit.y
       material.fragmentNode=vec4(hit.x,0,0,1)
@@ -150,9 +168,10 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   const nearest=splats(false),integral=splats(true)
   // The four alternating depth filters share one compute pass. Each dispatch reads
   // the preceding depth image and writes every pixel of the next one.
-  const filter=relax(!!glass)
+  const divisor=fine?3:2
+  const filter=relax(!!glass,fine)
   const layer:Record<string,Node>=glass?{volume:texture(thickness.texture)}:{}
-  const filters=(glass?[.69,1.31]:axes?[.74,1.64]:[.96,1.86]).flatMap((span,i)=>[0,1].map(vertical=>{
+  const filters=(fine?[.92,1.72]:glass?[.69,1.31]:axes?[.74,1.64]:[.96,1.86]).flatMap((span,i)=>[0,1].map(vertical=>{
     const input=texture(vertical?ping:i===0?front.texture:pong)
     const output=vertical?pong:ping
     const axis=vertical?vec2(0,1):vec2(1,0)
@@ -167,23 +186,23 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
   }))
   const time=glass?uniform(0).onRenderUpdate(()=>glass.time??0):undefined
   const mist=options.microbubbles&&aeration?
-    createMicrobubbles(points,aeration,spacing,pong,solid,clip,beads,time):null
+    createMicrobubbles(points,aeration,spacing,pong,solid,clip,beads,time,velocities,fine):null
   if(mist)targets.push(mist.target)
   const colorMap=texture(background.texture)
   const bounds:Record<string,Node>=glass?{lo:vec3(...glass.min),hi:vec3(...glass.max)}:{}
   const frame={...bounds,st:screenUV,surface:texture(pong),frustum,viewToWorld,spacing}
-  const fluid=illuminate(!!mist,options.tracedRefraction,!!glass,!!plate)({
+  const fluid=illuminate(!!mist,options.tracedRefraction,!!glass,!!plate,fine)({
     ...(plate?{plate:texture(plate.texture),backDepth:texture(plate.depthTexture!)}:{}),
     ...(mist?{micro:texture(mist.target.texture)}:{}),
     ...frame,volume:texture(thickness.texture),
     colorMap,linearSampler:colorMap,solid,clip,sun:live?.sun??light,key:live?.key??vec3(1,.825,.57),
-    skyLight:sky?sky(reflected(!!glass)(frame) as Node<'vec3'>):vec3(-1),
+    skyLight:sky?sky(reflected(!!glass,fine)(frame) as Node<'vec3'>):vec3(-1),
     deep:live?.scatter??live?.deep??vec3(.008,.154,.237),extinction:live?.absorption??vec3(1.52,.435,.267),
     amount:live?.foam??float(1),widthExtra:live?.roughness??float(0),
   }) as Node<'vec4'>
   const film=glass?.runoff?runoff(positions,glass,spacing):undefined
   const fronts=film?.sample(paneColumn(frame) as Node<'float'>)??vec2(1e6)
-  const pixel=time?glazing({...frame,solid,clip,color:fluid,time,fronts}) as Node<'vec4'>:fluid
+  const pixel=time?glazing(fine)({...frame,solid,clip,color:fluid,time,fronts}) as Node<'vec4'>:fluid
   const composite=fullscreen(pixel)
   // QuadMesh has its own camera. Give Three's fog factors the reconstructed
   // view Z and skip pixels where only the (already fogged) scene is visible.
@@ -244,16 +263,20 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
         throw RangeError('Invalid particle camera projection')
       frustum.value.set(2/m[0],-2/m[5],(m[8]-1)/m[0],(m[9]+1)/m[5])
       clip.value.set(camera.near,camera.far,m[10],m[14])
-      scale.value=h*m[5]*.5
+      // The display grid cannot resolve features below a particle.
+      // Bound splat overdraw and the four depth filters independently
+      // of the full-resolution scene, droplets and shading.
+      const fit=fine?Math.min(1,Math.sqrt(1280*720/(w*h))):1
+      const sw=Math.ceil(w*fit),sh=Math.ceil(h*fit)
+      scale.value=sh*m[5]*.5
       viewToWorld.value.copy(camera.matrixWorld)
-      // Only the broad projected density kernel tolerates a coarser grid.
-      // Keep the silhouette, obstacle depth and normal reconstruction sharp.
       for(const rt of targets){
-        if(rt===thickness)rt.setSize(Math.ceil(w/2),Math.ceil(h/2))
+        if(rt===thickness)rt.setSize(Math.ceil(sw/divisor),Math.ceil(sh/divisor))
+        else if(rt===front)rt.setSize(sw,sh)
         else rt.setSize(w,h)
       }
-      ping.setSize(w,h,1)
-      pong.setSize(w,h,1)
+      ping.setSize(sw,sh,1)
+      pong.setSize(sw,sh,1)
       const face=renderer.getActiveCubeFace(),level=renderer.getActiveMipmapLevel()
       const autoColor=renderer.autoClearColor,autoDepth=renderer.autoClearDepth,depth=renderer.getClearDepth()
       const auto=renderer.autoClear,alpha=renderer.getClearAlpha(),mrt=renderer.getMRT()
@@ -276,7 +299,7 @@ export function createParticleRenderer(positions:StorageBufferAttribute,options:
         renderer.render(nearest.scene,camera)
         renderer.setRenderTarget(thickness)
         renderer.render(integral.scene,camera)
-        renderer.compute(filters,[Math.ceil(w/8),Math.ceil(h/8),1])
+        renderer.compute(filters,[Math.ceil(sw/8),Math.ceil(sh/8),1])
         if(mist){
           renderer.setRenderTarget(mist.target)
           renderer.render(mist.scene,camera)

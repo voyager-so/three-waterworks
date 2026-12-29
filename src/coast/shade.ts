@@ -1,7 +1,7 @@
+import {whitewaterWGSL} from './whitewater.js'
 import {focusWGSL} from '../detail/caustics.js'
 import type {createRipples} from '../detail/ripples.js'
-import {swashWGSL} from './swash.js'
-import {foamStructureWGSL} from '../detail/foam-structure.js'
+import {carriedWGSL,swashPoresWGSL} from '../carried-foam.js'
 import {foamLightWGSL} from '../spectral/froth.js'
 import {wgsl,wgslFn} from 'three/tsl'
 
@@ -39,8 +39,10 @@ export const capillary=(a:Ripples,b?:Ripples)=>wgslFn(`fn capillary(
 // mg/L is 0.001 kg/m³. Use quartz density and 200 micron fine sand.
 export const sandExtinction=(mgPerL:number)=>.003*mgPerL/(2650*.0002)
 
-export const coastShade=(detail:boolean,barrel=false)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3f,s:vec4f,a:vec4f,
-  ${detail?'near:texture_2d<f32>,far:texture_2d<f32>,lightSampler:sampler,slip:vec2f,cycle:f32,contactDepth:f32,sunlight:f32,second:vec2f,blend:f32,cells:texture_2d<f32>,linear:sampler,lace:texture_2d<f32>,filterLace:sampler,':''}
+export const coastShade=(detail:boolean,barrel=false,carried=detail,direction=Math.PI/2,tidal=false,shorebreak=false)=>wgslFn(`fn coastShade(p:vec3f,eye:vec3f,s:vec4f,a:vec4f,
+  ${detail?'near:texture_2d<f32>,far:texture_2d<f32>,lightSampler:sampler,slip:vec2f,contactDepth:f32,sunlight:f32,':''}
+  ${carried?'columnXZ:vec2f,region:vec4f,field:texture_2d<f32>,linear:sampler,':''}
+  ${shorebreak?'cells:texture_2d<f32>,linearCells:sampler,':''}
   bottom:vec4f,lip:vec2f,bank:f32,t:f32,sun:vec3f,amount:f32,n:vec3f,sky:vec3f,key:vec3f,deep:vec3f,scatter:vec3f,
   travel:f32,extinction:vec3f,scattering:vec3f,absorption:vec3f,rough:f32,fog:f32,froth:texture_2d<f32>,smp:sampler)->vec4f{
   let v=normalize(eye-p);
@@ -101,22 +103,41 @@ export const coastShade=(detail:boolean,barrel=false)=>wgslFn(`fn coastShade(p:v
   let light=refract(-sun,normalize(vec3f(-s.y,1.,-s.z)),1./1.333);
   let incident=max(0.,p.y-hit.y)/max(.15,-light.y);
   let entry=hit.xz-light.xz*incident;
-  ${detail?`
-  // Project up the wall of a breaker and across the moving foam sheet.
-  let upright=smoothstep(.18,.57,length(s.yz))*smoothstep(.06,.34,a.w);
+  ${carried?`
+  // Follow the original column through the forward lean and overturn.
+  ${detail?'':'let sunlight=1.;'}
   let rim=(1.-smoothstep(.005,.019,depth))*smoothstep(.008,.093,a.x);
-  let retreat=1.-smoothstep(.032,.23,depth);
-  let power=a.x*(1.-.32*retreat*(1.-a.w));
-  let sheet=washSheet(p.xz,a.yz,second,blend,power,a.w,rim,cycle,sun.xz,froth,smp,lace,filterLace);
-  let front=vec2f(p.x+.31*p.z,p.y-.62*p.z)+vec2f(.036,-.38)*t;
-  let vertical=coastLace(front,a.x*upright,a.w*upright,depth,vec2f(0.),sun.xz,froth,smp,cells,linear);
-  let mat=mix(sheet,vertical,upright);
-  let white=mat.x*(1.-.39*smoothstep(10.,32.,d))*(1.-.45*smoothstep(.7,1.8,depth));
+  // Spread the transported clots over the vertical extent of the lip.
+  // The front tumbles down into the trough while the raft behind it
+  // stays in the solver column. Use the same carriers for both.
+  let pitch=smoothstep(.13,.56,length(s.yz))*smoothstep(.08,.54,a.w);
+  ${tidal||shorebreak?`
+  // The line of wet sand persists between bores. Let the film drain
+  // through the troughs between carried clots, even at the very edge.
+  let foot=columnXZ;`:`let foot=columnXZ-vec2f(${Math.cos(direction)},${Math.sin(direction)})*(.78*p.y);`}
+  let edge=patchAt(foot,region,field,linear);
+  let detailEdge=patchWeight((foot-region.xy)/32.);
+  let clots=detailEdge*(edge.a+.44*(edge.g-edge.r)/sqrt(.31+edge.r));
+  let sheet=washSheet(columnXZ,region,a.x,a.w,sun.xz,field,linear);
+  ${shorebreak?'let mat=shoreFoam(columnXZ,a,sheet,edge,detailEdge,pitch,depth,sun.xz,froth,smp,cells,linearCells);':tidal?'let mat=sheet;':'let mat=swashPores(sheet,columnXZ,columnXZ-a.yz,froth,smp);'}
+  let foamTop=smoothstep(.34,.53,p.y+.11*lip.y+.12*clots);
+  let bore=smoothstep(.26,.73,a.w);
+  let toe=1.-smoothstep(-.036,.114,p.y-.104*clots);
+  let collar=max(pitch*max(foamTop,toe),bore*(1.-smoothstep(.12,.38,depth)));
+  let brokenEdge=smoothstep(.16,.37,clots+.18*bore+.16*mat.y);
+  let spilling=smoothstep(.16,.73,collar)*brokenEdge;
+  ${shorebreak?`let white=mat.x;
   let relief=mat.y;
-  let fleck=mat.w+.5;
-  let line=rim*(.98+.16*fleck);
-  let veil=max(white*1.39,line*1.44)+.05*a.w;
-  let shadow=saturate(mat.z*amount)*sunlight;`:`
+  let fleck=.24+.54*mat.w+.36*relief;
+  let veil=1.68*white;`:`let white=mat.x*(1.-.29*smoothstep(10.,32.,d))*(1.-.45*smoothstep(.7,1.8,depth));
+  let relief=mix(mat.y,clamp(clots-.49,-.52,.54),.47*pitch);
+  let fleck=.26+.58*mat.w+.23*relief;
+  let line=rim*(.38+.64*fleck);
+  ${tidal?`
+  let tuft=edge.a+.16*(edge.g-edge.r)/(.54+edge.r);
+  let raft=mix(white,smoothstep(.22,.388,tuft+.095*a.x),detailEdge);
+  let veil=max(raft*1.27,line*.29)+.06*a.w;`:`let veil=max(white*1.26,line)+.08*a.w;`}`}
+  let shadow=saturate((.68*mat.z+.44*mat.w)*amount)*sunlight;`:`
   let tilt=smoothstep(.24,.85,length(s.yz));
   let uv=p.xz-.55*a.yz+mix(vec2f(-.28,-.73),s.yz/max(.01,length(s.yz)),tilt)*p.y;
   let eddy=textureSample(froth,smp,uv*.137+vec2f(.004,-.013)*t);
@@ -143,7 +164,7 @@ export const coastShade=(detail:boolean,barrel=false)=>wgslFn(`fn coastShade(p:v
   // roller has passed. Leave clear gaps between the runoff streaks.
   let bankAir=smoothstep(.31,1.12,bank)*(1.-smoothstep(.17,.61,depth))*smoothstep(.018,.33,a.x);
   let wash=bankAir*(.19+.86*white)*smoothstep(.18,.59,fleck+.36*relief);`:'let wash=0.;'}
-  let foam=saturate((wash+veil*(1.-.99*face)*(1.-cliff*(1.-surge))+trails+meniscus+feather*(.05+.43*broken))*amount);
+  let foam=saturate((wash+${carried?'1.11*spilling+':''}veil*(1.-.99*face)*(1.-cliff*(1.-surge))+trails+meniscus+feather*(.05+.43*broken))*amount);
   let footprint=max(length(dpdx(entry)),length(dpdy(entry)));
   let transmittance=exp(-absorption*distanceInWater);
   var bed=bottom.rgb*transmittance;
@@ -173,20 +194,27 @@ export const coastShade=(detail:boolean,barrel=false)=>wgslFn(`fn coastShade(p:v
   let through=select(inside,mix(shallow,inside,deepMix),bottom.w>=0.);
   // Entrained air interrupts the mirror surface and shadows the
   // trough. Preserve the clean sky reflection between breaking fronts.
-  let churn=smoothstep(.17,.89,a.x+.61*a.w);
-  let reflected=mix(sky,through,.69*smoothstep(0.,.32,-r.y));
+  let churn=smoothstep(.17,.89,${shorebreak?'foam+.36*a.w':'a.x+.61*a.w'});
+  ${shorebreak?`
+  // Integrate rays that straddle the horizon over the long axis of
+  // the pixel. Individual facets otherwise alternate sky and seabed.
+  let grazing=smoothstep(.034,.18,length(dpdy(p)))*(1.-smoothstep(.06,.27,v.y));
+  let reflected=mix(mix(sky,through,.69*smoothstep(0.,.32,-r.y)),key*vec3f(.16,.29,.48)+.34*deep,.82*grazing*(1.-smoothstep(15.,34.,d)));`:
+  'let reflected=mix(sky,through,.69*smoothstep(0.,.32,-r.y));'}
   let hollow=churn*smoothstep(.07,.43,depth)*(1.-smoothstep(.14,.84,p.y));
   let base=mix(mix(through,body,.55*hollow),reflected,fresnel*(1.-.81*churn))+glint*key*sunlight*(1.-churn);
-  ${detail?`
+  ${carried?`
   // Resolve only a fraction of the solar disc in cavities. Multiple
   // scattering fills the occluded side with cooler light from above.
-  let incidence=saturate(dot(n,sun)+.78*relief-.18*hollow);
+  let incidence=saturate(dot(n,sun)+.78*relief-.18*hollow+.31*spilling);
   let day=smoothstep(.01,.61,sun.y);
-  let diffuse=mix(vec3f(.15,.16,.21),vec3f(.27,.37,.43),day)*(.67+.33*n.y);
-  let soft=diffuse*clamp(1.+relief,.46,1.14);
+  let diffuse=mix(vec3f(.15,.16,.21),vec3f(.32,.41,.49),day)*(.76+.24*n.y);
+  let soft=diffuse*clamp(1.+relief,.46,1.14)${tidal?'*(1.+.46*raft)':''};
   let beam=key*sunlight*(.061+.74*incidence+.12*pow(saturate(dot(-v,sun)),2.));
-  let thickness=smoothstep(.07,.83,foam+.48*relief);
-  let bubbles=mix(base,soft+beam*clamp(.94+relief,.29,1.41),.48+.52*thickness);`:`
+  let thickness=max(mat.w,spilling);
+  let thin=mix(base,scatter,.26);
+  let wet=glint*key*sunlight*(.48-.39*thickness);
+  let bubbles=mix(thin,soft+beam*clamp(.94+relief-.33*mat.z,.29,1.41),${shorebreak?'.84+.16*thickness':'.53+.47*thickness'})+wet;`:`
   let exposure=.16+.8*dot(n,sun)+.52*relief-.27*hollow;
   // Broadband relief darkens recessed foam even under a bright sky.
   let fill=vec3f(.28,.401,.462)*(.52+.48*n.y)*clamp(1.+relief,.48,1.);
@@ -197,4 +225,4 @@ export const coastShade=(detail:boolean,barrel=false)=>wgslFn(`fn coastShade(p:v
   let haze=fog*(1.-exp(-.0022*d));
   let width=${detail?'.004+min(.012,fwidth(depth))':'.013+min(.035,fwidth(depth))'};
   return vec4f(mix(result,vec3f(.65,.84,.98),haze),alpha*smoothstep(.002,width,depth));
-}`,[wgsl(foamLightWGSL+(detail?foamStructureWGSL+swashWGSL+focusWGSL:''))])
+}`,[wgsl(foamLightWGSL+(carried?carriedWGSL+(shorebreak?whitewaterWGSL(direction):swashPoresWGSL):'')+(detail?focusWGSL:''))])

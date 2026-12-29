@@ -2,6 +2,10 @@ import type {Node} from 'three/webgpu'
 import type {GPUImpactorOptions} from './gpu-body.js'
 import { localSolids, solidDistance, validTriple } from './solids.js'
 
+// Only the dense display fields pack surface support in the fourth
+// component. Public position buffers retain their density convention.
+export const gridPositions=new WeakSet<object>()
+
 export { validTriple }
 export type Triple = readonly [number,number,number]
 export interface TankBox { min:Triple, max:Triple }
@@ -108,8 +112,9 @@ export function ballAt(t:number,spacing:number,half?:Triple):Impactor{
  * occupancy mask is transient CPU memory, bounded by eight sites per grid
  * cell. Validate the volume before allocating any size-dependent buffers. */
 export function makeContainer(spacing:number,domain:TankBox={min:[-3,0,-2],max:[3,4,2]},
-    fill:readonly FillBox[]|undefined,impactor:boolean,obstacles:readonly ParticleSolid[]=[]){
-  if(!Number.isFinite(spacing)||spacing<.09||spacing>.4)throw RangeError('Invalid tank spacing')
+    fill:readonly FillBox[]|undefined,impactor:boolean,obstacles:readonly ParticleSolid[]=[],fine=false){
+  // The finer lattice is reserved for the internal grid-transfer path.
+  if(!Number.isFinite(spacing)||spacing<(fine ? .03 : .09)||spacing>.4)throw RangeError('Invalid tank spacing')
   checkBox(domain)
   const {min,max}=domain
   // Subtracting translated bounds can shift a tangent sphere or lattice
@@ -156,19 +161,48 @@ export function makeContainer(spacing:number,domain:TankBox={min:[-3,0,-2],max:[
         occupied[key]=255
         continue
       }
-      if(++count>2**18)throw RangeError('Tank exceeds particle capacity')
+      if(++count>(fine?700000:2**18))throw RangeError('Tank exceeds particle capacity')
       occupied[key]=id+1
     }
   }
   if(!count)throw RangeError('No particle centres inside fill')
   const initial=new Float32Array(count*4),local=new Float32Array(count*4),speed=new Float32Array(count*4)
+  // Stratify the display field, rejecting close pairs in neighbouring
+  // strata. Tangential jitter leaves level faces and solid clearances intact.
+  let seed=0x12f5341
+  const jitter=()=>{
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0
+    return (seed/4294967296-.5)*.42
+  }
+  const prior=fine?new Int32Array(occupied.length):null
   let out=0
   for(let key=0;key<occupied.length;key++){
     if(!occupied[key]||occupied[key]===255)continue
     const v=boxes[occupied[key]-1].velocity
     const x=key%nx,y=Math.floor(key/nx)%ny,z=Math.floor(key/(nx*ny))
+    const a=at(x,0),b=at(y,1),c=at(z,2)
+    let dx=0,dy=0,dz=0
+    if(prior){
+      const filled=(j:number)=>!!occupied[j]&&occupied[j]!==255
+      const freeX=x>0&&x+1<nx&&filled(key-1)&&filled(key+1)
+      const freeY=y>0&&y+1<ny&&filled(key-nx)&&filled(key+nx)
+      const freeZ=z>0&&z+1<nz&&filled(key-nx*ny)&&filled(key+nx*ny)
+      const close=(key:number,x:number,y:number,z:number)=>{
+        const j=prior[key]-1
+        return j>=0&&(local[j]-x)**2+(local[j+1]-y)**2+(local[j+2]-z)**2<.54*spacing**2
+      }
+      for(let attempt=0;attempt<6;attempt++){
+        const u=freeX?spacing*jitter():0,v=freeY?spacing*jitter():0,w=freeZ?spacing*jitter():0
+        if(close(key-1,a+u,b+v,c+w)||close(key-nx,a+u,b+v,c+w)||close(key-nx*ny,a+u,b+v,c+w))continue
+        if(solids.length&&blocked(a+u,b+v,c+w))continue
+        if(impactor&&Math.hypot(a+u-ball.x,b+v-ball.y,c+w-ball.z)<ball.radius+.5*spacing)continue
+        dx=u;dy=v;dz=w
+        break
+      }
+      prior[key]=out+1
+    }
     for(let axis=0;axis<3;axis++){
-      const p=at(axis===0?x:axis===1?y:z,axis)
+      const p=axis===0?a+dx:axis===1?b+dy:c+dz
       local[out]=p
       initial[out]=p+center[axis]
       speed[out++]=v?.[axis]??0

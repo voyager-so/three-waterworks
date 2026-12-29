@@ -22,6 +22,6 @@ export function strikeJets(){
     const vx=speed*Math.cos(elevation)*Math.sin(azimuth)
     const vy=speed*Math.sin(elevation)
     const vz=speed*Math.cos(elevation)*Math.cos(azimuth)
-    return {x,y:tip.y,z:tip.z,offset,vx,vy,vz,power}
+    return {x,y:tip.y,z:tip.z,offset,vx,vy,vz,power,height:tip.height}
   })
 }

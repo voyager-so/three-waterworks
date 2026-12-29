@@ -41,6 +41,10 @@ export function loadShore(apply:(meshes:ShoreMeshes,maps:Texture[])=>()=>void){
   return load(rock,apply)
 }
 
+export function loadBoulders(apply:(meshes:ShoreMeshes,maps:Texture[])=>()=>void){
+  return load(rock.slice(2),apply)
+}
+
 // Use the same packed reef as the open breaker. Its positions use
 // half-millimetre units and its UV charts fill the unsigned range.
 export function ledgeMesh(bytes:ArrayBuffer){

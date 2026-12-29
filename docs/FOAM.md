@@ -8,7 +8,7 @@ Sample history at the same grid coordinates as the water field. X holds fresh fo
 
 The fresh fraction halves every 0.32 s and the submerged component every 2.39 s. The option adds 32 bytes per grid point across two buffers. It uses the same simulation passes.
 
-Bluewater creates fresh whitecaps on compressed crests. Fading foam drifts with the surface and collects in wind rows. Adjust the visible amount with `sea.update(renderer, time, { foam: .8 })`. For [scripted surf](SURF.md), `foam: 0` hides the roller and `spray: false` hides droplets, mist and entrained pockets.
+Bluewater creates fresh whitecaps on compressed crests. The foam breaks into patches that ride the swell and drift downwind as they fade. Adjust the visible amount with `sea.update(renderer, time, { foam: .8 })`. For [scripted surf](SURF.md), `foam: 0` hides the roller and `spray: false` hides droplets, mist and entrained pockets.
 
 ## Rock impacts
 
@@ -49,11 +49,10 @@ const feeder = createFeeder(scene, config)
 const fall = createCascade(scene, config)
 
 function frame(dt: number, discharge = 1) {
-  const t = pool.time + Math.min(dt, .05)
-  feeder.update(renderer, t, { discharge })
-  fall.update(renderer, t, { discharge })
   fall.drive(pool.simulation, { discharge })
   pool.step(renderer, dt)
+  feeder.update(renderer, pool.time, { discharge })
+  fall.update(renderer, pool.time, { discharge })
   renderer.render(scene, camera)
 }
 
@@ -64,22 +63,26 @@ function dispose() {
 }
 ```
 
-The optional feeder accepts circular rock footprints in its `rocks` option. The demo supplies the actual banks, bed and obstacles. Use a near-flat receiving surface. Changing the pool's swell multiplier affects the underlying waves and spray birth heights while leaving the local field active.
+The optional feeder accepts circular rock footprints in its `rocks` option. Use the same dimensions, clock and discharge for the feeder and fall. The last metre of the feeder shares the launch profile of the sheet. A change in discharge takes about 1.4 seconds to reach the pool at the default height.
 
-The impact line is at `lipZ + speed * sqrt(2 * height / 9.81)`. The fall sets one persistent forcing region on the pool. To remove it while keeping the pool, call `pool.simulation.setInflow(0, fall.impactZ, config.width, 0)`. Later calls replace the source. The interactive grid covers ±32 m on X and Z. Place the landing line inside that area.
+`fall.impactZ` gives the nominal landing line at `lipZ + speed * sqrt(2 * height / 9.81)`. Each of 128 bins launches water at 60 Hz. Each packet carries its own velocity and volume. Its descending trajectory intersects the previous local pool height, excluding the ocean swell. Use a near-flat pool and keep the landing area inside the interactive grid of ±32 m on X and Z.
+
+Call `drive` before stepping the pool. The source persists until another inflow replaces it, the fall switches pools, or you dispose of the fall. To stop the source while keeping both objects, call `pool.simulation.setInflow(0, fall.impactZ, config.width, 0)` and stop calling `drive`. To replay a changing flow exactly, start with a fresh pool and fall and replay the same fixed steps and controls. A standalone fall reconstructs recent arrivals over a flat surface on a seek.
 
 ## Detail and impact spray
 
 Use `quality: 'low'` on the cascade to reduce curtain and roller tessellation,
 airborne strands, submerged bubbles, mist and drops. Both settings share the
-same pool forcing. The default is `'high'`. The turbulent sheets follow launch
+same pool forcing. The default is `'high'`. The turbulent sheet follows launch
 time, and foam spreads downstream. Submerged plumes render before the water.
 Enable transmission on the pool to see them through its surface.
 
-The lip stretches as gravity accelerates the sheet. Air enters the thinner
-lanes first. High quality resolves the foam rafts with a cellular texture
-and integrates three samples through each dense spray pocket. The high setting also samples
-a continuous windblown plume on 18 planes facing the camera. Mist scatters
+The sheet thins as it stretches. Strips and fine drops separate near the
+edges and where adjacent paths diverge. Impacts add volume, momentum and
+entrained air to the pool. The short-lived air lifts the boil while the
+foam drifts downstream. High quality resolves foam rafts with a cellular
+texture. The drops and drifting mist share one optical depth field, rendered
+at three quarters of the view resolution on High and half on Low. Mist scatters
 light around the anti-solar cone, so a faint bow can appear with the sun
 behind the viewer. Set `spray: false` to hide the airborne impact effects or
 `foam: 0` to hide the surface rafts and submerged plume independently.

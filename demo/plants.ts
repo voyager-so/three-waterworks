@@ -101,11 +101,42 @@ export function plantGeometry(data:ArrayBuffer,level:number){
 async function leafMap(blob:Blob){
   const image=await createImageBitmap(blob,{colorSpaceConversion:'none'})
   const {width,height}=image
-  const canvas=new OffscreenCanvas(width,height)
-  const ctx=canvas.getContext('2d')!
-  ctx.drawImage(image,0,0)
-  image.close()
+  // Some WebKit versions expose OffscreenCanvas without a usable 2D
+  // context. Foliage decoding runs on the main thread in either case.
+  let ctx:CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|null=null
+  try{
+    if(typeof OffscreenCanvas!=='undefined')ctx=new OffscreenCanvas(width,height).getContext('2d')
+  }catch{}
+  if(!ctx){
+    const canvas=document.createElement('canvas')
+    canvas.width=width
+    canvas.height=height
+    ctx=canvas.getContext('2d')
+  }
+  try{
+    if(!ctx)throw Error('Could not decode plant atlas')
+    ctx.drawImage(image,0,0)
+  }finally{image.close()}
   const rgba=ctx.getImageData(0,0,width,height).data
+  const lut=coverage??=coverageTable()
+  for(let i=0;i<rgba.length;i+=4){
+    const a=rgba[i+3]
+    if(a===255)continue
+    rgba[i]=lut[256*rgba[i]+a]
+    rgba[i+1]=lut[256*rgba[i+1]+a]
+    rgba[i+2]=lut[256*rgba[i+2]+a]
+  }
+  const map=new DataTexture(new Uint8Array(rgba.buffer),width,height)
+  map.colorSpace=SRGBColorSpace
+  map.magFilter=LinearFilter
+  map.minFilter=LinearMipmapLinearFilter
+  map.generateMipmaps=true
+  map.needsUpdate=true
+  return map
+}
+
+let coverage:Uint8Array|undefined
+function coverageTable(){
   const lut=new Uint8Array(65536)
   for(let c=0;c<256;c++){
     const u=c/255,linear=u<.04045?u/12.92:((u+.055)/1.055)**2.4
@@ -114,15 +145,7 @@ async function leafMap(blob:Blob){
       lut[256*c+a]=Math.round(255*(l<=.0031308?12.92*l:1.055*l**(1/2.4)-.055))
     }
   }
-  for(let i=0;i<rgba.length;i+=4)
-    for(let j=i;j<i+3;j++)rgba[j]=lut[256*rgba[j]+rgba[i+3]]
-  const map=new DataTexture(new Uint8Array(rgba.buffer),width,height)
-  map.colorSpace=SRGBColorSpace
-  map.magFilter=LinearFilter
-  map.minFilter=LinearMipmapLinearFilter
-  map.generateMipmaps=true
-  map.needsUpdate=true
-  return map
+  return lut
 }
 
 function instances(g:InstancedBufferGeometry,plants:Plant[]){
@@ -293,9 +316,10 @@ export function shadePlants(land:BufferGeometry,plants:Plant[],sun:Vector3){
     const bin=patches.get(Math.floor(x/2)+4096*Math.floor(z/2))
     if(!bin)continue
     let shade=1
-    for(const [a,b,d,inv,h,strength] of bin){
-      const r2=((x-a)**2+(z-d)**2)*inv+((y-b)/h)**2
-      if(r2<1)shade=Math.min(shade,1-strength*(1-r2)**2)
+    for(let i=0;i<bin.length;i++){
+      const mark=bin[i]
+      const r2=((x-mark[0])**2+(z-mark[2])**2)*mark[3]+((y-mark[1])/mark[4])**2
+      if(r2<1)shade=Math.min(shade,1-mark[5]*(1-r2)**2)
     }
     c.setXYZ(k,c.getX(k)*shade,c.getY(k)*shade,c.getZ(k)*shade)
   }

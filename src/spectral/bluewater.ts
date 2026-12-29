@@ -10,13 +10,13 @@ import {
   uniform, varying, vec2, vec3, vec4, wgsl, wgslFn,
 } from 'three/tsl'
 import { foamLightWGSL, frothTexture, wakeFrothWGSL } from './froth.js'
-import { createLip } from './lip.js'
+import { createLip, createWetLens } from './lip.js'
 import { createRollers } from './rollers.js'
 import { lace, spilling, whitecapWind } from './whitecaps.js'
 import { closeRipples, glintFilter, glintMoments, slopeBudget, slopeLoss, waterSpecular } from './glints.js'
 import { createVesselReflection } from './reflection.js'
 import type { InteractionField } from '../interaction.js'
-import { localDisturbance } from './local.js'
+import { createLocalSampler } from './local.js'
 import { createSpindrift } from './drift.js'
 import {bindLighting,environment,presetHaze,type WaterLightingOptions} from '../lighting.js'
 import { filteredOceanSky, type SkyStyle } from './sky.js'
@@ -33,7 +33,7 @@ function offshoreGrid(density:number){
   return geo
 }
 
-// Work in material space so short waves and wind streaks ride the swell.
+// Work in material space so short waves and gusts ride the swell.
 // Return slope and the two GGX widths together for all lighting paths.
 const gloss=wgslFn(`fn oceanSlope(uv:vec2f,a:vec4f,b:vec4f,c:vec4f,local:vec4f,loss:vec4f,fine:vec2f,fineLoss:vec2f,
     floorVariance:f32,chop:f32,fft:f32,wind:vec3f,t:f32,pixel:f32)->vec4f{
@@ -78,7 +78,7 @@ const normalAt=wgslFn(`fn oceanNormal(p:vec3f,eye:vec3f,slope:vec2f)->vec3f{
 const light=wgslFn(`fn oceanLight(p:vec3f,uv:vec2f,alpha:vec2f,eye:vec3f,n:vec3f,a:vec4f,b:vec4f,c:vec4f,
     sky:vec3f,mirror:vec3f,weight:f32,shadow:f32,path:vec2f,haze:vec3f,sun:vec3f,key:vec3f,t:f32,amount:f32,local:vec4f,hs:f32,wind:vec3f,storm:f32,young:f32,
     froth:texture_2d<f32>,smp:sampler,cells:texture_2d<f32>,plumeTint:vec3f,
-    roller:vec4f,spillShadow:f32,spill:f32,deepColor:vec3f,scattering:vec3f,extinction:vec3f,hazeAmount:f32)->vec3f{
+    roller:vec4f,drained:vec2f,spillShadow:f32,spill:f32,deepColor:vec3f,scattering:vec3f,extinction:vec3f,hazeAmount:f32)->vec3f{
   let d=length(eye-p);
   let v=normalize(eye-p);
   let nl=saturate(dot(n,sun));
@@ -111,7 +111,7 @@ const light=wgslFn(`fn oceanLight(p:vec3f,uv:vec2f,alpha:vec2f,eye:vec3f,n:vec3f
   let gale=smoothstep(.35,.52,wind.z);
   let pressure=saturate(2.-a.z-b.z+(.12+mix(.38,.12,young)*gale)*(1.-c.z));
   let history=(max(a.w,b.w*.77)+.2*min(a.w,b.w))*(1.-.28*smoothstep(15.,65.,d));
-  let coverage=whitecapCover(uv,p.xz,wind,t,pressure,history,crest,amount,froth,cells,smp,sun.xz,young,spill);
+  let coverage=whitecapCover(uv,wind,pressure,history,crest,amount,froth,cells,smp,sun.xz,young);
   // A thin film catches little light. Concentrate the brilliant
   // bubbles on the tips, leaving a darker trail on the wave face.
   // Mip averaging erases the shortest compression peaks first.
@@ -124,7 +124,7 @@ const light=wgslFn(`fn oceanLight(p:vec3f,uv:vec2f,alpha:vec2f,eye:vec3f,n:vec3f
   let opacity=saturate(coverage.x*(film+mix(.6,.43,young)*gale*tips+.24*breaking*history*(1.-depth)));
   var caps=vec4f(opacity,coverage.y,coverage.z*sqrt(film)*(1.-mix(.55,.9,young)*gale),coverage.w);
   if(spill>.5){
-    caps=spillingCap(uv,wind,t,amount,pressure,caps,roller,spillShadow,froth,smp,cells);
+    caps=spillingCap(uv,wind,amount,pressure,caps,roller,drained,spillShadow,sun.xz,froth,smp,cells);
   }
   let dusk=(1.-young*storm)*(1.-smoothstep(.07,.38,sun.y));
   let overcast=mix(vec3f(.31,.43,.55),mix(vec3f(.63,.7,.78),vec3f(.62,.535,.45),young*(1.-spill)),gale);
@@ -145,7 +145,13 @@ const light=wgslFn(`fn oceanLight(p:vec3f,uv:vec2f,alpha:vec2f,eye:vec3f,n:vec3f
   let thin=exp(-path.y*1.24)*smoothstep(.11,.55,compression);
   let lip=spill*storm*thin*crest*broad*(.38+.62*roller.z);
   let glow=key*vec3f(.021,.58,.386)*lip;
-  let surface=(glow+mix(deep+scatter+subsurface+plume,reflected,reflectance)+disk*(1.-weight))*(1.-shadow*.69);
+  // Under cloud only thin, compressed crests transmit much skylight.
+  // The deeper face keeps the softer reflection of the cloud deck.
+  let squall=storm*spill;
+  let window=thin*smoothstep(.61,.96,crest);
+  let lightPath=mix(1.,.14+.53*window,squall);
+  let bodyLight=deep+lightPath*(scatter+subsurface)+plume;
+  let surface=(lightPath*glow+mix(bodyLight,reflected,reflectance)+disk*(1.-weight))*(1.-shadow*.69);
   // Exposed slopes see more of the luminous deck. Spent foam damps
   // the reflection immediately behind a breaking lip.
   let open=mix(1.,.91+.28*crest+.37*nl,breaking*storm);
@@ -224,23 +230,29 @@ export function buildBluewater(scene:Scene,options:BluewaterOptions){
   const moments=glintMoments(waves.bands)
   const filter=glintFilter({uv:coords,p:positionWorld,eye:cameraPosition,
     params:uniform(moments),slip:young?wind.z.smoothstep(.38,.52):float(0),density:float(short.size/short.length)}) as Node<'vec2'>
-  const terms=waves.bands.map(({shape,slope,size,length})=>{
-    const uv=patch.div(length).add(.5/size)
-    // Geometry resolves wavelengths down to the lattice spacing. The
-    // normal below represents the full filtered derivative, not an extra
-    // bump on top of the displaced triangle's geometric normal.
-    const lod=distance.div(length*.35).max(Math.max(1,size/(length*meshDensity))).log2()
-    const displacement=texture(shape,uv).level(lod)
+  // Resolve the same displaced surface at the grid and at the lip root.
+  function displace(q:Node<'vec2'>,range:Node<'float'>){
+    return waves.bands.map(({shape,size,length})=>{
+      const lod=range.div(length*.35).max(Math.max(1,size/(length*meshDensity))).log2()
+      return texture(shape,q.div(length).add(.5/size)).level(lod).xyz
+    })
+  }
+  const localAt=options.interaction?createLocalSampler(options.interaction):null
+  function surfaceAt(q:Node<'vec2'>,offset:ReturnType<typeof displace>){
+    const base=vec3(q.x,float(0),q.y).add(offset[0],offset[1],offset[2])
+    const disturbance=localAt?localAt(base.xz):vec4(0)
+    return {base:base.add(vec3(0,disturbance.x,0)),disturbance}
+  }
+  const offset=displace(patch,distance)
+  // The normal represents the full filtered derivative, so it does not
+  // add a bump on top of the displaced triangle's geometric normal.
+  const [a,b,c]=waves.bands.map(({slope,size,length})=>{
     const level=filter.x.sub(Math.log2(length/short.length)).max(0)
-    const normal=texture(slope,coords.div(length).add(.5/size)).level(level)
-    return {displacement,normal}
+    return texture(slope,coords.div(length).add(.5/size)).level(level)
   })
-  const [a,b,c]=terms.map(term=>term.normal)
-  const offset=terms[0].displacement.xyz.add(terms[1].displacement.xyz).add(terms[2].displacement.xyz)
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
-  const base=vec3(patch.x,float(0),patch.y).add(offset)
-  const disturbance=options.interaction?localDisturbance(options.interaction,base.xz):vec4(0)
-  material.positionNode=base.add(vec3(0,disturbance.x,0))
+  const {base,disturbance}=surfaceAt(patch,offset)
+  material.positionNode=base
   const args={p:positionWorld,eye:cameraPosition,a,b,c,local:varying(disturbance)}
   const table=slopeLoss(waves.bands,direction)
   const lossAt=(level:Node<'float'>)=>texture(table,vec2(level.add(.5).div(16),.5)).level(float(0))
@@ -276,8 +288,13 @@ export function buildBluewater(scene:Scene,options:BluewaterOptions){
   const spread=projected.length().add(view.dot(normal).mul(slope.zw.length().mul(.5)))
   const {sky,sample:clouds}=filteredOceanSky({style:options.sky===false?'storm':options.sky,lighting:options.lighting,lowOvercast:options.lowOvercast,stormFront:options.stormFront})
   if(options.sky!==false)scene.add(sky.mesh)
-  const lip=rollers?createLip(waves,wind,time,sky.sun,sky.sunColor.rgb,live?foam.mul(live.foam):foam,map):null
+  const lip=rollers?createLip(waves,wind,time,sky.sun,sky.sunColor.rgb,live?foam.mul(live.foam):foam,map,q=>{
+    const displacement=displace(q,q.sub(cameraPosition.xz).length())
+    return {base:surfaceAt(q,displacement).base,chop:displacement[1]}
+  },options.mask):null
   if(lip)scene.add(lip.mesh)
+  const wetLens=rollers?createWetLens(q=>surfaceAt(q,displace(q,q.sub(cameraPosition.xz).length())).base,map,options.mask):null
+  if(wetLens)scene.add(wetLens.mesh)
   const drift=options.spray===false?undefined:createSpindrift(scene,waves,direction,speed,sky,young,rollers?{field:rollers.field,map}:undefined)
   // The planar hull depth mask is often half resolution.
   // Project with a broader slope footprint so a capillary cannot switch
@@ -299,14 +316,15 @@ export function buildBluewater(scene:Scene,options:BluewaterOptions){
   }
   const swell=texture(waves.bands[0].shape)
   const path=options.waveShadows?varying(waveVisibility({
-    uv:patch,here:terms[0].displacement.xyz.add(terms[1].displacement.xyz),
+    uv:patch,here:offset[0].add(offset[1]),
     sun:sky.sun,range:distance,swell,chop:texture(waves.bands[1].shape),smp:swell,
   }) as Node<'vec2'>):vec2(1,0)
   const storm=live?.key?float(0):sky.storm
-  const rollAt=(q:Node<'vec2'>)=>texture(rollers!.field,q.add(.5).div(512)).level(float(0))
+  const rollAt=(q:Node<'vec2'>)=>texture(rollers!.field,q.add(.5).div(512)).depth(float(0)).level(float(0))
   const roller=rollers?rollAt(coords):vec4(0)
+  const drained=rollers?texture(rollers.field,coords.div(64).add(.5/512)).depth(float(1)).level(float(0)).xy:vec2(0)
   const spillShadow=rollers?rollAt(coords.add(sky.sun.xz.mul(1.6))).x.sub(roller.x).max(0):float(0)
-  material.colorNode=light({...args,path,uv:coords,roller,spillShadow,spill:float(Number(!!rollers)),alpha:slope.zw,n:normal,sky:reflection(),
+  material.colorNode=light({...args,path,uv:coords,roller,drained,spillShadow,spill:float(Number(!!rollers)),alpha:slope.zw,n:normal,sky:reflection(),
     froth,smp:froth,cells:grain?texture(grain):froth,plumeTint:live?.scatter??mix(vec3(.105,.192,.18),rollers?vec3(.043,.23,.216):young?vec3(.14,.18,.18):vec3(.066,.22,.235),storm),
     deepColor:live?.deep??vec3(.008,.031,.041),
     // RGB beam attenuation in inverse metres for clear offshore water.
@@ -329,12 +347,13 @@ export function buildBluewater(scene:Scene,options:BluewaterOptions){
   const water={
     mesh,waves,sky,foam,setVessel:vessel.set,
     get time(){return time.value},
-    /** Optional GPU culling. Once used, call after update and camera placement,
-     * before drawing each new time or eye XZ. A horizontal mirror can reuse it. */
+    /** Prepare spray culling and gale lens contact after placing the camera.
+     * Call once per view before drawing. A horizontal mirror can reuse the culling. */
     prepare(renderer:WebGPURenderer,camera:Camera){
       if(disposed)throw Error('Bluewater disposed')
       assertWaterRenderer(renderer)
       drift?.prepare(renderer,camera.getWorldPosition(eye))
+      wetLens?.prepare(camera)
     },
     update(renderer:WebGPURenderer,t:number,{spray=true,foam:amount}:{spray?:boolean;foam?:number}={}){
       if(disposed)throw Error('Bluewater disposed')
@@ -359,6 +378,7 @@ export function buildBluewater(scene:Scene,options:BluewaterOptions){
       table.dispose()
       vessel.dispose()
       lip?.dispose()
+      wetLens?.dispose()
       drift?.dispose()
       sky.dispose()
       rollers?.dispose()

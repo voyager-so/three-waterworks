@@ -1,7 +1,7 @@
 import { testRenderer as renderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Mesh, Scene, type InstancedBufferGeometry, type MeshBasicNodeMaterial } from 'three/webgpu'
+import { Scene } from 'three/webgpu'
 import { createBluewater, createInteractionField } from '../src'
 import { createRotorSpray } from '../src/ocean/rotor-spray.js'
 
@@ -16,18 +16,22 @@ test('rotor spray tracks the committed footprint and releases only owned resourc
   assert.throws(()=>createRotorSpray(scene,sea,{direction:NaN,interaction:source}),RangeError)
   assert.throws(()=>createRotorSpray(scene,sea,{windSpeed:-1,interaction:source}),RangeError)
   const spray=createRotorSpray(scene,sea,{interaction:source})
-  const layers=scene.children.slice(before.length) as Mesh<InstancedBufferGeometry,MeshBasicNodeMaterial>[]
-  assert.equal(layers.length,3)
+  const layers=spray.objects
+  assert.deepEqual(scene.children.slice(before.length),[spray.mesh])
+  assert.deepEqual(layers,[spray.mesh])
+  assert.deepEqual(spray.particles.map(m=>m.geometry.instanceCount),[24576,131072])
   let released=0,borrowed=0
-  for(const mesh of layers){
+  for(const mesh of [...layers,...spray.particles]){
     assert.equal(mesh.material.depthWrite,false)
+    mesh.geometry.addEventListener('dispose',()=>released++)
+    mesh.material.addEventListener('dispose',()=>released++)
+  }
+  for(const mesh of spray.particles){
     for(const key of ['rotorFlow','rotorSource']){
       const attr=mesh.geometry.getAttribute(key)
       assert.equal(attr.count,mesh.geometry.instanceCount)
       assert.ok(attr.array.every(n=>n>=0&&n<=1))
     }
-    mesh.geometry.addEventListener('dispose',()=>released++)
-    mesh.material.addEventListener('dispose',()=>released++)
   }
   sea.waves.bands[0].shape.addEventListener('dispose',()=>borrowed++)
   const visibility=(expected:boolean)=>assert.ok(layers.every(m=>m.visible===expected))

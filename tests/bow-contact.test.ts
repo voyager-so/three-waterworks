@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Mesh, Object3D, Scene } from 'three/webgpu'
+import { bowLoad } from '../demo/plating'
 import { createBowSpray } from '../demo/bow'
 import { createInteractionField } from '../src/interaction'
 import { createBluewater } from '../src/spectral/bluewater'
@@ -48,4 +49,17 @@ test('cutter shoulders can borrow a moving or fixed interaction field without ta
     pool.dispose()
     assert.equal(freed,1)
   }
+})
+
+test('shoulder loads follow the parent pose and fall to zero when lifted',()=>{
+  const parent=new Object3D(),boat=new Object3D()
+  parent.add(boat)
+  const sample=()=>bowLoad(boat,()=>0,1,1,0,.4)
+  assert.deepEqual(sample(),[.5,.5])
+  parent.rotation.z=Math.PI/6
+  assert.deepEqual(sample(),[0,1])
+  parent.rotation.z=-Math.PI/6
+  assert.deepEqual(sample(),[1,0])
+  boat.position.y=1
+  assert.deepEqual(sample(),[0,0])
 })

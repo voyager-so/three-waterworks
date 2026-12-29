@@ -1,6 +1,11 @@
+import {panorama} from './panorama'
+import {bowSheet} from './bow-sheet'
+import {SUN} from '../src/waves'
+import {createRockSpray} from '../src/rock-spray'
+import type {Runtime,StudySetup} from './runtime'
 import { createPilot, type Pilot } from './pilot'
-import { Color, type Scene, type WebGPURenderer } from 'three/webgpu'
-import { createCascade, createFeeder, createRain, type BoatState, type OceanOptions, type InteractionField } from '../src'
+import { Color, Vector3, type Scene, type WebGPURenderer } from 'three/webgpu'
+import { createOcean, createCascade, createFeeder, createRain, type BoatState, type OceanOptions, type InteractionField } from '../src'
 import type {WaterEnvironment} from '../src/lighting'
 import { createSurf } from '../src/surf'
 import { createBeach, breakLight } from './beach'
@@ -8,42 +13,8 @@ import { createScenery, route } from './scenery'
 
 import { createGorge } from './gorge'
 
-type StudyControls={jets?:boolean,rain?:boolean,wake?:boolean,flow?:boolean,sky?:boolean,phase?:boolean}
-function study<T extends string>(id:T,name:string,follow:string,controls:StudyControls={}){
-  return {id,name,follow,controls}
-}
-
-export const studies = [
-  study('reef','Azure passage','Chase',{wake:true}),
-  study('storm','Northern swell','Chase',{wake:true,rain:true}),
-  study('sunset','Last light','Chase',{wake:true}),
-  study('surf','Point break','Alongshore',{phase:true}),
-  study('cascade','Basalt falls','Flyby',{flow:true}),
-  study('river','Amber rapids','Upriver',{flow:true}),
-  study('offshore','Open Atlantic','Drift',{sky:true}),
-  study('rescue','Rescue run','Chase',{sky:true,wake:true}),
-  study('dive','Below the reef','Dive'),
-  study('bath','The cistern','Gallery',{jets:true}),
-  study('port','Evening harbor','Tracking',{wake:true}),
-  study('ice','Drift ice','Glide'),
-  study('race','Sunset sprint','Chase',{wake:true}),
-  study('tank','Dam break','Arc'),
-  study('passage','Outer passage','Chase',{wake:true,sky:true}),
-  study('tide','Black arch','Shoreline',{flow:true}),
-  study('ballast','Ballast tank','Inspection',{flow:true}),
-  study('airlift','Rotor wash','Flyby',{flow:true,wake:true,sky:true}),
-  study('flood','Floodgate','Follow surge',{flow:true}),
-  study('beacon','Storm watch','Fly around',{flow:true}),
-  study('ford','River crossing','Track vehicle',{flow:true,wake:true}),
-  study('flume','Impact flume','Downstream'),
-  study('night','Living light','Alongside',{wake:true}),
-  study('sail','Sea trial','Chase',{wake:true,flow:true}),
-  study('coast','Breakwater Bay','On the sand'),
-  study('flats','The turning tide','Along the bars'),
-  study('cargo','Spilled cargo','Salvage run',{wake:true}),
-  study('galleon','Running the gale','Wave chase',{sky:true,wake:true}),
-] as const
-export type StudyID=typeof studies[number]['id']
+import type {StudyID} from './catalog'
+export {studies,type StudyID} from './catalog'
 
 /** Studies own their scenery and motion. The lab owns the renderer, common
  * ocean, navigation, and a single clock for both play and frame stepping. */
@@ -86,7 +57,7 @@ export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'
     const surf=createSurf(scene,{lighting,quality:high?'high':'low'})
     return {
       ready:beach.ready,
-      options:{style:'reef',lighting,shoreline:{start:-3,end:5.5},transmission:allowTransmission,volumetricSky:!environment},
+      options:{style:'reef',lighting,shoreline:surf.shoreline,transmission:allowTransmission,volumetricSky:!environment},
       boat:()=>null,
       update(renderer,t,spray,foam,swellTime){
         beach.update(t)
@@ -108,5 +79,56 @@ export function createStudy(scene:Scene, id:Exclude<StudyID,'river'|'offshore'|'
     update(renderer,t){rain?.update(renderer,t);coast.update(t,pilot.pose)},
     cameraFloor:coast.cameraFloor,
     dispose(){rain?.dispose();coast.dispose()},
+  }
+}
+
+export function createOceanStudy(scene:Scene,id:Parameters<typeof createStudy>[1],transmission:boolean,reflections:boolean,setup:StudySetup):Runtime{
+  const {spacing,water={},highQuality=true}=setup
+  const sunset=id==='sunset'
+  const sky=panorama(sunset?'dusk':'day',new Vector3(...(sunset?SUN.sunset:SUN.reef)),
+    sunset?[1.09,.48,.295]:[.92,1,1.06],highQuality&&(sunset||id==='reef'))
+  const study=createStudy(scene,id,transmission,setup.shoaling,water.meshDensity===2,highQuality,sky?.environment)
+  const ocean=createOcean(scene,{size:highQuality?257:spacing===undefined?193:129,...study.options,...water,reflections})
+  sky?.install(ocean.sky.material)
+  const bow=highQuality&&study.launch&&!study.options.shoaling?bowSheet(scene,ocean,study.launch,'launch',study.options.style!):null
+  let underWay=false
+  const slams=id==='storm'?createRockSpray(scene,ocean.simulation.distance,{style:'storm'}):undefined
+  return {
+    ready:Promise.all([study.ready,sky?.ready]).then(()=>{}),
+    shoaling:!!study.options.shoaling,
+    waterSettings:{meshDensity:water.meshDensity??4,reflectionScale:reflections?water.reflectionScale??.5:undefined},
+    ocean,rain:study.options.rain,pilot:study.pilot,
+    get time(){return ocean.time},
+    boat:()=>study.boat(ocean.time),
+    step(renderer,dt,wake,flow){
+      underWay=wake
+      study.pilot?.step(renderer,Math.min(dt,.05))
+      const boat=study.boat(ocean.time+Math.min(dt,.05))
+      study.drive?.(ocean.simulation,flow)
+      ocean.step(renderer,dt,{boat:wake?boat:null})
+    },
+    update(renderer,offset,spray,foam,flow){
+      // Contact shading follows the visible hull even before the first
+      // simulation step, on a paused frame, or with wakes disabled.
+      const boat=study.boat(ocean.time)
+      const pose=study.pilot?.pose
+      // Only the optical contact mask needs a nonzero direction at rest.
+      if(pose)ocean.hulls[0].value.set(pose.x,pose.z,Math.sin(pose.heading),Math.cos(pose.heading))
+      else if(boat)ocean.hulls[0].value.set(boat.x,boat.z,boat.vx,boat.vz)
+      sky?.update(ocean.time)
+      study.update(renderer,ocean.time+offset,spray,foam,ocean.time,flow)
+      ocean.update(renderer,ocean.time,{spray,foam})
+      bow?.update(ocean.time,boat??undefined,underWay,spray)
+      slams?.update(renderer,ocean.time,{enabled:spray})
+    },
+    cameraFloor:study.cameraFloor,
+    elevation:ocean.elevation,
+    splash(x,z,strength){
+      if(study.options.rocks?.some(r=>Math.hypot(r.x-x,r.z-z)<r.radius))return
+      ocean.splash(x,z,strength)
+    },
+    grid:ocean.simulation.size,
+    transmission:!!study.options.transmission,reflections,
+    dispose(){sky?.dispose();bow?.dispose();slams?.dispose();study.dispose();ocean.dispose()},
   }
 }

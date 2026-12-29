@@ -94,11 +94,6 @@ export function barrelGrid(size:number,apron:number,dx:number,coords:StorageBuff
   const grid=coord.clamp(0,size-1)
   // Only vertices between solver samples need four buffer reads.
   const aligned=grid.equal(grid.floor()).all()
-  function sampleFlow(field:ReturnType<typeof storage<'vec2'>>){
-    const a=grid.floor(),f=grid.fract()
-    const tap=(u:number,v:number)=>field.element(index(a.add(vec2(u,v))))
-    return aligned.select(tap(0,0),mix(mix(tap(0,0),tap(1,0),f.x),mix(tap(0,1),tap(1,1),f.x),f.y))
-  }
   function sample(field:typeof pos,x=0,z=0){
     const a=grid.floor().add(vec2(x,z)),f=grid.fract()
     const tap=(u:number,v:number)=>field.element(index(a.add(vec2(u,v))))
@@ -112,5 +107,5 @@ export function barrelGrid(size:number,apron:number,dx:number,coords:StorageBuff
     }else clip.value.identity().multiplyScalar(0)
     renderer.compute(passes)
   }
-  return {geometry,p,sample,sampleFlow,prepare,dispose(){clear.dispose();pack.dispose();list.dispose();draw.dispose()}}
+  return {geometry,p,sample,prepare,dispose(){clear.dispose();pack.dispose();list.dispose();draw.dispose()}}
 }

@@ -5,7 +5,8 @@ import {barrelBed,barrelField,barrelLight,barrelNormal} from './barrel.js'
 import {fallingFilm} from './curtain.js'
 import {coastRoller} from './roller.js'
 import {contact,lean,lip} from './front.js'
-import {swashTexture,swashLift,swashFront} from './swash.js'
+import {createCarriedFoam} from '../carried-foam.js'
+import {swashLift,swashFront} from './swash.js'
 import {shoreOptics} from './optics.js'
 import {Mesh,MeshBasicNodeMaterial,PlaneGeometry,Vector3,Vector4,type Node,type Scene,type WebGPURenderer} from 'three/webgpu'
 import {cameraPosition,float,mix,positionGeometry,positionWorld,storage,texture,uint,uniform,varying,vec3,vec4,vertexIndex,wgslFn} from 'three/tsl'
@@ -48,7 +49,11 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   // The steep face has its own projection, so isotropic mips suffice
   // for the water pass even when the underlying XZ footprint is long.
   map.anisotropy=1
-  const high=!!field.second
+  const quality=options.quality??'high'
+  const high=quality!=='medium'&&quality!=='low'
+  const tidal=options.level!==undefined
+  const {shorebreak}=field
+  const patches=quality==='low'?undefined:createCarriedFoam(state,air,{width:size,height:size,dx},quality,map,tidal?'tide':'film')
   const apron=high?64:44,width=size+2*apron
   const barrel=high&&options.barrel?barrelField(field,apron):undefined
   const refined=barrel?.grid
@@ -135,14 +140,19 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   const local=vec3(sun.x.mul(.8).sub(sun.z.mul(.6)),sun.y,sun.z.mul(.8).add(sun.x.mul(.6)))
   const focus=small&&large?[
     rippleCaustics(small,sun,ultra?384:256),
-    rippleCaustics(large,local,ultra?512:320),
+    rippleCaustics(large,local,ultra?512:shorebreak?256:320),
   ]:undefined
   const lightPasses=focus?.flatMap(layer=>layer.passes)
   const flow=varying(cell.yz.div(cell.x.max(.02)).mul(fade))
   const slip=flow.mul(-.084).div(flow.length().mul(.34).add(1))
   const short=small?texture(small.slope):undefined,long=large?texture(large.slope):undefined
   const cap=small&&short?capillary(small,large)(positionWorld,args.s,slip,short,short,long??short,long??short) as Node<'vec4'>:undefined
-  const original=cap?.xyz??coastNormal(args) as Node<'vec3'>
+  // At grazing angles the short waves filter out first. Keep a broader
+  // travelling slope across the swell until it runs onto dry land.
+  const lod=positionWorld.sub(cameraPosition).length().mul(.43).max(1).log2()
+  const bend=shorebreak?texture(map,positionWorld.xz.add(slip).mul(.34).sub(time.mul(.097))).level(lod).xy.sub(.5)
+    .mul(args.s.w.smoothstep(.021,.28)).mul(.39):undefined
+  const original=bend&&cap?cap.xyz.add(vec3(bend.x,0,bend.y)).normalize():cap?.xyz??coastNormal(args) as Node<'vec3'>
   const baseNormal=curl?barrelNormal(positionWorld,args.s,original,curl.weight,curl.section,curl.metric) as Node<'vec3'>:original
   const front=high?swashFront(positionWorld.xz,args.s.w,baseNormal,flow,varying(trail.x),time,froth,froth) as Node<'vec4'>:undefined
   const normal=front?.xyz??baseNormal
@@ -167,26 +177,23 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   // Project a soft terrain shadow onto the entry surface at grid rate.
   const visible=(distance:number)=>cell.x.add(cell.w).add(sun.y.mul(distance))
     .sub(towardSun(distance).w).smoothstep(-dx,dx)
-  const tile=high?foamStructure():undefined
+  const tile=barrel||shorebreak?foamStructure():undefined
+  if(tile&&shorebreak)tile.anisotropy=1
   const cells=tile&&texture(tile)
-  const lace=high?texture(swashTexture()):undefined
   const near=focus&&texture(focus[0].map),far=focus&&texture(focus[1].map)
-  const second=field.second&&storage(field.second,'vec2').toReadOnly()
-  const detail:Record<string,Node>=second&&cells&&near&&far&&lace?{
-    lace,filterLace:lace,
+  const carried:Record<string,Node>=patches?{columnXZ:varying(p),region:patches.region,field:patches.map,linear:patches.map}:{}
+  if(shorebreak&&cells)Object.assign(carried,{cells,linearCells:cells})
+  const detail:Record<string,Node>=near&&far?{
     near,far,lightSampler:near,slip,
-    cycle:tick.mul(60).round().div(48),
     contactDepth:front!.w.add(optics!.depth.sub(args.s.w).sub(varying(lift!)).mul(.36)),
     sunlight:varying(visible(.64).min(visible(1.36)).min(visible(2.74)).min(visible(5.54))),
-    second:varying((refined?.sampleFlow(second)??second.element(i)).mul(fade)),
-    blend:field.phase.sub(.5).abs().mul(2).oneMinus().smoothstep(0,1),cells,linear:cells,
   }:{}
   const bubbles=varying(trail)
   const a=curl?bubbles.mul(vec4(curl.weight.mul(-.36).add(1),1,1,curl.weight.mul(-.18).add(1))):bubbles
   const mass=curl?curl.wake.x.smoothstep(.035,.54).mul(.49).max(curl.wake.y.mul(.32)):float(0)
   const frothy=curl?vec4(a.x.max(mass),a.yz,a.w.mul(mass.mul(-1.61).add(1))):a
   const localPoint=(point:Node<'vec3'>)=>options.level===undefined?point:point.sub(offset)
-  const shade=coastShade(high,!!barrel)({...args,...detail,p:localPoint(positionWorld),eye:localPoint(cameraPosition),a:frothy,n:normal,sky:optics?.reflection??sky,sun,
+  const shade=coastShade(high,!!barrel,!!patches,direction,tidal,shorebreak)({...args,...detail,...carried,p:localPoint(positionWorld),eye:localPoint(cameraPosition),a:frothy,n:normal,sky:optics?.reflection??sky,sun,
     lip:varying(envelope(p,time) as Node<'vec2'>),travel,...crestMedium(options.lighting),
     bottom:curl&&optics?barrelBed(optics.bed,positionWorld,cameraPosition,curl.section,curl.weight):optics?.bed??vec4(0,0,0,-1),
     bank:varying(bankSlope),
@@ -194,7 +201,7 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
     scatter:live?.scatter?.rgb??vec3(.046,.35,.274),absorption:live?.absorption?.rgb??vec3(.86,.41,.24),
     amount:live?amount.mul(live.foam):amount,rough:(live?.roughness??float(0)).add(cap?.w??0),fog:barrel?presetHaze().mul(.43):presetHaze()}) as Node<'vec4'>
   const lipLight=curl&&barrel&&cells?barrelLight(shade.rgb,normal,curl.weight,curl.section,curl.metric,positionWorld,live?.key?.rgb??vec3(1),sun,
-    cameraPosition,time,live?amount.mul(live.foam):amount,barrel.axis,curl.wake,froth,froth,cells,cells) as Node<'vec4'>:undefined
+    cameraPosition,time,live?amount.mul(live.foam):amount,barrel.axis,shorebreak?curl.wake.mul(.21):curl.wake,froth,froth,cells,cells) as Node<'vec4'>:undefined
   material.colorNode=lipLight?.rgb??shade.rgb
   material.opacityNode=lipLight?shade.w.mul(lipLight.w):shade.w
   const mesh=new Mesh(geometry,material)
@@ -205,6 +212,7 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   // even when several fixed steps precede the frame.
   if(ripples)mesh.onBeforeRender=(renderer,_scene,camera)=>{
     const gpu=renderer as unknown as WebGPURenderer
+    patches?.resolve(gpu,camera)
     refined?.prepare(gpu,camera,mesh.matrixWorld)
     filmEdge?.update(gpu)
     ripples.update(gpu,time.value)
@@ -213,9 +221,10 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   mesh.renderOrder=-100
   mesh.frustumCulled=false
   scene.add(mesh)
-  const spray=coastSpray(scene,field,time,high?512:options.quality==='medium'?224:128,barrel)
-  lightDroplets(spray.mesh.material,options.lighting,sun)
-  const roller=high?coastRoller(scene,field,sun,live?.key?.rgb??vec3(1),live?amount.mul(live.foam):amount,barrel):undefined
+  const batch=shorebreak?(high?192:128):high?512:options.quality==='medium'?224:128
+  const spray=coastSpray(scene,field,time,batch,barrel,shorebreak?{lighting:options.lighting,sun,ultra}:undefined)
+  if(!shorebreak)lightDroplets(spray.mesh.material,options.lighting,sun)
+  const roller=high||shorebreak?coastRoller(scene,field,sun,live?.key?.rgb??vec3(1),live?amount.mul(live.foam):amount,barrel,shorebreak):undefined
   const film=storage(wetness,'float').toReadOnly()
   function history(point:Node<'vec2'>,channel:'air'|'wet'|'depth'){
     const q=point.add(half).div(dx).clamp(0,size-1)
@@ -234,6 +243,7 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
     spray:spray.mesh,
     step(renderer:WebGPURenderer,dt:number){
       field.step(renderer,dt,r=>{
+        patches?.step(r,Math.round(tick.value*60))
         barrel?.step(r)
         spray.step(r)
         roller?.step(r)
@@ -261,7 +271,7 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
       mesh.removeFromParent()
       focus?.forEach(layer=>layer.dispose())
       ripples?.dispose()
-      roller?.dispose();optics?.dispose();tile?.dispose();lace?.value.dispose()
+      roller?.dispose();optics?.dispose();tile?.dispose();patches?.dispose()
       filmEdge?.dispose();barrel?.dispose()
       geometry.dispose();material.dispose();map.dispose();spray.dispose();field.dispose()
     },

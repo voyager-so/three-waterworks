@@ -76,6 +76,7 @@ function cutterRib([z,w,h,k]:number[],s=1){
     high(.984,.845),high(1,.875),high(1,.966),point(.975,h),point(.86,h),point(0,h),
   ]
 }
+export {stations as cutterStations}
 export const cutterContact=hullProfile(stations.map(r=>r[0]),stations.map(r=>cutterRib(r).map(p=>[p.x,p.y])))
 
 function hull(b:Yard){
@@ -325,7 +326,7 @@ function outfit(b:Yard){
   b.post(0,.61,3.98,4.17,.228,pipe)
 }
 
-const finish=wgslFn(`fn wetCoating(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,kind:f32,sun:vec3f,key:vec3f,t:f32)->vec3f{
+const finish=wgslFn(`fn wetCoating(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,kind:f32,sun:vec3f,key:vec3f,t:f32,line:f32)->vec3f{
   let view=normalize(eye-p);
   let axis=cross(dpdx(p),dpdy(p));
   let n=axis*inverseSqrt(max(1e-24,dot(axis,axis)))*sign(dot(view,axis));
@@ -339,7 +340,7 @@ const finish=wgslFn(`fn wetCoating(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,kind:f32
   let sky=mix(horizon,vec3f(.094,.21,.37)*(1.-.68*dusk),smoothstep(.02,.82,ray.y));
   let ripple=.017*sin(ray.x*42.+ray.z*23.+q.x*3.)+.014*sin(ray.z*57.-q.z*7.+t);
   let sea=mix(vec3f(.011,.048,.056),sky,smoothstep(-.065,.065,ray.y+ripple));
-  let wet=1.-smoothstep(.29,1.15,q.y);
+  let wet=1.-smoothstep(.29,1.15,line);
   let streak=.5+.5*sin(q.z*54.+sin(q.z*3.1)*5.+6.*q.x+.33*q.y);
   let spray=smoothstep(.2,.87,streak)*smoothstep(.0,.72,q.y)*(1.-smoothstep(.72,1.68,q.y));
   let metal=abs(kind-2.)<.1;
@@ -357,7 +358,7 @@ const finish=wgslFn(`fn wetCoating(p:vec3f,q:vec3f,eye:vec3f,tint:vec3f,kind:f32
   var paint=tint*light*ao*(1.-.18*wet);
   paint+=clearcoat*((.12+.68*fresnel)*sea+2.34*key*shine);
   paint+=.027*spray*sea;
-  let shell=topsides(paint,q,p,n,view,t,q.y,1.35,sky,vec3f(.025,.107,.124));
+  let shell=topsides(paint,q,p,n,view,t,line,1.35,sky,vec3f(.025,.107,.124));
   paint=mix(paint,shell,(1.-smoothstep(1.13,1.46,q.y))*select(0.,1.,kind<.5));
   let enamelUV=vec2f(q.z+.63*q.x,q.y);
   let runs=chalk(enamelUV*vec2f(13.7,1.73)+.37*chalk(enamelUV*3.1));
@@ -410,9 +411,11 @@ export function createCutter(scene:Scene,gale=false,high=false){
   const release=wires?.install(root)
   const time=uniform(0),sun=uniform(v(0,1,0)),key=uniform(new Color())
   const material=new MeshBasicNodeMaterial({side:DoubleSide})
-  material.colorNode=finish({p:positionWorld,q:positionGeometry,eye:cameraPosition,
+  const paint=(line:Node<'float'>)=>finish({line,p:positionWorld,q:positionGeometry,eye:cameraPosition,
     tint:attribute('color','vec3'),kind:attribute('finish','float'),sun,key,t:time}) as Node<'vec3'>
+  material.colorNode=paint(positionGeometry.y)
   const vessel=new Mesh(b.finish(),material)
+  vessel.userData.hullContact=0
   // The three parallel-action blades stay within the original batch.
   // Only the rods and blades move, with the lower pivots fixed.
   const positions=vessel.geometry.getAttribute('position') as Float32BufferAttribute
@@ -435,6 +438,7 @@ export function createCutter(scene:Scene,gale=false,high=false){
   scanner.box(v(0,.02,0),.39,.204,.25,white)
   for(const x of [-.843,.843])scanner.box(v(x,0,0),.061,.142,.17,orange)
   const radar=new Mesh(scanner.finish(),material)
+  radar.userData.hullContact=-1
   radar.name='Rotating radar'
   radar.position.set(0,4.223,.61)
   root.add(radar)
@@ -471,7 +475,7 @@ export function createCutter(scene:Scene,gale=false,high=false){
   scene.add(root)
   let disposed=false
   return {
-    root,material,
+    root,material,paint,
     update(t:number,direction:V,sunColor:Color){
       if(disposed)throw new Error('Cutter has been disposed')
       if(!Number.isFinite(t)||!Number.isFinite(direction.lengthSq())||!direction.lengthSq())

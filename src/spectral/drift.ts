@@ -135,7 +135,10 @@ const lift=wgslFn(`fn spillLift(p:vec3f,q:vec4f,a:vec4f,b:vec4f,c:vec4f,
   let xy=select(p.xy*vec2f(1.21,.65)*width,streak,mist||drop);
   let billboard=cam[0].xyz*xy.x+cam[1].xyz*xy.y;
   let fade=smoothstep(0.,.13,phase)*(1.-smoothstep(.45,1.,phase));
-  let opacity=select(select(1.04,1.26,drop),.41,mist);
+  // Close to the water the transported film resolves the dense foot.
+  // Blend in volumetric pockets only as the mat becomes subpixel.
+  let pocket=.055+.71*smoothstep(12.,32.,distance);
+  let opacity=select(select(pocket,1.26,drop),.41,mist);
   let near=smoothstep(1.15,select(3.,5.,mist),distance);
   return vec4f(centre+billboard,activation*fade*opacity*near);
 }`)
@@ -203,7 +206,7 @@ export function createSpindrift(scene: Scene, bands: Waves, direction: number, w
   }
   function emission(q:Node<'vec4'>,grid:Node<'vec4'>,eye:Node<'vec3'>){
     if(!spill)return strength({q,a:sample(q,0),b:sample(q,1),grid,wind,eye}) as Node<'float'>
-    const wave=texture(spill.field,q.xy.add(.5).div(512)).level(float(0))
+    const wave=texture(spill.field,q.xy.add(.5).div(512)).depth(float(0)).level(float(0))
     const distance=q.xy.sub(eye.xz).length()
     const fade=distance.div(grid.x.mul(grid.y)).smoothstep(.36,.49).oneMinus()
     return wave.z.max(wave.x.mul(.71)).mul(fade).mul(wind.z.smoothstep(4,16))

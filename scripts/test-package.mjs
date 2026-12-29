@@ -36,7 +36,8 @@ try{
   const root='https://github.com/voyager-so/three-waterworks'
   const raw='https://raw.githubusercontent.com/voyager-so/three-waterworks'
   assert.ok(readme.includes(root+'/blob/v'+version+'/docs/FIRST-SCENES.md'))
-  assert.ok(readme.includes(raw+'/v'+version+'/media/'))
+  for(const image of ['hero.webp','flume.webp'])assert.ok(readme.includes(raw+'/v'+version+'/media/'+image))
+  assert.ok(readme.includes('scenes/?scene=beacon&camera=orbit'))
   assert.ok(!readme.includes(raw+'/main/'))
   for(const [,url] of readme.matchAll(/(?:\]\(|(?:srcset|src|href)=")([^)"\s]+)/g)){
     assert.ok(url.startsWith('https://'),url)

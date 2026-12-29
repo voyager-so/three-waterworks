@@ -1,45 +1,9 @@
 import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping } from 'three/webgpu'
-
-// Scatter smooth, overlapping lobes across a torus. RG are independent
-// turbulent fields. BA hold depressions and bright lips of individual pores.
-// Keep the source bytes, but let each ocean own its mip chain and lifetime.
-let pixels:Uint8Array|undefined
-function makeFroth(n:number){
-  const field=new Float32Array(n*n*4)
-  let seed=7321
-  const random=()=> (seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296
-  function scatter(count:number,radius:number,weight:number){
-    for(let i=0;i<count;i++){
-      const x=random()*n,y=random()*n,r=radius*(.35+.65*random())
-      const a=(random()-.5)*weight,b=(random()-.5)*weight
-      for(let v=Math.ceil(y-r);v<=y+r;v++)for(let u=Math.ceil(x-r);u<=x+r;u++){
-        const d=((u-x)**2+(v-y)**2)/(r*r)
-        if(d>=1)continue
-        const j=4*((v&(n-1))*n+(u&(n-1)))
-        if(weight){
-          const k=(1-d)**2
-          field[j]+=a*k
-          field[j+1]+=b*k
-        }else{
-          field[j+2]=Math.max(field[j+2],1-d*d)
-          field[j+3]=Math.max(field[j+3],1-Math.abs(d-.65)*3)
-        }
-      }
-    }
-  }
-  scatter(160,32,.58)
-  scatter(640,16,.38)
-  scatter(2560,8,.26)
-  scatter(10240,4,.18)
-  scatter(1800,5,0)
-  const bytes=new Uint8ClampedArray(field.length)
-  for(let i=0;i<field.length;i++)bytes[i]=255*(field[i]+(i%4<2?.5:0))
-  return new Uint8Array(bytes.buffer)
-}
+import {makeFroth,texels} from '../detail/texture-data.js'
 
 export function frothTexture(){
   const n=256
-  const map=new DataTexture(pixels??=makeFroth(n),n,n)
+  const map=new DataTexture(texels.froth??=makeFroth(n),n,n)
   map.wrapS=map.wrapT=RepeatWrapping
   map.minFilter=LinearMipmapLinearFilter
   map.magFilter=LinearFilter

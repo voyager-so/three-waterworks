@@ -48,7 +48,7 @@ const ground=(scan:boolean,high=false)=>wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye
   let b=mineral(p*.57,n,map,smp);
   let c=mineral(p*2.46,n,map,smp);
   let fleck=textureSample(map,smp,p.xz*7.61);
-  let film=smoothstep(.013,.77,wet);
+  let film=smoothstep(.008,.69,wet);
   let tide=p.y+.19*(a.x-.5)+.12*(b.g-.5)+.067*(c.r-.5);
   let damp=1.-smoothstep(.16,.54,tide);
   let band=1.-smoothstep(.26,.77,tide);
@@ -89,7 +89,8 @@ const ground=(scan:boolean,high=false)=>wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye
   let runoff=textureSample(map,smp,p.xz*vec2f(.83,.115)+.05*b.rg).r-.5;
   let reach=smoothstep(.0002,.008,depth)*(1.-smoothstep(.009,.031,depth));
   let pooling=smoothstep(.5,.89,wet+.24*runoff+.38*(bed.g-.41));
-  let rill=smoothstep(.41,.91,bed.g+.22*runoff)*pooling;
+  let rill=smoothstep(.29,.86,bed.g+.27*runoff)*pooling;
+  let fresh=smoothstep(.57,.99,wet)*exposed;
   let stream=textureSample(map,smp,p.xz*vec2f(2.7,1.44)+vec2f(0.,.49*t)+.08*c.rg).rg-.5;
   let slope=mix(normal,vec3f(.11*stream.x,1.,.13*stream.y+.06),.79*rill);
   let surface=normalize(slope);
@@ -97,15 +98,24 @@ const ground=(scan:boolean,high=false)=>wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye
   let fresnel=.018+.89*pow(1.-saturate(dot(surface,v)),5.);
   let glint=pow(saturate(dot(ray,key)),374.)*(.75+1.33*c.r);
   let mirror=mix(vec3f(.8,.87,.85),vec3f(.39,.55,.59),smoothstep(.05,.79,ray.y));
-  let sheen=exposed*pooling*(fresnel*mirror*(.13+1.07*rill)+glint*mask.y);
+  let sheen=exposed*pooling*(fresnel*mirror*(.31+1.62*rill)+glint*mask.y);
+  // The maximum run-up is the steep change in saturation where the
+  // last sheet soaked in. Pin a broken strand there while the return
+  // flow picks up strings of bubbles in the drainage channels.
+  let boundary=wet+.14*runoff+.12*(b.r-.5)+.082*(fleck.g-.5);
+  let retreat=1.-smoothstep(.014,.117,abs(boundary-.39));
+  let depthEdge=1.-smoothstep(.001,.008,abs(depth-.01));
+  let streamers=rill*fresh*smoothstep(.43,.71,bed.g+.32*stream.x+.18*stream.y);
+  let strandline=max(retreat*exposed,.57*depthEdge)*smoothstep(.06,.24,wet);
+  let trailing=saturate(strandline+.83*streamers)*smoothstep(.004,.086,air);
   // Stranded bubbles stop with the draining film. Break up each
   // thread into beads, with the last few pinned in hollows.
   let strand=abs(.49*b.y+.29*c.r+.22*(.5+runoff)-.5);
   let rim=1.-smoothstep(.008,.058,strand+.038*(fleck.y-.5));
   let beads=.54*c.y+.46*fleck.r+.21*(fleck.a-fleck.b);
-  let residue=film*(1.-smoothstep(.987,1.,wet))*smoothstep(.013,.22,air)*rim*(1.-.8*rock)*
-    smoothstep(.41,.63,beads+.36*air+.18*(a.r-.5));
-  let contact=bed.r*(1.-.37*reach-.25*rill*exposed);
+  let residue=max(film*fresh*smoothstep(.013,.22,air)*rim*.6,trailing)*(1.-.8*rock)*
+    smoothstep(.44,.71,beads+.26*air+.21*(a.r-.5))*(.63+.31*fleck.a-.39*fleck.b);
+  let contact=bed.r*(1.-.37*reach-.25*rill*exposed-.17*fresh);
   let lit=mix(contact*diffuse*irradiance+film*film*sheen*(1.-.85*rock)*(1.-.34*gravel)*smoothstep(-.08,.18,p.y)+rock*max(band,film)*(.012+.23*glint)*max(n.y,.04),vec3f(.82,.88,.91)*grain,residue);
   return mix(lit,vec3f(.64,.81,.99),1.-exp(-.00076*length(eye-p)));
 }`,[outcrop])
@@ -207,12 +217,12 @@ export function createBay(scene:Scene,low=false,explore=false,medium=false):Runt
   const coast=createCoast(scene,stones.height,{lighting:{absorption:new Color(1.14,.39,.27),
       deepColor:new Color(.004,.037,.072),scattering:new Color(.019,.25,.237),foam:.63,...light,
       environment:dome?.environment??cloud(true)},
-    barrel:high&&query.get('barrel')!=='0',
+    shorebreak:true,barrel:high&&query.get('barrel')!=='0',
     quality,swellScale:1.11,direction:1.92,windSpeed:9.4,
     spectrum:query.has('spectrum')?{windSpeed:9,size:128,fetch:60000}:undefined})
   // The plunging lip stacks several curtains of spray at eye level.
   const mist=coast.spray.material
-  if(mist.opacityNode)mist.opacityNode=(mist.opacityNode as Node<'float'>).mul(.79)
+  if(low&&mist.opacityNode)mist.opacityNode=(mist.opacityNode as Node<'float'>).mul(.79)
   const tile=frothTexture(),map=texture(tile)
   const size=513,geometry=new PlaneGeometry(1,1,size-1,size-1)
   const pos=geometry.attributes.position

@@ -28,7 +28,7 @@ fn tankRound(p:vec3f,a:vec3f,b:vec3f,r:f32)->vec4f{
 // Immutable bounds specialize the shader once. Custom positions are solved
 // relative to the box centre, so moving the entire box leaves the kernels
 // unchanged. Only the acceleration needs to change between substeps.
-export function tankKernels(half?:Triple,spacing=.11,solids:readonly LocalSolid[]=[]){
+export function tankKernels(half?:Triple,spacing=.11,solids:readonly LocalSolid[]=[],headroom=0){
   // Each node receives the same short list of immutable local distances.
   // No new storage bindings or per-neighbour loops in the solver.
   const visit=(point:string,body:string)=>solids.map(({a,b,radius})=>{
@@ -39,7 +39,7 @@ export function tankKernels(half?:Triple,spacing=.11,solids:readonly LocalSolid[
   const distance=solids.length?[wgsl(distanceCode)]:[]
   const extent=half?'vec3f('+half.join(',')+')':'vec3f(3.,2.,2.)'
   const lower=half?'-'+extent:'vec3f(-3.,0.,-2.)'
-  const upper=half?extent:'vec3f(3.,4.,2.)'
+  const upper=half&&headroom?extent+'+vec3f(0.,'+headroom+',0.)':half?extent:'vec3f(3.,4.,2.)'
   const offset=half?extent:'vec3f(3.,0.,2.)'
   const center=half?'vec3f(0.)':'vec3f(0.,2.,0.)'
   const narrow=half?.some(h=>h<2*spacing)

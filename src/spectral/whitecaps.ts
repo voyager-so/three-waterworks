@@ -21,10 +21,9 @@ fn saltNoise(p:vec2f)->f32{
              mix(saltHash(i+vec2f(0.,1.)),saltHash(i+1.),s.x),s.y);
 }
 
-// Whitecaps are born on compressed crests. The residue stays on the
-// moving parcels, while sparse wind rows cross successive wave trains.
-fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,crest:f32,amount:f32,
-    froth:texture_2d<f32>,cells:texture_2d<f32>,smp:sampler,sun:vec2f,young:f32,spill:f32)->vec4f{
+// Whitecaps are born on compressed crests and decay on moving parcels.
+fn whitecapCover(uv:vec2f,wind:vec3f,pressure:f32,history:f32,crest:f32,amount:f32,
+    froth:texture_2d<f32>,cells:texture_2d<f32>,smp:sampler,sun:vec2f,young:f32)->vec4f{
   let dx=dpdx(uv);
   let dy=dpdy(uv);
   let pixel=max(length(dx),length(dy));
@@ -45,17 +44,8 @@ fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,
   // Short waves can break in a trough even below mean sea level.
   let fresh=compressed*mix(smoothstep(.12,.54,crest),1.,.88*breaking);
   let residue=smoothstep(.13,.82,history);
-  // Long, meandering convergence lines in horizontal metres. Filter
-  // across a row independently of the footprint along its length.
-  let across=vec2f(-wind.y,wind.x);
-  let surface=mix(uv,world,.36);
-  let flow=vec2f(dot(surface,wind.xy)-t*wind.z,dot(surface,across));
-  let width=length(vec2f(dpdx(flow.y),dpdy(flow.y)));
-  let bend=saltNoise(flow*vec2f(.18,.25))-.5;
-  let lane=saltNoise(vec2f(flow.x*.052,(flow.y+.71*bend)*1.67));
-  let rows=(1.-spill)*gale*smoothstep(.76,.96,lane)*(1.-smoothstep(.05,.21,width));
   let strength=amount*onset;
-  if(strength*(fresh+residue+rows)<=0.){return vec4f(0.);}
+  if(strength*(fresh+residue)<=0.){return vec4f(0.);}
   // Isotropic air pockets. Displacement shears the patch naturally,
   // without scaling any of its axes along the wind or wave face.
   // Include the distance a breaking lip travels during an exposure.
@@ -80,65 +70,71 @@ fn whitecapCover(uv:vec2f,world:vec2f,wind:vec3f,t:f32,pressure:f32,history:f32,
   let edge=.085+min(.21,1.7*(pixel+blur));
   let fragment=gale*(mix(.04,.17,young)+mix(.17,.34,young)*eddy.x+.34*island.y-.86*speck-.65*pore);
   let live=fresh*smoothstep(-edge,edge,.18+.55*fresh+lace-fragment);
-  let trail=residue*smoothstep(-edge,edge,.45+.22*residue+lace);
-  let line=rows*saturate(.39+1.85*island.y+eddy.x+.32*speck);
+  let trail=residue*smoothstep(-edge,edge,.45+.22*residue+lace+.57*gale*island.y);
   // The shoreline bubble atlas carries large voids in R and smaller
   // cavities in G. Keep their rims in the foam even at full pressure.
   // As a breaker subsides only the narrowest walls survive.
   let rim=.69+.09*fresh+.23*pore+.27*speck-dot(beads.rg,vec2f(.63,.59))-.19*mat.g;
   let strands=smoothstep(-edge,edge,rim);
-  let matting=live+.36*trail+mix(.13,.24,young)*line;
-  let broken=(1.12*live+.58*trail+.54*line)*mix(.49,strands,resolved);
+  let matting=live+.36*trail;
+  let broken=(1.12*live+.58*trail)*mix(.49,strands,resolved);
   let cover=saturate(strength*mix(matting,broken,breaking))*saturate(.86+.22*pore+.23*speck);
   let tone=.86+.24*fresh+.29*eddy.x+.23*pore+.21*speck;
-  let air=saturate(strength*(.19*fresh+.37*residue+.05*line))*(.65+.48*island.y);
+  let air=saturate(strength*(.19*fresh+.37*residue))*(.65+.48*island.y);
   let relief=dot(lit.rg-mat.rg,vec2f(.52,.38))+.29*pore+.2*speck;
   return vec4f(cover*mix(.32+.52*breaking,1.,resolved),tone,air*resolved,relief);
 }`)
 
-// Coherent spilling water, then a perforated raft of bubbles. The head
-// moves over the material parcels, while the raft slips downwind slowly.
+// Turn the two transported films into optical thickness. Small voids
+// merge into larger openings as the dense fraction drains away.
 export const spilling=wgsl(`
-fn spillingCap(uv:vec2f,wind:vec3f,t:f32,foam:f32,pressure:f32,small:vec4f,roller:vec4f,
-    shade:f32,froth:texture_2d<f32>,smp:sampler,cells:texture_2d<f32>)->vec4f{
+fn spillingCap(uv:vec2f,wind:vec3f,foam:f32,pressure:f32,small:vec4f,roller:vec4f,
+    film:vec2f,shade:f32,sun:vec2f,froth:texture_2d<f32>,smp:sampler,cells:texture_2d<f32>)->vec4f{
   let dx=dpdx(uv);
   let dy=dpdy(uv);
   let pixel=max(length(dx),length(dy));
-  let normal=vec2f(-wind.y,wind.x);
-  let axis=mat2x2f(vec2f(wind.x,normal.x),vec2f(wind.y,normal.y));
-  let flow=axis*uv-vec2f(wind.z*t,0.);
-  let broad=textureSampleGrad(froth,smp,uv*.044,dx*.044,dy*.044).rg-.5;
-  // Narrow, parallel convergence lines. Only a small, slowly
-  // varying crosswind deflection, independent of the bubble pattern.
-  let bend=.17*(saltNoise(flow*vec2f(.064,.31))-.5);
-  let drift=flow+vec2f(0.,bend+.071*broad.r);
-  let rows=vec2f(.024,.17);
-  let row=textureSampleGrad(froth,smp,drift*rows,(axis*dx)*rows,(axis*dy)*rows).rg;
-  let lanes=vec2f(.064,.91);
-  let filaments=textureSampleGrad(froth,smp,drift*lanes,(axis*dx)*lanes,(axis*dy)*lanes).rg;
-  let line=smoothstep(.55,.73,.56*row.r+.44*filaments.g);
-  let curl=textureSampleGrad(froth,smp,uv*.197+broad*.14,dx*.197,dy*.197).rg-.5;
-  let point=uv+.57*broad+.22*curl;
-  let eddy=textureSampleGrad(froth,smp,point*.64,dx*.64,dy*.64);
-  let grain=textureSampleGrad(cells,smp,point*.43+.043*eddy.rg,dx*.43,dy*.43);
-  let pore=.54-grain.b+.37*(grain.a-.3);
-  let broken=broad.x+.89*curl.y+.67*(eddy.r-.5)+.29*pore-.12*grain.r;
-  let raft=smoothstep(.24,.85,.59*row.g+.41*eddy.r+.67*curl.x+.17*pore);
-  let edge=.074+min(.26,pixel);
-  let head=saturate(roller.x+.25*pressure);
-  let cover=smoothstep(-edge,edge,head-.56+broken);
-  let trail=smoothstep(-edge,edge,roller.y*.65+.64*row.g+.52*filaments.r+broken-1.03);
-  let ribs=smoothstep(.38,.75,.48*filaments.r+.52*eddy.g+.37*pore);
-  let breaks=smoothstep(.37,.72,.54*eddy.r+.46*row.g+.17*broad.y);
-  let veins=line*(.12+.81*ribs)*(.32+.68*raft)*(.11+.89*breaks);
-  let film=saturate(head*1.55)*cover+.48*roller.y*trail+.45*veins;
-  // Broken cell walls over the moving foam head. Filter the lace
-  // away when a pixel covers more than one bubble cluster.
-  let ridge=smoothstep(.14,.4,grain.b-.33*grain.r+.24*(grain.g-.5));
-  let lace=head*(1.-smoothstep(.035,.24,pixel));
-  let white=saturate(foam*film)*saturate(.82+.49*pore+.31*(eddy.g-.5)+.16*raft-.48*ridge*lace);
-  let air=saturate(foam*(roller.y*(.26+.7*smoothstep(-.35,.54,broken))+.065*line*raft));
-  let relief=.54+.33*roller.z+.49*eddy.r+.38*pore+.63*curl.x-.63*shade
-    +lace*(.61*grain.g-.69*ridge);
-  return vec4f(max(white,.61*small.x),relief,air,.38*small.w+.55*pore);
+  let detail=1.-smoothstep(.09,.65,pixel);
+  let mass=roller.y;
+  let fresh=roller.w;
+  let drainage=max(0.,mass-fresh);
+  // Vary the width of the shelter behind each crest. Short wind sea
+  // wrinkles the footprint, the moving mesh compresses it at the lip.
+  let flow=mat2x2f(wind.x,-wind.y,wind.y,wind.x);
+  let q=flow*uv;
+  let broad=textureSample(froth,smp,uv*.057).rg-.5;
+  let raftUV=q*vec2f(.062,.23)+.045*broad;
+  let tuft=textureSample(froth,smp,raftUV).rg-.5;
+  let threads=textureSample(froth,smp,q*vec2f(.23,.84)+.024*tuft+.061*broad).rg-.5;
+  // Sample pores directly on the parcel. Warping their coordinates by
+  // unfiltered high frequencies folds the rims into long bright contours.
+  let poreUV=q*vec2f(.29,.48);
+  let grain=textureSample(cells,smp,poreUV);
+  let lit=textureSample(cells,smp,poreUV+.012*(flow*sun));
+  let pores=dot(grain.rg,vec2f(.57,.32));
+  let rim=dot(lit.rg-grain.rg,vec2f(.48,.29));
+  let fine=.5-grain.b+.43*(grain.a-.24);
+  let supply=mix(.32,film.x,detail);
+  let thickness=mass*(.43+.43*supply)+.36*fresh+.125*roller.x+.14*film.y*detail;
+  let tear=.63*broad.r+1.12*tuft.g+.74*threads.r+.43*(supply-.3);
+  let load=thickness*(1.+tear)-(.22+.48*drainage)*pores;
+  let body=smoothstep(.13,.91,load);
+  let lace=smoothstep(.12,.43,load+.12*threads.y)*(1.-smoothstep(.21,.68,pores));
+  // Thin films still catch skylight after the dense fraction drains.
+  // Stretch the surviving walls downwind, with breaks where the short
+  // waves pull the film apart. Never seed a streak on empty water.
+  let gale=smoothstep(.43,.68,wind.z);
+  let strand=textureSample(froth,smp,q*vec2f(.074,.49)+.12*broad+.041*tuft).rg-.5;
+  let remnant=saturate(1.46*drainage+.37*film.x);
+  let gaps=.58*tuft.x+.41*threads.g+.62*broad.g+.43*(supply-.3);
+  let streak=smoothstep(.06,.53,strand.x+.65*gaps+.24*threads.r+.23*fine);
+  let web=smoothstep(.14,.61,gaps+.47*threads.r+.27*strand.y)*(1.-.81*pores);
+  let trail=gale*detail*remnant*(.22*streak+.58*web);
+  let coverage=body+(1.-body)*max(.53*lace*detail,trail);
+  let dense=saturate(coverage*(.83+.23*fresh+.13*fine));
+  let white=max(foam*dense,small.x*mix(.21,.63,smoothstep(.16,.54,pressure)));
+  let shadow=max(0.,tuft.y-broad.y)*.26+.48*shade;
+  let tone=.49+.34*smoothstep(0.,.19,trail)+.31*body+.19*fresh+.44*tuft.x+.31*threads.g+.32*fine+.61*rim-shadow;
+  let bubbles=.56*fresh+.15*supply*mix(mass,fresh,gale)+.15*drainage*(1.-gale);
+  let air=saturate(foam*bubbles*(.88+.48*broad.y+.32*tuft.x));
+  return vec4f(saturate(white),tone,air,.65*rim+.26*fine+.27*threads.y-.39*shade);
 }`)

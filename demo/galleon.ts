@@ -108,6 +108,7 @@ export function createGalleon(scene:Scene,high:boolean):Runtime{
     material.colorNode=mix(squall,mix(original,gold.background,.86),sunset)
   }
   return {
+    preview:model.hull,
     ready:Promise.all([model.ready,clouds?.ready,gold?.ready]).then(()=>{}),
     get time(){return motion.time},
     boat:()=>({x:0,z:root.position.z,vx:0,vz:speed}),

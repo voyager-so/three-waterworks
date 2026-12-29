@@ -1,3 +1,4 @@
+import {sprayRing} from './spray-field'
 import {weatherSkies} from './panorama'
 import {saltPaint} from './vessel-paint'
 import {vesselWake} from './vessel-wake'
@@ -6,11 +7,13 @@ import type {OceanSettings} from './ocean-settings'
 import { FrontSide, Vector3, type Node, type Scene } from 'three/webgpu'
 import { uniform } from 'three/tsl'
 import { bluewaterPreset, createBluewater, createHullContact, createSpectralProbe, createInteractionField, type SkyStyle } from '../src'
-import { createCutter, cutterContact } from './cutter'
+import { createCutter, cutterContact, cutterStations } from './cutter'
 import { createPassageHelm, passageRoute } from './passage'
 import { createBeacons } from './beacons'
 import { createLiveVessel, createVesselMotion } from './vessel'
-import { createBowSpray } from './bow'
+import {createLocalSampler} from '../src/spectral/local'
+import {plating,bowLoad} from './plating'
+import { createBowSpray,cutterSurface } from './bow'
 import type { Runtime } from './runtime'
 
 export function createOffshore(scene:Scene,rescue=false,reflections=false,passage=false,water:OceanSettings={},explore=false,contactEnabled=true,high=true):Runtime{
@@ -60,12 +63,16 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
   const probe=createSpectralProbe(spectra,{maxModes:rescue?4096:1024})
   const clock=uniform(rescue?0:5)
   const cutter=rescue?createCutter(scene,!!storm,high):null
-  const contact=cutter&&!passage&&contactEnabled?createHullContact({capacity:1}):undefined
+  const contact=cutter&&(!passage||high)&&contactEnabled?createHullContact({capacity:1}):undefined
   const waterline=cutter&&contact?.add(cutter.root,cutterContact)
-  if(cutter&&!passage)saltPaint(cutter.material,.32)
+  const local=createLocalSampler(pool),{surface}=cutterSurface(sea.waves)
+  const film=cutter&&contact&&high?plating([cutter.root],cutterStations,cutterContact,p=>surface(p).add(local(p).x),true):null
+  if(cutter&&film)cutter.material.colorNode=cutter.paint(film.level)
+  if(cutter&&!passage)saltPaint(cutter.material,.32,!!film)
   if(cutter&&contact&&waterline){
     contact.apply(sea.mesh.material,{sun:sea.sky.sun})
-    cutter.material.colorNode=contact.paint(cutter.material.colorNode as Node<'vec3'>,waterline.id)
+    const paint=cutter.material.colorNode as Node<'vec3'>
+    cutter.material.colorNode=film?film.paint(paint):contact.paint(paint,waterline.id)
   }
   const live=cutter&&(passage||explore)?createLiveVessel(cutter.root,probe,passageRoute(0),!!storm):null
   const course=live?createPassageHelm(live.tick):null
@@ -73,18 +80,27 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
   const radius=62
   const motion=cutter&&!live?createVesselMotion(cutter.root,probe,radius,!!storm):null
   const wash=motion?vesselWake(sea.mesh.material,pool,2,sea.foam,radius):null
-  const bow=cutter?createBowSpray(scene,cutter.root,sea.waves,sea.sky,pool,!!storm):null
+  const bow=cutter?createBowSpray(scene,cutter.root,sea.waves,sea.sky,pool,!!storm,high,film??undefined,sea.mesh.material):null
   if(cutter)pool.setHullScale(2.7)
   let pose=live?.display(passageRoute(0),0)??motion?.update(0)??null
   const elevation=(x:number,z:number)=>probe.sample(x,z,clock.value,{modeLimit:1024}).height
-  const spray=createSpray(clock,{style:'storm',capacity:4096,elevation,swellScale:0,drainage:!!contact})
-  scene.add(spray.mesh)
-  let initialized=false
+  const incident=(x:number,z:number)=>probe.sample(x,z,clock.value,{modeLimit:512}).height
+  const spray=createSpray(clock,{style:'storm',capacity:4096,elevation,swellScale:0,drainage:!!contact&&!film})
+  const ring=bow&&cutter?sprayRing(bow.field,spray.mesh,uniform(cutter.root.position)):null
+  if(!ring)scene.add(spray.mesh)
+  let initialized=false,draining=true,underWay=true
+  // A release depends on the previous waterline, including skipped draws.
+  function sampleContact(){
+    if(!pose||!contact)return
+    waterline?.motion({x:pose.vx,z:pose.vz})
+    contact.update(clock.value,film?undefined:elevation,draining?spray.drip:undefined)
+  }
   return {
     ready:skies?.ready,waterSettings,pilot:course?.pilot,
     get time(){return clock.value},
     boat:()=>pose,
     step(renderer,dt,wake){
+      underWay=wake
       dt=Math.min(dt,.05)
       if(course&&live){
         course.pilot.step(renderer,dt)
@@ -98,7 +114,14 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
         pool.follow(renderer,pose.x-10*Math.sin(pose.heading),pose.z-10*Math.cos(pose.heading))
         wash?.update(clock.value,pose,wake?Math.hypot(pose.vx,pose.vz):0)
       }
-      pool.step(renderer,dt,{boat:wake?pose:null})
+      if(pose)bow?.record(clock.value,pose)
+      sampleContact()
+      const source=film&&cutter&&pose&&wake?{...pose,bowLoad:bowLoad(cutter.root,incident,1.23,4.72,-.35,.75)}:pose
+      pool.step(renderer,dt,{boat:wake?source:null})
+      if(film){
+        sea.waves.update(renderer,clock.value)
+        film.step(renderer,clock.value)
+      }
       spray.step(renderer,dt,{boat:null})
     },
     prepare(renderer,_camera,enabled){
@@ -108,10 +131,9 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
       if(cutter&&pose){
         sea.setVessel(pose.x,pose.z,pose.heading,pose.heave,13.1,4)
         cutter.update(clock.value,sea.sky.sun.value,sea.sky.sunColor.value)
-        bow!.update(clock.value,pose,enabled)
-        waterline?.motion({x:pose.vx,z:pose.vz})
-        contact?.update(clock.value,elevation,enabled?spray.drip:undefined)
-        spray.flush()
+        bow!.update(clock.value,pose,enabled&&underWay)
+        draining=enabled
+        if(clock.value===0){sampleContact();film?.step(renderer,0)}
       }
       initialized=true
     },
@@ -125,7 +147,8 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
     },
     update(_renderer,_offset,enabled,foam){
       sea.foam.value=foam
-      spray.mesh.visible=enabled
+      if(ring)ring(clock.value,enabled)
+      else spray.mesh.visible=enabled
     },
     cameraFloor(x,z){
       const clearance=elevation(x,z)+.78
@@ -142,6 +165,6 @@ export function createOffshore(scene:Scene,rescue=false,reflections=false,passag
     },
     grid:[size,size],
     transmission:false,reflections:rescue&&reflections,
-    dispose(){skies?.dispose();wash?.dispose();contact?.dispose();marks?.dispose();bow?.dispose();cutter?.dispose();spray.dispose();sea.dispose();pool.dispose()},
+    dispose(){skies?.dispose();wash?.dispose();film?.dispose();contact?.dispose();marks?.dispose();bow?.dispose();cutter?.dispose();spray.dispose();sea.dispose();pool.dispose()},
   }
 }

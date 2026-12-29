@@ -51,7 +51,9 @@ export function stormState(flow=1,sets=false){
     const shoal=1.52*exp(-sq((x-6)/5)-sq((z+17+.34*x)/3.1))+1.24*exp(-sq((x+11)/6)-sq((z+16)/3.8))
     bed[i]=skerryBed(x,z)+(sets&&z< -9?shoal*ramp((z+25)/3)*ramp((-9-z)/3):0)
     const pulse=exp(-sq((z+13.1-.89*sin(.23*x))/3.51))
-    level[i]=flow*(1.63+.12*cos(.48*x))*pulse
+    // The leading bore spends part of its head crossing the shelves.
+    // Reserve the high strike for the larger set arriving at the inlet.
+    level[i]=flow*((sets?1.12:1.63)+.12*cos(.48*x))*pulse
   }
   const state=createRiverState(bed,level)
   for(let i=0;i<bed.length;i++)

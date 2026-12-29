@@ -1,43 +1,9 @@
 import {DataTexture,LinearFilter,LinearMipmapLinearFilter,RepeatWrapping} from 'three/webgpu'
+import {pack,texels} from './texture-data.js'
 
-// Pack circular voids in descending order on a torus. Allow the larger
-// holes to merge. The smallest pores nest in the walls between them.
-// RG store broad and fine cavities, BA bubble interiors and raised rims.
 const size=1024
-let pixels:Uint8Array|undefined
-function pack(){
-  const data=new Uint8ClampedArray(size*size*4)
-  let seed=3977
-  const random=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296
-  const index=(x:number,y:number)=>4*((y&(size-1))*size+(x&(size-1)))
-  function layer(channel:number,count:number,radius:number){
-    for(let i=0;i<count;i++){
-      const x=random()*size,y=random()*size,r=radius*(.48+.52*random())
-      if(data[index(Math.floor(x),Math.floor(y))+channel]>54)continue
-      const height=162+93*random()
-      for(let j=Math.ceil(y-r);j<=y+r;j++)for(let k=Math.ceil(x-r);k<=x+r;k++){
-        const d=((j-y)**2+(k-x)**2)/(r*r)
-        if(d>=1)continue
-        const p=index(k,j)+channel
-        data[p]=Math.max(data[p],height*(1-d*d))
-        if(channel===2)data[p+1]=Math.max(data[p+1],255*(1-Math.abs(d-.74)*4))
-      }
-    }
-  }
-  layer(0,88,94)
-  layer(0,308,46)
-  layer(0,890,24)
-  layer(1,2400,19)
-  layer(1,8700,10)
-  layer(1,24000,5)
-  layer(2,18500,6)
-  layer(2,85000,3)
-  layer(2,140000,1.7)
-  return new Uint8Array(data.buffer)
-}
-
 export function foamStructure(){
-  const map=new DataTexture(pixels??=pack(),size,size)
+  const map=new DataTexture(texels.foam??=pack(),size,size)
   map.wrapS=map.wrapT=RepeatWrapping
   map.minFilter=LinearMipmapLinearFilter
   map.magFilter=LinearFilter

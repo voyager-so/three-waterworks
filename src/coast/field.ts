@@ -31,6 +31,9 @@ export interface CoastOptions {
   spectrum?:SeaState|Bands
   /** Refine and overturn plunging fronts on high, full and ultra. Off by default. */
   barrel?:boolean
+  /** Tumbling bores, carried bubbles and porous ground above sea level.
+   * For open beaches on medium and higher tiers, without a level boundary. */
+  shorebreak?:boolean
   lighting?:WaterLightingOptions
   quality?:'full'|'ultra'|'high'|'medium'|'low'
   /** Local wind at ten metres in m/s. Drives short waves independently of swell height. */
@@ -78,13 +81,14 @@ fn coastFlux(c:vec4f,b:vec4f,n:vec2f)->vec3f{
     +vec3f(0.,n*(2.4525*(right*right-left*left)));
 }`)
 
-export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,spectrum:source,
+export function coastField(terrain:CoastTerrain,{level,shorebreak=false,quality='high',span=64,spectrum:source,
     windSpeed=source&&!('bands' in source)?source.windSpeed??10:7.5,
     direction=source?(('bands' in source?undefined:source.direction)??.7):Math.PI/2,swellScale:swell=1}:CoastOptions={}){
   if(!Number.isFinite(windSpeed)||windSpeed<0||!Number.isFinite(direction)||!(swell>=0&&swell<=1.5)||!['high','medium','full','ultra','low'].includes(quality))
     throw RangeError('Invalid coastal sea state')
   if(!Number.isInteger(span)||span<64||span>192)throw RangeError('Invalid coast span')
   const drive=level===undefined?undefined:coastLevel(level)
+  const beach=shorebreak&&!drive&&quality!=='low'
   const datum=uniform(drive?.value??0),midpoint=uniform(datum.value)
   const half=span/2,size=span*(quality==='low'?3:5)+1,dx=span/(size-1),count=size*size
   const grid={width:size,height:size,dx}
@@ -100,12 +104,6 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
   const sea=incident(direction,swell)
   const buffer=()=>new StorageBufferAttribute(count,4)
   const state=buffer(),temp=buffer(),air=buffer(),scratch=buffer()
-  // Two displacement fields reset half a cycle apart. Use the solver
-  // clock (including during capture), never the caller's display time.
-  const phase=uniform(0)
-  const detail=quality!=='medium'&&quality!=='low'
-  const drift=()=>new StorageBufferAttribute(count,2)
-  const second=detail?drift():undefined,work=detail?drift():undefined
   state.array.set(createRiverState(bed,datum.value))
   const wet=createWetness(state,{drySeconds:13})
   const queries=createRiverQueries(state,grid)
@@ -125,6 +123,12 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
       let drag=1.+.000055*length(q.yz)/pow(max(q.x,.002),2.3333);
       let delta=p-hit.xy;
       q=vec3f(q.x,q.yz/drag+q.x*hit.z*delta*exp(-2.5*dot(delta,delta)));
+      ${beach?`// Infiltration through exposed shingle removes water and its
+      // momentum together. Bound the sink by the available column.
+      let shingle=smoothstep(.006,.19,c.w)*(1.-smoothstep(.31,.62,q.x));
+      let soak=shingle*(.097/120.)/max(.001,q.x);
+      let friction=.0031*shingle*length(q.yz)/max(.024,q.x);
+      q=vec3f(q.x,q.yz/(1.+friction))*(1.-soak);`:''}
     }
     if(weight>0.){
       let wave=${incoming};
@@ -140,7 +144,7 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
     return vec4f(h,q.yz*select(0.,scale,h>.002),c.w);
   }`,[flux,sea])
   const carry=wgslFn(`fn coastAir(c:vec4f,w:vec4f,e:vec4f,s:vec4f,n:vec4f,
-    a:vec4f,x:vec4f,z:vec4f,phase:f32)->vec4f{
+    a:vec4f,x:vec4f,z:vec4f${beach?',otherX:vec2f,otherZ:vec2f':''})->vec4f{
     let v=coastFlow(c);
     let ratio=abs(v)*${1/(120*dx)};
     let old=a+ratio.x*(x-a)+ratio.y*(z-a);
@@ -161,13 +165,20 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
     let uphill=dot(v,vec2f(e.w-w.w,n.w-s.w))*${.5/dx};
     let rim=smoothstep(.018,.14,uphill)*(1.-smoothstep(.03,.089,c.x));
     let bubbles=mix(a.x*.992,mix(wake,1.,max(roller*.14,rim*.054)),live);
-    let drift=${detail?'select(old.yz+v/120.,vec2f(0.),phase==0.)':'(old.yz+v/120.)*.994'};
+    ${beach?`
+    // A leaky integrator pins pores in steady flow. Keep full material
+    // displacement until the raft drains. Clear water releases strain
+    // independently in each column, with no timed UV reset.
+    let loaded=smoothstep(.008,.12,bubbles)*live;
+    // At a bore, diffuse only the excess stretch between neighbouring
+    // labels. The symmetric stencil leaves uniform translation intact.
+    let sx=length(x.yz-otherX);
+    let sz=length(z.yz-otherZ);
+    let relax=.142*smoothstep(.31,.93,max(sx,sz));
+    let spread=x.yz+otherX+z.yz+otherZ-4.*a.yz;
+    let drift=(old.yz+v/120.+relax*spread)*mix(.988,1.,loaded);`:`
+    let drift=(old.yz+v/120.)*.994;`}
     return vec4f(bubbles,drift,roller*live);
-  }`,[flux])
-  const transport=wgslFn(`fn coastDrift(c:vec4f,a:vec2f,x:vec2f,z:vec2f,phase:f32)->vec2f{
-    let v=coastFlow(c);
-    let ratio=abs(v)*${1/(120*dx)};
-    return select(a+ratio.x*(x-a)+ratio.y*(z-a)+v/120.,vec2f(0.),phase==.5);
   }`,[flux])
   function pass(src:StorageBufferAttribute,dst:StorageBufferAttribute,
     prev:StorageBufferAttribute,next:StorageBufferAttribute,offset:number){
@@ -176,8 +187,6 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
     const i=instanceIndex,row=uint(size),j=i.mod(row)
     const w=select(j.greaterThan(0),i.sub(uint(1)),i),e=select(j.lessThan(uint(size-1)),i.add(uint(1)),i)
     const s=select(i.greaterThanEqual(row),i.sub(row),i),n=select(i.lessThan(uint(count-size)),i.add(row),i)
-    const input=offset?second:work,output=offset?work:second
-    const driftIn=input&&storage(input,'vec2').toReadOnly(),driftOut=output&&storage(output,'vec2')
     return Fn(()=>{
       const c=water.element(i).toVar()
       const cells=[c,water.element(w),water.element(e),water.element(s),water.element(n)]
@@ -185,8 +194,8 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
       const forcing=waves?displacement(waves,point):vec3(0)
       out.element(i).assign(solve(i,tick.add(offset),hit,forcing,offset?midpoint:datum,...cells))
       const u=select(c.y.greaterThan(0),w,e),v=select(c.z.greaterThan(0),s,n)
-      froth.element(i).assign(carry(...cells,foam.element(i),foam.element(u),foam.element(v),phase))
-      if(driftIn&&driftOut)driftOut.element(i).assign(transport(c,driftIn.element(i),driftIn.element(u),driftIn.element(v),phase))
+      const opposite=beach?[foam.element(select(c.y.greaterThan(0),e,w)).yz,foam.element(select(c.z.greaterThan(0),n,s)).yz]:[]
+      froth.element(i).assign(carry(...cells,foam.element(i),foam.element(u),foam.element(v),...opposite))
     })().compute(count).setName('Coast transport')
   }
   const passes=[pass(state,temp,air,scratch,-1/120),pass(temp,state,scratch,air,0)]
@@ -197,7 +206,7 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
     owner=renderer
   }
   return {
-    size,dx,half,waves,sea,state,air,second,phase,windSpeed,direction,wetness:wet.wetness,tick,
+    size,dx,half,waves,sea,state,air,windSpeed,direction,wetness:wet.wetness,tick,shorebreak:beach,
     datum,
     setLevel(source:CoastLevel){
       if(disposed)throw Error('Coast disposed')
@@ -224,7 +233,6 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
           datum.value=next
         }
         tick.value=++frames/60
-        phase.value=(frames%48)/48
         waves?.update(renderer,tick.value)
         renderer.compute(passes)
         wet.step(renderer,1/60)
@@ -236,7 +244,6 @@ export function coastField(terrain:CoastTerrain,{level,quality='high',span=64,sp
     dispose(){
       if(disposed)return
       disposed=true
-      second?.dispose();work?.dispose()
       owned?.dispose();wet.dispose();queries.dispose()
       for(const resource of [...passes,state,temp,air,scratch])resource.dispose()
     },

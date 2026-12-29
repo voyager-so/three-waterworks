@@ -8,10 +8,10 @@ import {gelcoat} from './vessel-paint'
 import {draftLine} from './galleon-motion'
 
 const parts=['aft','rigging','details','hull','deck','interior','sails']
-async function maps(name:string){
-  const image=new Image()
-  image.src=new URL(`./assets/galleon-${name}.webp`,import.meta.url).href
-  await image.decode()
+async function maps(name:string,signal:AbortSignal){
+  const response=await fetch(new URL(`./assets/galleon-${name}.webp`,import.meta.url),{signal})
+  const image=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none'})
+  if(signal.aborted){image.close();throw signal.reason}
   const map=new Texture(image)
   map.wrapS=map.wrapT=RepeatWrapping
   map.anisotropy=8
@@ -38,8 +38,9 @@ export async function decodeShip(compressed:ArrayBuffer){
     decoder.decodeVertexBuffer(new Uint8Array(vertices.buffer),count,16,take(v))
     decoder.decodeIndexBuffer(new Uint8Array(indices.buffer),length,4,take(t))
     function stream(start:number,width:number,unit:number){
-      return new BufferAttribute(Float32Array.from({length:width*count},(_,i)=>
-        vertices[8*Math.floor(i/width)+start+i%width]/unit),width)
+      const data=new Float32Array(width*count)
+      for(let i=0;i<count;i++)for(let j=0;j<width;j++)data[i*width+j]=vertices[8*i+start+j]/unit
+      return new BufferAttribute(data,width)
     }
     const geometry=new BufferGeometry()
     geometry.setIndex(new BufferAttribute(indices,1))
@@ -132,37 +133,63 @@ const billow=wgslFn(`fn fillSails(q:vec3f,t:f32,slam:f32)->vec3f{
 
 export function shipModel(root:Group,sea:ReturnType<typeof createBluewater>,lit:Node<'float'>=float(1)){
   const time=uniform(0),slam=uniform(0),froth=frothTexture(),noise=texture(froth)
-  let disposed=false
-  const response=fetch(new URL('./assets/galleon.bin',import.meta.url)).then(r=>{
+  const controller=new AbortController(),{signal}=controller
+  const textures:Texture[]=[]
+  const meshes:Mesh<BufferGeometry,MeshBasicNodeMaterial>[]=[]
+  const colour=[0x333331,0x252526,0x4c4034,0x242727,0x746353,0x433931,0xa69b80]
+  async function load(name:string){
+    const map=await maps(name,signal)
+    textures.push(map)
+    return map
+  }
+  const compressed=fetch(new URL('./assets/galleon.bin',import.meta.url),{signal}).then(r=>{
     if(!r.ok)throw Error(r.statusText)
     return r.arrayBuffer()
-  }).then(decodeShip)
-  const ready=Promise.all([response,Promise.all(parts.map(part=>Promise.all([maps(part),maps(part+'-surface')])))]).then(([geometry,textures])=>{
-    const meshes=geometry.map((g,i)=>{
-      const [base,detail]=textures[i]
+  })
+  // Keep atlas downloads from competing with the hull. They can run
+  // in parallel with decompression.
+  const decoded=compressed.then(decodeShip)
+  const surfaces=compressed.then(()=>Promise.all(parts.map(part=>Promise.all([load(part),load(part+'-surface')]))))
+  // Keep the same silhouette, sail motion and shadow casters while the
+  // atlases are in flight. The first view must include the hull.
+  const hull=decoded.then(geometry=>{
+    if(signal.aborted){for(const g of geometry)g.dispose();return}
+    geometry.forEach((g,i)=>{
+      const m=new MeshBasicNodeMaterial({side:DoubleSide})
+      m.color.setHex(colour[i])
+      if(parts[i]==='sails')m.positionNode=billow(positionGeometry,time,slam) as Node<'vec3'>
+      const mesh=new Mesh(g,m)
+      mesh.name='Pinnace '+parts[i]
+      mesh.position.y=-draftLine
+      root.add(mesh)
+      meshes.push(mesh)
+    })
+  })
+  const ready=Promise.all([hull,surfaces]).then(([,pairs])=>{
+    if(signal.aborted)return
+    meshes.forEach((mesh,i)=>{
+      const [base,detail]=pairs[i]
       base.colorSpace=SRGBColorSpace
       const m=new MeshBasicNodeMaterial({side:DoubleSide})
+      m.positionNode=mesh.material.positionNode
       const surface=texture(detail)
       const cloth=parts[i]==='sails'
-      if(cloth)m.positionNode=billow(positionGeometry,time,slam) as Node<'vec3'>
       const normal=normalMap(vec3(surface.xy,1)).transformNormalByInverseViewMatrix(cameraViewMatrix)
       m.colorNode=finish(positionWorld,positionGeometry,normal,cameraPosition,sea.sky.sun,sea.sky.sunColor,
         texture(base).rgb,surface.z,float(+cloth),lit,time,float(Number(parts[i]==='hull'||parts[i]==='aft')),float(Number(parts[i]==='deck')),noise,noise) as Node<'vec3'>
       if(parts[i]==='aft')m.colorNode=m.colorNode.add(lantern(uv(),texture(base).rgb,positionGeometry,time) as Node<'vec3'>)
-      const mesh=new Mesh(g,m)
-      mesh.name='Pinnace '+parts[i]
-      mesh.position.y=-draftLine
-      if(!disposed)root.add(mesh)
-      return mesh
+      mesh.material.dispose()
+      mesh.material=m
     })
-    return ()=>{
-      for(const mesh of meshes){
-        mesh.removeFromParent()
-        mesh.geometry.dispose()
-        mesh.material.dispose()
-      }
-      for(const map of textures.flat())map.dispose()
+  }).catch(error=>{if(!signal.aborted)throw error})
+  return {time,slam,hull,ready,dispose(){
+    controller.abort()
+    froth.dispose()
+    for(const mesh of meshes){
+      mesh.removeFromParent()
+      mesh.geometry.dispose()
+      mesh.material.dispose()
     }
-  })
-  return {time,slam,ready:ready.then(()=>{}),dispose(){disposed=true;froth.dispose();void ready.then(release=>release(),()=>{})}}
+    for(const map of textures){map.dispose();(map.image as ImageBitmap).close()}
+  }}
 }

@@ -1,7 +1,8 @@
-import { testRenderer as renderer } from './frame-fixtures'
+import { makeTestRenderer, testRenderer as renderer } from './frame-fixtures'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Vector3, Mesh, Scene, Texture, StorageBufferAttribute } from 'three/webgpu'
+import { createRiverField } from '../src/river-field'
 import { createRiverSurface } from '../src/river-surface'
 
 test('river rejects mismatched fields and invalid reach definitions',()=>{
@@ -145,16 +146,19 @@ test('detailed rapids shade one raised lattice and leave solver and other surfac
   rapids.mesh.material.colorNode!.traverse(node=>{
     if('value' in node&&node.value instanceof Texture)textures.add(node.value)
   })
-  assert.equal(textures.size,2)
+  assert.equal(textures.size,1)
+  const [atlas]=textures
+  assert.equal(atlas.renderTarget?.width,1920)
+  assert.equal(atlas.renderTarget?.height,960)
   let disposed=0,borrowed=0
-  for(const map of textures)map.addEventListener('dispose',()=>disposed++)
+  atlas.renderTarget!.addEventListener('dispose',()=>disposed++)
   for(const field of [state,foam])field.addEventListener('dispose',()=>borrowed++)
   for(const t of [7,41,0])rapids.update(renderer,t,{foam:0})
   plain.dispose()
   assert.equal(disposed,0)
   rapids.dispose()
   rapids.dispose()
-  assert.equal(disposed,2)
+  assert.equal(disposed,1)
   assert.equal(borrowed,0)
   assert.equal(scene.children.length,0)
   state.dispose()
@@ -182,7 +186,7 @@ test('a detailed shoreline takes precedence over crest displacement only with a 
   film.dispose()
 })
 
-test('silty streaks reuse the rapid textures and leave the clear surface opt-in',()=>{
+test('silty streaks reuse the rapid atlas and leave the clear surface opt-in',()=>{
   const scene=new Scene()
   const state=new StorageBufferAttribute(20,4),foam=new StorageBufferAttribute(20,4)
   const field={state,foam,width:5,height:4,dx:.25}
@@ -192,9 +196,13 @@ test('silty streaks reuse the rapid textures and leave the clear surface opt-in'
     surface.mesh.material.colorNode!.traverse(node=>{
       if('value' in node&&node.value instanceof Texture)textures.add(node.value)
     })
-    assert.equal(textures.size,detailedRapids?2:0)
+    assert.equal(textures.size,detailedRapids?1:0)
     let released=0
-    for(const texture of textures)texture.addEventListener('dispose',()=>released++)
+    for(const texture of textures){
+      assert.equal(texture.renderTarget?.width,1536)
+      assert.equal(texture.renderTarget?.height,768)
+      texture.renderTarget!.addEventListener('dispose',()=>released++)
+    }
     assert.equal(scene.children.length,1)
     for(const t of [1,7,0])surface.update(renderer,t,{foam:t?1:0})
     assert.equal(surface.foam.value,0)
@@ -204,4 +212,19 @@ test('silty streaks reuse the rapid textures and leave the clear surface opt-in'
   }
   state.dispose()
   foam.dispose()
+})
+
+test('a detailed river carries patches on each solver tick even when no frame is drawn',()=>{
+  const field=createRiverField(new Float32Array(80),{width:5,height:4,dx:.25})
+  let passes=0
+  const gpu=makeTestRenderer(pass=>{if(!Array.isArray(pass))passes++})
+  const surface=createRiverSurface(new Scene(),field,{detailedRapids:true,quality:'medium'})
+  field.step(gpu,.05)
+  assert.equal(passes,3)
+  for(const t of [0,1,1,0])surface.update(gpu,t)
+  assert.equal(passes,3)
+  surface.dispose()
+  field.step(gpu,.05)
+  assert.equal(passes,3)
+  field.dispose()
 })

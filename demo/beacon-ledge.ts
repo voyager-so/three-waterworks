@@ -1,13 +1,32 @@
-import {BufferAttribute,DoubleSide,Mesh,MeshBasicNodeMaterial,PlaneGeometry,type Node,type Scene,type StorageBufferAttribute} from 'three/webgpu'
-import {attribute,cameraPosition,mix,positionWorld,storage,uint,uniform,uv,varying,vec3,wgslFn} from 'three/tsl'
+import {StorageBufferAttribute,type Node,type Scene,type WebGPURenderer} from 'three/webgpu'
+import {Fn,cameraPosition,float,instanceIndex,mix,positionWorld,storage,uint,uniform,varying,vec3,wgslFn} from 'three/tsl'
+import {flight,sprayParticles} from '../src/spray-cloud'
+import type {createImpactPlumes} from '../src/impact-plumes'
 import {loadShore} from './materials/bay-maps'
 import {rockBatch,shape} from './materials/bay-rock'
 import {headland,platformRadius,skerryRock,towerX} from './beacon-bed'
 
+// Remember the elevation reached by the bore, not the depth above
+// the bed. The visible scan can stand well above its solver cell.
+const wash=wgslFn(`fn skerryWash(cell:vec4f,old:vec2f,dt:f32)->vec2f{
+  let level=select(-4.,cell.w+cell.x,cell.x>.012);
+  let head=min(.58,.024*dot(cell.yz,cell.yz)/max(.003,cell.x*cell.x));
+  let reached=level+head;
+  return max(vec2f(reached),select(vec2f(-4.),old-dt*vec2f(.16,.62),dt>0.));
+}`)
+
 // Fold the shore scan over the solver's rock shoulders. Keep the crevices
 // and exposed strata, burying the edges just beneath the physical bed.
-export function skerryLedge(scene:Scene){
-  return loadShore((meshes,maps)=>{
+export function skerryLedge(scene:Scene,state:StorageBufferAttribute){
+  const {width,dx}=headland
+  const t=uniform(0),dt=uniform(0)
+  const history=new StorageBufferAttribute(width*width,2)
+  const water=storage(state,'vec4').toReadOnly(),film=storage(history,'vec2')
+  const pass=Fn(()=>{
+    const mark=film.element(instanceIndex)
+    mark.assign(wash(water.element(instanceIndex),mark,dt))
+  })().compute(history.count).setName('Skerry drainage')
+  const shore=loadShore((meshes,maps)=>{
     const parts:ReturnType<typeof shape>[]=[]
     function outcrop(x:number,z:number,angle:number,w:number,d:number,h:number){
       const c=Math.cos(angle),s=Math.sin(angle)
@@ -38,7 +57,22 @@ export function skerryLedge(scene:Scene){
         p.set(towerX-.5547*x-.83205*z,h*p.y-1.2,-.83205*x+.5547*z)
       }))
     }
-    const stones=rockBatch(parts,maps,2)
+    const cells=storage(history,'vec2').toReadOnly()
+    const grid=positionWorld.xz.div(dx).add((width-1)*.5).clamp(0,width-1.001)
+    const at=grid.floor(),f=grid.fract(),i=uint(at.y.mul(width).add(at.x))
+    const row=(k:number)=>mix(cells.element(i.add(uint(k))),cells.element(i.add(uint(k+1))),f.x)
+    const mark=varying(mix(row(0),row(width),f.y))
+    // Match the river grid diagonal per fragment. The bed at a dry
+    // corner bounds the extended stage from above, keeping submerged
+    // faces dark even when a long scan triangle crosses a breaking bore.
+    const stage=(k:number)=>{
+      const cell=water.element(i.add(uint(k)))
+      return cell.w.add(cell.x)
+    }
+    const far=f.x.add(f.y).sub(1).max(0)
+    const level=stage(0).mul(f.x.add(f.y).sub(1).abs()).add(stage(width+1).mul(far),
+      stage(1).mul(f.x.sub(far)),stage(width).mul(f.y.sub(far)))
+    const stones=rockBatch(parts,maps,2,{mark,t,level})
     stones.name='Scanned skerry'
     const rock=stones.material.colorNode as Node<'vec3'>
     const veil=positionWorld.distance(cameraPosition).smoothstep(53,148)
@@ -51,62 +85,89 @@ export function skerryLedge(scene:Scene){
       stones.material.dispose()
     }
   })
+  return {
+    ready:shore.ready,
+    step(renderer:WebGPURenderer,tick:number){
+      t.value=tick/60
+      dt.value=tick>1?1/60:0
+      renderer.compute(pass)
+    },
+    dispose(){shore.dispose();pass.dispose();history.dispose()},
+  }
 }
 
-const drain=wgslFn(`fn copingDrain(p:vec3f,q:vec2f,t:f32,cell:vec4f,wet:f32)->vec4f{
-  let h=q.y;
-  let radial=normalize(p.xz-vec2f(-2.,0.));
-  let outflow=dot(cell.yz,radial)/max(.04,cell.x);
-  let timeDry=12.*(1.-sqrt(saturate(wet)));
-  let age=sqrt(5.3*h/9.81);
-  let supply=max(smoothstep(.0,.15,cell.x)*smoothstep(-.25,.63,outflow),
-      smoothstep(.0,.089,timeDry)*(1.-smoothstep(age+.18,age+.68,timeDry)));
-  let a=q.x*6.283185;
-  let ribs=.51+.21*sin(47.*a+1.4*sin(7.*a)+t*2.)+.18*cos(78.*a-3.*(t-age));
-  let speed=.19+.47*ribs+.22*clamp(outflow,0.,2.)+.13*sin(a*21.+t*2.);
-  let pulse=.68+.26*sin(a*13.+3.*(t-age))+.15*cos(23.*a+sin(a*5.));
-  let xz=p.xz+radial*(.02+age*speed);
-  return vec4f(xz.x,2.604+min(.18,cell.x)-2.65*h,xz.y,supply*ribs*pulse);
-}`)
-const runoff=wgslFn(`fn rockRunoff(q:vec2f,t:f32,m:f32,p:vec3f)->vec4f{
-  let n=cross(dpdx(p),dpdy(p));
-  let side=abs(n.y)*inverseSqrt(max(1.e-14,dot(n,n)));
-  let phase=t-sqrt(.54*q.y);
-  let x=q.x*6.283185;
-  let ribs=.53*sin(152.*x+1.65*sin(27.*x+phase*3.))+.25*sin(434.*x-4.*phase);
-  let torn=m+.31*ribs+.19*sin(234.*x+31.*phase)-.29*q.y;
-  let white=smoothstep(.03,.56,torn);
-  let water=mix(vec3f(.04,.136,.17),vec3f(.59,.74,.81),.13+.83*white);
-  return vec4f(water*(.71+.4*side+.32*ribs),smoothstep(.04,.46,m)*(.14+.76*white));
+// Record discharge in the last wet cell of each arc. Once a film has
+// cleared the coping its motion no longer follows the changing water level.
+const supply=wgslFn(`fn rimSupply(cell:vec4f,wet:f32,a:f32,t:f32)->vec2f{
+  let n=vec2f(cos(a),sin(a));
+  let v=dot(cell.yz,n)/max(.04,cell.x);
+  let dry=12.*(1.-sqrt(saturate(wet)));
+  let flood=smoothstep(.006,.14,cell.x)*smoothstep(-.26,.48,v);
+  let tail=smoothstep(.0,.08,dry)*(1.-smoothstep(.1,.83,dry));
+  let lane=a+.08*sin(3.*a+t*1.4)+.027*sin(12.*a-1.5*t);
+  let head=.6+.32*cos(9.*lane+.74*t)+.21*sin(17.*lane+sin(t*3.))+.16*cos(37.*a-3.*t);
+  let water=max(flood,.47*tail)*smoothstep(.17,.86,head);
+  return vec2f(water,.12+.39*water+.15*clamp(v,0.,2.));
 }`)
 
-// The wetness law is quadratic in remaining drying time. Invert it at
-// the last row of coping cells to retain the falling tail after draining.
-export function copingWater(scene:Scene,state:StorageBufferAttribute,wet:StorageBufferAttribute){
-  const geometry=new PlaneGeometry(1,1,576,15)
-  const p=geometry.attributes.position,q=geometry.attributes.uv
-  const cells=new Uint32Array(p.count)
+const arcs=224,history=48,group=3
+const fall=wgslFn(`fn rimFlight(id:u32,at:u32,t:f32,h:vec2f)->mat3x3f{
+  if(h.x<=.001){return mat3x3f();}
+  let tick=floor(t*60.+.5);
+  let ageSteps=(u32(tick)+${history}u-at/${arcs}u)%${history}u;
+  let birth=tick-f32(ageSteps);
+  let r=spraySeed(id+u32(max(0.,birth))*9931u);
+  let age=(f32(ageSteps)+r.y)/60.;
+  let a=(f32(at%${arcs}u)+r.x)*6.283185/${arcs}.;
+  let n=vec2f(cos(a),sin(a));
+  let side=vec2f(-n.y,n.x);
+  let peel=smoothstep(.077,.57,age);
+  let flow=sin(11.*a+birth*.053);
+  let drift=n*(h.y+.21*(r.z-.5))+side*(.31*flow+.34*(r.w-.5));
+  let p=vec2f(-2.,0.)+5.104*n;
+  let sheet=id%${group}u==0u;
+  let radius=select(.004+.019*r.w*r.w,(.081+.043*h.x)*(1.-.92*peel),sheet);
+  let mass=h.x*(1.-smoothstep(.61,.78,age))*select(2.1,.62,sheet);
+  return sprayFlight(vec3f(p.x,2.598,p.y),vec3f(drift.x,-.21-.23*r.z,drift.y),age,
+    .26+.49*r.x,vec3f(.84,0.,.51),radius,mass);
+}`,[flight])
+
+export function copingWater(plumes:ReturnType<typeof createImpactPlumes>,state:StorageBufferAttribute,
+    wet:StorageBufferAttribute,focus:Node<'vec3'>){
   const {width,height,dx}=headland
-  for(let i=0;i<p.count;i++){
-    const a=q.getX(i)*2*Math.PI,c=Math.cos(a),s=Math.sin(a)
-    const x=towerX+(platformRadius-.24)*c,z=(platformRadius-.24)*s
-    cells[i]=Math.floor(z/dx+height/2)*width+Math.floor(x/dx+width/2)
-    p.setXYZ(i,towerX+5.1*c,0,5.1*s)
+  const cells=new StorageBufferAttribute(new Uint32Array(arcs),1)
+  for(let i=0;i<arcs;i++){
+    const a=(i+.5)*2*Math.PI/arcs,x=towerX+(platformRadius-.24)*Math.cos(a),z=(platformRadius-.24)*Math.sin(a)
+    cells.setX(i,Math.floor(z/dx+height/2)*width+Math.floor(x/dx+width/2))
   }
-  geometry.setAttribute('rimCell',new BufferAttribute(cells,1))
-  const t=uniform(0),i=uint(attribute('rimCell','uint'))
-  const data=drain({p:attribute('position','vec3'),q:uv(),t,cell:storage(state,'vec4').toReadOnly().element(i),
-    wet:storage(wet,'float').toReadOnly().element(i)}) as Node<'vec4'>
-  const film=runoff({q:uv(),t,m:varying(data.w),p:positionWorld}) as Node<'vec4'>
-  const material=new MeshBasicNodeMaterial({transparent:true,depthWrite:false,side:DoubleSide})
-  material.forceSinglePass=true
-  material.positionNode=data.xyz
-  material.colorNode=film.xyz
-  material.opacityNode=film.w
-  const mesh=new Mesh(geometry,material)
-  mesh.name='Gallery runoff'
-  mesh.frustumCulled=false
-  mesh.renderOrder=2
-  scene.add(mesh)
-  return {update(time:number){t.value=time},dispose(){mesh.removeFromParent();geometry.dispose();material.dispose()}}
+  const t=uniform(0),slot=uniform(0,'uint')
+  const ring=new StorageBufferAttribute(arcs*history,2)
+  const water=storage(state,'vec4').toReadOnly(),film=storage(wet,'float').toReadOnly()
+  const index=storage(cells,'uint').toReadOnly(),write=storage(ring,'vec2')
+  const pass=Fn(()=>{
+    const i=index.element(instanceIndex)
+    const a=float(instanceIndex).add(.5).mul(2*Math.PI/arcs)
+    write.element(slot.add(instanceIndex)).assign(supply(water.element(i),film.element(i),a,t))
+  })().compute(arcs).setName('Record coping discharge')
+  const at=instanceIndex.div(uint(group))
+  const h=storage(ring,'vec2').toReadOnly().element(at)
+  const sample=fall({id:instanceIndex,at,t,h}) as Node<'mat3'>
+  const drops=sprayParticles(arcs*history*group,sample,plumes.volume,focus)
+  drops.name='Gallery runoff'
+  plumes.particles.parent!.add(drops)
+  return {
+    step(renderer:WebGPURenderer,tick:number){
+      t.value=tick/60
+      slot.value=tick%history*arcs
+      renderer.compute(pass)
+    },
+    dispose(){
+      drops.removeFromParent()
+      drops.geometry.dispose()
+      drops.material.dispose()
+      pass.dispose()
+      cells.dispose()
+      ring.dispose()
+    },
+  }
 }

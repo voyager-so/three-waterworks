@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {Mesh,PerspectiveCamera,Scene,Vector3,WebGPURenderer,WGSLNodeBuilder} from 'three/webgpu'
 import {createFlumeLab,flumeLayouts,flumePlan,flumeSun} from '../demo/flume-lab.js'
+import {flumeExperiment} from '../demo/flume.js'
 import {specimens} from '../demo/flume-geometry.js'
 import {createParticleCaustics} from '../src/particles/caustics.js'
+import {createGridField} from '../src/particles/flip.js'
 import {createParticleField} from '../src/particles/field.js'
 import {localSolids,solidDistance} from '../src/particles/solids.js'
 
@@ -24,6 +26,57 @@ test('every flume has the same unobstructed incoming column at preview and produ
       field.dispose()
     }
   }
+})
+
+test('the display flume refines the charge without raising the glass',()=>{
+  const {field,plan}=flumeExperiment()
+  try{
+    assert.equal(field.count,256476)
+    assert.equal(plan.domain.max[1],4)
+    assert.ok(Math.abs(field.count*field.spacing**3-3.01*3.43*3.4)<.1)
+  }finally{field.dispose()}
+})
+
+test('display seeds vary within strata and reproduce the same level free face',()=>{
+  const a=createGridField({spacing:.05,domain:{min:[-1,0,-1],max:[1,2,1]}})
+  const b=createGridField({spacing:.05,domain:{min:[-1,0,-1],max:[1,2,1]}})
+  try{
+    assert.deepEqual(a.positions.array,b.positions.array)
+    let top=0,displaced=0
+    for(let i=0;i<a.count;i++){
+      const x=a.positions.getX(i),y=a.positions.getY(i)
+      const shift=Math.abs(x/.05-Math.floor(x/.05)-.5)
+      assert.ok(shift<.211)
+      if(shift>.1)displaced++
+      top=Math.max(top,y)
+    }
+    assert.ok(displaced>a.count*.3)
+    assert.ok(Math.abs(top-.975)<1e-6)
+  }finally{a.dispose();b.dispose()}
+})
+
+test('the dense flume preserves its charge, pump direction and fixed step',()=>{
+  const options={...flumePlan(),spacing:3.4/58}
+  const field=createGridField(options)
+  const {velocities,positions,ellipsoids,count,spacing}=field
+  assert.equal(count,174522)
+  assert.ok(Math.abs(count*spacing**3-3.01*3.43*3.4)<.1)
+  assert.equal(ellipsoids?.centers,positions)
+  assert.equal(velocities.getX(count-1),2.25)
+  let steps=0,releases=0
+  const renderer={hasInitialized:()=>true,compute(){steps++}} as unknown as WebGPURenderer
+  field.step(renderer,1/240)
+  assert.equal(steps,0)
+  field.step(renderer,3/240)
+  assert.equal(steps,2)
+  assert.equal(field.time,1/60)
+  assert.throws(()=>field.step(renderer,Infinity),RangeError)
+  assert.throws(()=>field.setGravity(0,NaN,0),RangeError)
+  positions.addEventListener('dispose',()=>releases++)
+  field.dispose()
+  field.dispose()
+  assert.equal(releases,1)
+  assert.throws(()=>field.step(renderer,0),/disposed/)
 })
 
 test('every specimen vertex lies on its analytic collision surface',()=>{

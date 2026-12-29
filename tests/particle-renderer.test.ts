@@ -4,6 +4,8 @@ import {
   Color, Mesh, PerspectiveCamera, RenderTarget, RGBAFormat, Scene, StorageBufferAttribute,
   Vector2, Vector3, WebGPUCoordinateSystem, type ComputeNode, type WebGPURenderer,
 } from 'three/webgpu'
+import { createGridField } from '../src/particles/flip'
+import { createParticleField } from '../src/particles/field'
 import { createParticleRenderer } from '../src/particles/renderer'
 
 function stub(){
@@ -53,6 +55,9 @@ test('particle renderer rejects invalid attributes, spacing, sun and camera proj
     new StorageBufferAttribute(new Uint32Array(4),4)])
     assert.throws(()=>createParticleRenderer(invalid),RangeError)
   for(const spacing of [-1,0,Infinity,NaN])assert.throws(()=>createParticleRenderer(src,{spacing}),RangeError)
+  for(const velocities of [new StorageBufferAttribute(19,4),new StorageBufferAttribute(20,3),
+    new StorageBufferAttribute(new Uint32Array(80),4)])
+    assert.throws(()=>createParticleRenderer(src,{velocities}),RangeError)
   assert.throws(()=>createParticleRenderer(src,{sun:new Vector3()}),RangeError)
   const water=createParticleRenderer(src)
   const {renderer,calls}=stub()
@@ -183,6 +188,25 @@ test('microbubbles opt into one full-resolution, additive draw with borrowed air
     water.dispose()
     assert.equal(releases,active?3:0)
     assert.equal(retired,0)
+  }
+})
+
+test('glass spray and depth resolution follow the solver even at identical spacing',()=>{
+  const domain={min:[-1,0,-1] as const,max:[1,2,1] as const}
+  const options={domain,spacing:.1,aeration:true,impactor:false}
+  for(const grid of [false,true]){
+    const field=grid?createGridField(options):createParticleField(options)
+    const water=createParticleRenderer(field.positions,{glass:domain,spacing:field.spacing,
+      microbubbles:'spray',velocities:field.velocities,aeration:field.aeration})
+    try{
+      const {renderer,calls,size}=stub()
+      size.set(1920,1080)
+      water.render(renderer,new Scene(),new PerspectiveCamera())
+      assert.equal(calls[1].dst?.width,grid?1280:1920)
+      const geometry=calls[3].mesh?.geometry
+      assert.ok(geometry&&'instanceCount' in geometry)
+      assert.equal(geometry.instanceCount,field.count*(grid?1:3))
+    }finally{water.dispose();field.dispose()}
   }
 })
 

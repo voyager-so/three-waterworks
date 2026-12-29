@@ -131,8 +131,7 @@ export function bakeWaterline(roots:readonly Object3D[],size=257,level=0):Float3
 }
 
 // Shared by horizontal slices of closed solids and open terrain height maps.
-export function distanceFromMask(mask:Uint8Array,size:number):Float32Array{
-  const spacing=64/(size-1)
+export function distanceFromMask(mask:Uint8Array,size:number,spacing=64/(size-1)):Float32Array{
   const solid=new Float32Array(mask.length),water=new Float32Array(mask.length)
   distanceTransform(mask,size,1,solid)
   distanceTransform(mask,size,0,water)

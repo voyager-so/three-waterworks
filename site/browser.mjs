@@ -187,8 +187,12 @@ try{
         await page.screenshot({path:output+'explore-'+key+'-'+viewport.width+'.png'})
         if(key==='coast'){
           await page.selectOption('#quality',touch?'high':'low')
-          assert.equal(await page.evaluate(()=>document.querySelector('canvas').width),
-            Math.floor(viewport.width*(touch?1:.76)))
+          // c147cbc caps Low at half linear resolution relative to 1080p.
+          const ratio=touch?1:Math.min(.76,.5*Math.sqrt(1920*1080/(viewport.width*viewport.height)))
+          assert.deepEqual(await page.evaluate(()=>{
+            const canvas=document.querySelector('canvas')
+            return [canvas.width,canvas.height]
+          }),[Math.floor(viewport.width*ratio),Math.floor(viewport.height*ratio)])
         }
         await press(page.locator('#leave'))
         await page.waitForURL(base+'#explore')
@@ -211,7 +215,10 @@ try{
     }
   }else if(mode==='posters'){
     // Capture the actual settings and examples used for still-only previews.
+    const destination=process.env.POSTER_DIRECTORY??'site/public/thumbs'
+    const posterPage=process.env.POSTER_PAGE
     for(const name of ['play','learn']){
+      if(posterPage&&name!==posterPage)continue
       const page=await open(name,sizes[0])
       const select=name==='learn'?'#example':'#type'
       await page.addStyleTag({content:'.transport{opacity:0}'})
@@ -225,7 +232,7 @@ try{
         }
         await page.waitForTimeout(1200)
         const input=await page.locator('.stage.ready').screenshot()
-        execFileSync('cwebp',['-quiet','-q','87','-resize','800','0','-o','site/public/thumbs/'+name+'-'+key+'.webp','--','-'],{input})
+        execFileSync('cwebp',['-quiet','-metadata','none','-q','87','-resize','800','0','-o',destination+'/'+name+'-'+key+'.webp','--','-'],{input})
         console.log('Captured',name,key)
       }
       await page.close()

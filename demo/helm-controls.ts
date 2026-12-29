@@ -9,7 +9,7 @@ export function bindHelm(takeOver:()=>void,restart:()=>void){
   const original=hint.textContent
   const keys=new Set<string>()
   const fingers=new Map<number,string>()
-  let runtime:Runtime
+  let runtime:Runtime|undefined
   function synchronize(){
     const pilot=runtime?.pilot
     if(!pilot)return
@@ -26,7 +26,7 @@ export function bindHelm(takeOver:()=>void,restart:()=>void){
     synchronize()
   }
   function toggle(){
-    if(!runtime.pilot)return
+    if(!runtime?.pilot)return
     if(runtime.pilot.pose){restart();return}
     runtime.pilot.engage(runtime.time)
     pad.hidden=false
@@ -60,6 +60,11 @@ export function bindHelm(takeOver:()=>void,restart:()=>void){
     control.onlostpointercapture=e=>{fingers.delete(e.pointerId);synchronize()}
   }
   return {
+    detach(){
+      clear()
+      runtime=undefined
+      pad.hidden=button.hidden=true
+    },
     attach(next:Runtime){
       clear()
       runtime=next
@@ -72,8 +77,8 @@ export function bindHelm(takeOver:()=>void,restart:()=>void){
       hint.textContent=original
     },
     display(){
-      const pose=runtime.pilot?.pose
-      if(!pose)return
+      const pose=runtime?.pilot?.pose
+      if(!runtime||!pose)return
       const label=pose.collision?'CONTACT':runtime.driving?(pose.speed*3.6).toFixed(1)+' KM/H':(pose.speed*1.94384).toFixed(1)+' KT'
       if(gauge.textContent!==label)gauge.textContent=label
     },

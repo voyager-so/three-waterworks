@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {BoxGeometry,Mesh,MeshBasicMaterial,Scene,Vector3,type WebGPURenderer} from 'three/webgpu'
+import {BoxGeometry,Mesh,MeshBasicMaterial,Scene,Texture,Vector3,type WebGPURenderer} from 'three/webgpu'
 import {createCoast} from '../src'
 import {coastField} from '../src/coast/field'
 
@@ -88,17 +88,27 @@ test('the original two-argument coast setup still accepts terrain and swell',()=
   assert.throws(()=>createCoast(scene,{terrain:()=>-1,swell:2}),/sea state/)
 })
 
-test('only detailed coasts allocate a second foam phase, driven by fixed ticks',()=>{
-  const renderer={hasInitialized:()=>true,compute(){}} as unknown as WebGPURenderer
+test('coast carries patches on fixed ticks with a tiered density target',()=>{
+  let steps=0
+  const renderer={hasInitialized:()=>true,compute(pass:{name:string}){
+    if(pass.name==='Carry surface foam')steps++
+  }} as unknown as WebGPURenderer
   for(const quality of ['low','medium','high','ultra','full'] as const){
-    const field=coastField(()=>-1,{quality})
-    assert.equal(!!field.second,quality!=='low'&&quality!=='medium')
-    if(field.second)assert.equal(field.second.count,field.size**2)
-    for(let i=0;i<8;i++)field.step(renderer,.05)
-    assert.equal(field.phase.value,.5)
-    for(let i=0;i<8;i++)field.step(renderer,.05)
-    assert.equal(field.phase.value,0)
-    field.dispose()
+    const coast=createCoast(new Scene(),()=>-1,{quality})
+    const widths=new Set<number>()
+    coast.mesh.material.colorNode!.traverse(node=>{
+      if('value' in node&&node.value instanceof Texture&&node.value.renderTarget)
+        widths.add(node.value.renderTarget.width)
+    })
+    const size={low:0,medium:1536,high:1920,ultra:4096,full:1920}[quality]
+    assert.deepEqual([...widths],size?[size]:[])
+    steps=0
+    for(const frame of [24,48]){
+      for(let i=0;i<8;i++)coast.step(renderer,.05)
+      assert.equal(coast.time,frame/60)
+      assert.equal(steps,size?frame:0)
+    }
+    coast.dispose()
   }
 })
 
