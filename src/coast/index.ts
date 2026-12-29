@@ -86,7 +86,7 @@ function buildCoast(scene:Scene,terrain:CoastTerrain|CoastSetup,options:CoastOpt
   const bankSlope=at(1,0).w.sub(at(-1,0).w).abs().max(at(0,1).w.sub(at(0,-1).w).abs()).div(2*dx)
   // A forward throw at the back of a steep rock can project a column
   // across its summit. Keep the stage and let the solver split the bore.
-  const throwWeight=barrel?fade.mul(bankSlope.smoothstep(.48,1.3).oneMinus()):fade
+  const throwWeight=fade.mul(bankSlope.smoothstep(.48,1.3).oneMinus())
   const surface=(s:Node<'vec4'>)=>{
     if(options.level===undefined)return lean(p,s,cell,trail,throwWeight,time) as Node<'vec3'>
     // A still pool above the falling sea is not a wave crest. Suppress

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Coastal breakers no longer push water sideways over steep banks, which could expose the seabed inside a wave.
+- The bay's submerged rocks sit clear of the breaking wave.
+- The website opens on a breaking crest and starts capable desktop GPUs at high quality.
+
 ## 0.3.0
 
 ### New

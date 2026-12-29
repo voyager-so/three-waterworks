@@ -5,10 +5,14 @@ import type {createCoast} from '../src'
 import {loadBayRocks} from './materials/bay-maps'
 import {shape} from './materials/bay-rock'
 
-// A rounded footprint inside the crown of the foreground scan. Its
+// Seat the group on the end of the shelf, leaving the central
+// channel open through the entire wave cycle.
+export const reefX=-7.55
+
+// A rounded footprint inside the crown of the scan at every tier. Its
 // steep submerged walls split the incoming bore around both flanks.
 export function boulderBed(x:number,z:number){
-  const u=x+2.19,v=z-6.31
+  const u=x-reefX,v=z-6.31
   return .34-1.35*((u/.94)**4+(v/.76)**4)-.08*u+.07*v
 }
 
@@ -56,8 +60,8 @@ export function bayReef(scene:Scene,coast:ReturnType<typeof createCoast>,tile:Te
       depth:varying(coast.depthAt(positionWorld.xz)),normalMap:texture(maps[1])}
     // Keep the scan proportions and bury the loose apron. Sampling the
     // rough height of each vertex independently shears vertical strata.
-    const boulders=[[-2.19,6.31,.68,1.03,1.68,.55],[-2.49,6.72,.47,.59,-.83,.44],
-      [-1.77,6.48,.39,.49,.19,.38],[6.58,-2,1.95,1.61,-.86,.41],
+    const boulders=[[reefX,6.31,.68,1.03,1.68,.55],[reefX-.3,6.72,.47,.59,-.83,.44],
+      [reefX+.42,6.48,.39,.49,.19,.38],[6.58,-2,1.95,1.61,-.86,.41],
       [10.7,6,1.18,1.31,.47,.44]].map(([x,z,w,h,a,bury])=>{
       const part=shape(source.rock,p=>{
         const u=p.x+.18,v=p.z+.19

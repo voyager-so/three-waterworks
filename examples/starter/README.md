@@ -20,7 +20,7 @@ The first drive key takes over from cruise control. Tap the water to
 splash. Reload to reset.
 
 You can copy this entire directory anywhere after packing. Keep
-`three-waterworks-0.3.0.tgz` beside `package.json`. The archive is ignored
+`three-waterworks-0.3.1.tgz` beside `package.json`. The archive is ignored
 by Git. For a production build, run `npm run build` here, then serve
 `dist/` over HTTPS or try `npm run preview` on localhost.
 

@@ -92,9 +92,21 @@ test('the packed ledge has bounded indices and a complete texture chart',async()
   }finally{mesh.dispose()}
 })
 
-test('the foreground boulder leaves open water on both sides of its hydraulic footprint',async()=>{
+test('the shelf boulder leaves open water on both sides of its hydraulic footprint',async()=>{
+  const {boulderBed,reefX}=await import('../demo/bay-reef')
+  assert.ok(boulderBed(reefX,6.4)>.25)
+  for(const x of [reefX-1,reefX+1])assert.ok(boulderBed(x,6.4)<-.4)
+  for(const z of [5.5,7.1])assert.ok(boulderBed(reefX,z)<-.4)
+})
+
+test('the central breaker clears the bay terrain and the detailed rock footprint',async()=>{
+  const {bed}=await import('../demo/bay')
   const {boulderBed}=await import('../demo/bay-reef')
-  assert.ok(boulderBed(-2.2,6.4)>.25)
-  for(const x of [-3.2,-1.2])assert.ok(boulderBed(x,6.4)<-.4)
-  for(const z of [5.5,7.1])assert.ok(boulderBed(-2.2,z)<-.4)
+  // Include the terrain vertices and the coarser solver samples.
+  for(const scale of [7,5,3]){
+    for(let i=-3*scale;i<=-scale;i++)for(let j=5*scale;j<=7*scale;j++){
+      const x=i/scale,z=j/scale
+      assert.ok(Math.max(bed(x,z),boulderBed(x,z))<-.2,`Exposed rock at ${x}, ${z}`)
+    }
+  }
 })

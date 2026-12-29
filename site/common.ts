@@ -1,3 +1,4 @@
+import {initialLevel} from '../demo/viewer-quality'
 import type {Quality,Tier} from './play/settings'
 import './style.css'
 
@@ -31,7 +32,10 @@ document.body.insertAdjacentHTML('beforeend',`<div id="toast" role="status" hidd
 <dialog><form method="dialog"><label>Copy manually<textarea readonly></textarea></label><button>Close</button></form></dialog>`)
 
 const motion=matchMedia('(prefers-reduced-motion: reduce)')
-const startTier=():Tier=>innerWidth<650||navigator.hardwareConcurrency<=4?'low':'medium'
+function startTier(vendor:string):Tier{
+  if(innerWidth<650||navigator.hardwareConcurrency<=4)return 'low'
+  return initialLevel(matchMedia('(pointer: coarse)').matches,navigator.hardwareConcurrency,vendor)==='high'?'high':'medium'
+}
 
 export function stage(){
   const box=el('.stage')
@@ -43,7 +47,7 @@ export function stage(){
   const status=el('#status'),pause=el<HTMLButtonElement>('#pause'),select=el<HTMLSelectElement>('#quality')
   let visible=false,paused=motion.matches,failed=false,ready=false
   let first:Promise<void>|undefined
-  let tier=startTier(),since=0,frames=0,measured=false
+  let vendor='',tier=startTier(vendor),since=0,frames=0,measured=false
   const view={
     box,
     get ready(){return ready},
@@ -54,9 +58,14 @@ export function stage(){
     get failed(){return failed},
     change:()=>{},
     visibility:()=>{},
+    adapter(name:string){
+      if(!box.classList.contains('hero'))return
+      vendor=name
+      if(view.quality==='auto')view.qualityTo('auto')
+    },
     qualityTo(value:Quality){
       select.value=value
-      tier=value==='auto'?startTier():value
+      tier=value==='auto'?startTier(vendor):value
       measured=false
       since=0
       label()
@@ -91,10 +100,13 @@ export function stage(){
       if(select.value!=='auto'||!view.running||measured||tier==='low')return
       if(!since){since=now;frames=0;return}
       frames++
-      if(now-since>=2500){
-        measured=true
-        if(frames*1000/(now-since)<45){
-          tier='low'
+      const elapsed=now-since
+      if(elapsed>=2500){
+        // Recheck high after the opening crest reaches full speed.
+        measured=tier!=='high'
+        since=0
+        if(frames*1000/elapsed<45){
+          tier=tier==='high'?'medium':'low'
           label()
           view.change()
         }

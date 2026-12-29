@@ -23,20 +23,22 @@ function beach(x:number,z:number){
 }
 
 // Faulted rock ribs run obliquely out of the left point.
-function bed(x:number,z:number){
+export function bed(x:number,z:number){
   const sand=beach(x,z)
   const rib=x-z*.32+noise.noise(x*.22,z*.15,1)*.9
   const crag=1.1*noise.noise(rib*.62,z*.18,15)+.47*noise.noise(rib*1.2,z*.53,3)
     +.19*noise.noise(x*2.7,z*1.9,7)+.12*noise.noise(x*5,z*4,13)
   const point=5.46-.058*(x+24-z*.28)**2-.014*(z-6)**2+1.8*noise.noise(x*.17,z*.14,7)
   const far=7.51-.062*(x-28)**2-.018*(z-7)**2+2*noise.noise(x*.16,z*.14,12)
+  // Ease the relief at the foot of the shelf. Narrow channels below
+  // the cell spacing trap isolated wedges of water on the bank.
   const shelf=1.2-.082*(x+12-z*.27)**2-.05*(z-4)**2
+  const ledge=shelf+crag*(.21+.79*Math.min(1,Math.max(0,shelf)))
   const rock=1.05-.23*(x-7-z*.21)**2-.13*(z+2)**2
   const spur=.46-.46*(x-9-z*.26)**2-.094*(z-1)**2
-  const reef=.14-.83*(x+4-z*.29)**2-.45*(z-6.3)**2
   const stack=.43-.73*(x-9-z*.32)**2-.21*(z-6)**2
   const toe=.12-.41*(x+9)**2-.27*(z-10)**2
-  return Math.max(sand,Math.max(point,far,rock,spur,shelf,reef,stack,toe)+crag)
+  return Math.max(sand,boulderBed(x,z),ledge,Math.max(point,far,rock,spur,stack,toe)+crag)
 }
 
 const ground=(scan:boolean,high=false)=>wgslFn(`fn bayGround(p:vec3f,n:vec3f,eye:vec3f,key:vec3f,wet:f32,air:f32,
@@ -201,7 +203,7 @@ export function createBay(scene:Scene,low=false,explore=false,medium=false):Runt
   const high=quality==='high'||quality==='ultra'
   const dome=panorama('day',sun,[.91,.98,1.06],high)
   dome?.install(sky.mesh.material)
-  const stones=shingle(high?(x,z)=>Math.max(terrain(x,z),boulderBed(x,z)):terrain,high)
+  const stones=shingle(terrain,high)
   const coast=createCoast(scene,stones.height,{lighting:{absorption:new Color(1.14,.39,.27),
       deepColor:new Color(.004,.037,.072),scattering:new Color(.019,.25,.237),foam:.63,...light,
       environment:dome?.environment??cloud(true)},

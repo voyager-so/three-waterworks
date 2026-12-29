@@ -4,6 +4,8 @@ import type {Stage} from './common'
 import {resolution} from './play/code'
 
 interface View {
+  ready?:Promise<void>
+  resize?(width:number,height:number):void
   scene:Scene
   camera:PerspectiveCamera
   step(renderer:WebGPURenderer,dt:number):void
@@ -18,10 +20,11 @@ export async function render(stage:Stage,create:()=>View){
   catch(error){void renderer.dispose();throw error}
   renderer.toneMapping=ACESFilmicToneMapping
   const device=(renderer.backend as unknown as {device:GPUDevice}).device
+  stage.adapter(device.adapterInfo?.vendor??'')
   device.addEventListener('uncapturederror',event=>stage.fail(event.error))
   void device.lost.then(info=>stage.fail(info.message||'Device lost'))
   stage.box.prepend(renderer.domElement)
-  let view:View|undefined,request=0,last=0,rebuild=true,dirty=true,started=false
+  let view:View|undefined,pending:View|undefined,request=0,last=0,rebuild=true,dirty=true,started=false
   let width=0,height=0
   const resize=new ResizeObserver(()=>{dirty=true;schedule()})
   resize.observe(stage.box)
@@ -42,7 +45,18 @@ export async function render(stage:Stage,create:()=>View){
         stage.measure()
         rebuild=false
         last=0
+        // Keep the poster or previous frame until the sky and shore
+        // textures belong to the current view.
+        if(view.ready){
+          const current=pending=view
+          void view.ready.then(()=>{
+            if(view!==current)return
+            pending=undefined
+            schedule()
+          },error=>{if(view===current)stage.fail(error)})
+        }
       }
+      if(view===pending)return
       const {scene,camera}=view
       const {clientWidth:w,clientHeight:h}=stage.box
       if(dirty){
@@ -53,8 +67,11 @@ export async function render(stage:Stage,create:()=>View){
           width=w
           height=h
         }
-        camera.aspect=w/h
-        camera.updateProjectionMatrix()
+        if(view.resize)view.resize(w,h)
+        else{
+          camera.aspect=w/h
+          camera.updateProjectionMatrix()
+        }
         dirty=false
       }
       view.step(renderer,last?Math.min(.05,(now-last)/1000):1/60)
