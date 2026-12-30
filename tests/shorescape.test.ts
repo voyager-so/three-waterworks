@@ -1,3 +1,4 @@
+import {meshStream} from '../demo/mesh-stream'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
@@ -7,8 +8,9 @@ import {shoreMeshes} from '../demo/materials/bay-maps'
 import {scannedStacks} from '../demo/stacks-scans'
 import {stacks,tidalBed} from '../demo/tidal-bed'
 
-test('the reduced arch clears the hydraulic channel at both detail levels',()=>{
-  const file=readFileSync(new URL('../demo/assets/bay-shore.bin',import.meta.url))
+test('the reduced arch clears the hydraulic channel at both detail levels',async()=>{
+  const packed=readFileSync(new URL('../demo/assets/bay-shore.bin',import.meta.url))
+  const file=new Uint8Array(await meshStream(Uint8Array.from(packed).buffer,'shore'))
   const source=shoreMeshes(Uint8Array.from(file).buffer)
   const maps=Array.from({length:4},()=>new Texture())
   for(const high of [false,true]){
@@ -63,8 +65,9 @@ test('thin runoff goes round a stone and leaves the contact shadow unchanged',as
   assert.equal(data[i+3],data[i-1])
 })
 
-test('loose talus reuses the rock atlas and the four-mesh shoreline remains readable',()=>{
-  const file=readFileSync(new URL('../demo/assets/bay-shore.bin',import.meta.url))
+test('loose talus reuses the rock atlas and the four-mesh shoreline remains readable',async()=>{
+  const packed=readFileSync(new URL('../demo/assets/bay-shore.bin',import.meta.url))
+  const file=new Uint8Array(await meshStream(Uint8Array.from(packed).buffer,'shore'))
   const {talus,farRock}=shoreMeshes(Uint8Array.from(file).buffer)
   assert.ok(talus)
   assert.ok(talus.index!.count<farRock.index!.count/4)
@@ -81,7 +84,7 @@ test('loose talus reuses the rock atlas and the four-mesh shoreline remains read
 test('the packed ledge has bounded indices and a complete texture chart',async()=>{
   const {ledgeMesh}=await import('../demo/materials/bay-maps')
   const file=readFileSync(new URL('../demo/assets/surf-reef.bin',import.meta.url))
-  const mesh=ledgeMesh(Uint8Array.from(file).buffer)
+  const mesh=ledgeMesh(await meshStream(Uint8Array.from(file).buffer,'reef'))
   try{
     const {uv,position}=mesh.attributes
     assert.equal(uv.count,position.count)

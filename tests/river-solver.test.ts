@@ -92,3 +92,17 @@ test('rejects overlapping buffers, malformed grids and invalid parameters', () =
   assert.throws(() => stepRiver(state, state.slice(), -1, grid), RangeError)
   assert.throws(() => createRiverState(state,new Float32Array(7)), RangeError)
 })
+
+test('a fully dry bed returns a usable step and stays dry', () => {
+  const width = 12, height = 9
+  const bed = new Float32Array(width * height).fill(-1)
+  const state = createRiverState(bed, -2)
+  const options = { width, height, outletClosed: true }
+  const dt = riverTimeStep(state, options)
+  assert.ok(Number.isFinite(dt), `riverTimeStep returned ${dt} for a dry bed`)
+  assert.ok(dt >= 1 / 120)
+  const next = new Float32Array(state.length)
+  stepRiver(state, next, dt, options)
+  for (const value of next) assert.ok(Number.isFinite(value))
+  assert.equal(mass(next), 0)
+})

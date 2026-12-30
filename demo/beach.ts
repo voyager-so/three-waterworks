@@ -1,3 +1,6 @@
+import {meshStream} from './mesh-stream'
+import {asset,required} from './first-assets'
+import {opening,detail as loadDetail} from './preload'
 import {
   BufferAttribute,BufferGeometry,DynamicDrawUsage,Mesh,DataTexture,RedFormat,LinearFilter,SRGBColorSpace,Texture,
   MeshBasicNodeMaterial,PlaneGeometry,type Node,type Scene,Color,Vector3,InstancedMesh,Object3D,DoubleSide,
@@ -73,13 +76,19 @@ function reef(scene:Scene){
   let release:(()=>void)|undefined
   async function load(){
     if(typeof window==='undefined')return
-    const [shape,albedo]=await Promise.all([
-      fetch(new URL('./assets/surf-reef.bin',import.meta.url),{signal}),
-      fetch(new URL('./assets/surf-reef.webp',import.meta.url),{signal}),
-    ])
-    if(!shape.ok||!albedo.ok)return
-    const [bytes,blob]=await Promise.all([shape.arrayBuffer(),albedo.blob()])
-    const bitmap=await createImageBitmap(blob,{colorSpaceConversion:'none'})
+    const shapeURL=new URL('./assets/surf-reef.bin',import.meta.url)
+    const read=async()=>{
+      const [shape,albedo]=await Promise.all([
+        asset(shapeURL,signal),
+        asset(new URL('./assets/surf-reef.webp',import.meta.url),signal),
+      ])
+      if(!shape.ok||!albedo.ok)return
+      const [bytes,blob]=await Promise.all([shape.arrayBuffer().then(data=>meshStream(data,'reef')),albedo.blob()])
+      return {bytes,bitmap:await createImageBitmap(blob,{colorSpaceConversion:'none'})}
+    }
+    const bitmapData=await (required(shapeURL)?opening(read()):loadDetail(read))
+    if(!bitmapData)return
+    const {bytes,bitmap}=bitmapData
     if(signal.aborted){bitmap.close();return}
     const color=new Texture(bitmap)
     color.flipY=false

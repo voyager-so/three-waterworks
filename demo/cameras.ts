@@ -7,7 +7,7 @@ import type { PerspectiveCamera } from 'three/webgpu'
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { StudyID } from './studies'
 import type { Runtime } from './runtime'
-import { riverCenter } from './river-terrain'
+import { riverCenter } from './scene-layout'
 
 type Controls=Pick<OrbitControls,'target'|'enabled'|'enablePan'|'minDistance'|'maxDistance'|'maxPolarAngle'|'update'>
 
@@ -24,6 +24,7 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
     camera.updateProjectionMatrix()
     controls.target.set(0,.85,0)
     controls.maxDistance=45
+    const portrait=camera.aspect<1
     const falls=id==='cascade'
     controls.maxPolarAngle=falls?Math.PI*.56:Math.PI*.485
     const rescue=id==='rescue'||id==='passage'
@@ -41,8 +42,13 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       controls.target.set(-.28,.18,3.34)
       orbit.position.set(.44,1.54,9.22)
     }else if(id==='coast'){
-      controls.target.set(4.15,-.51,5.58)
-      orbit.position.set(-5.5,1.79,13.22)
+      if(portrait){
+        controls.target.set(1.85,.04,1.4)
+        orbit.position.set(-4.8,1.68,6.8)
+      }else{
+        controls.target.set(4.15,-.51,5.58)
+        orbit.position.set(-5.5,1.79,13.22)
+      }
     }else if(id==='sail'){
       controls.minDistance=6
       controls.maxDistance=32
@@ -82,10 +88,11 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       orbit.position.set(8.9,7.4,14.8)
     }else if(id==='ballast'){
       controls.minDistance=6
-      controls.maxDistance=12
+      controls.maxDistance=portrait?17:12
       controls.maxPolarAngle=1.57
       controls.target.set(0,1.8,0)
-      orbit.position.set(1.55,3.26,7.57)
+      if(portrait)orbit.position.set(4.5,4,7.45)
+      else orbit.position.set(1.55,3.26,7.57)
     }else if(id==='tide'){
       controls.minDistance=4
       controls.maxDistance=16
@@ -106,8 +113,13 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
       controls.minDistance=1
       controls.maxDistance=18
       controls.maxPolarAngle=Math.PI*.76
-      controls.target.set(-.67,-3.24,-2.1)
-      orbit.position.set(1.56,-6.14,3.4)
+      if(portrait){
+        controls.target.set(.99,-3.36,-1.2)
+        orbit.position.set(1.56,-6.14,5.36)
+      }else{
+        controls.target.set(-.67,-3.24,-2.1)
+        orbit.position.set(1.56,-6.14,3.4)
+      }
     }else if(id==='race'){
       raceTime=0
       controls.target.set(10.8,.57,11.3)
@@ -147,7 +159,10 @@ export function createRig(camera:PerspectiveCamera,orbit:PerspectiveCamera,contr
     // Preserve room for the launch's full circuit on portrait screens.
     camera.fov=(id==='ice'?54:id==='night'?56:46)+20*Math.min(1,Math.max(0,(1.25-camera.aspect)/.8))
     const halfWidth=16.64*camera.aspect*Math.tan(camera.fov*Math.PI/360)
-    const scale=Math.min(2.6,Math.max(1,10.65/halfWidth))
+    // Pulling back through the near bank puts trees or the dry beach
+    // between the lens and the water on tall displays.
+    const limit=camera.aspect>=1?2.6:id==='coast'?1:id==='river'?1.14:id==='flats'?1.33:2.6
+    const scale=Math.min(limit,Math.max(1,10.65/halfWidth))
     if(id!=='dive'&&id!=='bath')orbit.position.sub(controls.target).multiplyScalar(scale/framing).add(controls.target)
     orbit.aspect=camera.aspect
     orbit.fov=camera.fov

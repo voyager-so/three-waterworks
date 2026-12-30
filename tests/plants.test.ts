@@ -1,13 +1,14 @@
+import {meshStream} from '../demo/mesh-stream'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import {BufferGeometry,Float32BufferAttribute,Vector3} from 'three/webgpu'
 import {plantGeometry,plantTiles,shadePlants} from '../demo/plants'
 
-test('plant meshes keep a common root and valid local indices at each detail level',()=>{
+test('plant meshes keep a common root and valid local indices at each detail level',async()=>{
   for(const kind of ['island','pachira','sumac','scrub','fir','fern']){
     const file=readFileSync(new URL('../demo/assets/flora-'+kind+'.bin',import.meta.url))
-    const data=file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength) as ArrayBuffer
+    const data=await meshStream(Uint8Array.from(file).buffer,'plant')
     let budget=40000
     for(let level=0;level<3;level++){
       const g=plantGeometry(data,level)
@@ -42,9 +43,9 @@ test('root contact darkens the ground without projecting onto ledges above the c
   land.dispose()
 })
 
-test('culling bounds include every transformed branch and its motion across stand boundaries',()=>{
+test('culling bounds include every transformed branch and its motion across stand boundaries',async()=>{
   const file=readFileSync(new URL('../demo/assets/flora-island.bin',import.meta.url))
-  const shape=plantGeometry(file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength) as ArrayBuffer,0)
+  const shape=plantGeometry(await meshStream(Uint8Array.from(file).buffer,'plant'),0)
   const plants=Array.from({length:10},(_,i)=>({root:new Vector3(13*i-38,i,6*i),
     kind:'island' as const,height:i+1,width:1.4}))
   const tiles=plantTiles(shape,plants)

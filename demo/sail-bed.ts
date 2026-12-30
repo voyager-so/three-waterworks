@@ -1,6 +1,8 @@
+import {imageAsset} from './first-assets'
+import {opening} from './preload'
 import {
-  Color,DepthTexture,HalfFloatType,LinearMipmapLinearFilter,Matrix4,Mesh,OrthographicCamera,
-  RenderTarget,RepeatWrapping,Scene,SRGBColorSpace,TextureLoader,Vector3,WebGPUCoordinateSystem,
+  Color,DataTexture,DepthTexture,LinearFilter,HalfFloatType,LinearMipmapLinearFilter,Matrix4,Mesh,OrthographicCamera,
+  RenderTarget,RepeatWrapping,Scene,SRGBColorSpace,Texture,Vector3,WebGPUCoordinateSystem,
   type Camera,MeshBasicNodeMaterial,type Node,type Object3D,type WebGPURenderer,
 } from 'three/webgpu'
 import {cameraPosition,positionWorld,texture,uniform,varying,wgsl,wgslFn} from 'three/tsl'
@@ -105,7 +107,9 @@ const bed=wgslFn(`fn shoalLight(p:vec3f,eye:vec3f,s:vec2f,normal:vec3f,project:m
 export function sailBed(material:MeshBasicNodeMaterial,scale:number,root:Object3D,reflections:boolean,normal:Node<'vec3'>){
   const t=uniform(0),project=uniform(new Matrix4())
   const url=new URL('./assets/bay-pebbles.webp',import.meta.url)
-  const map=new TextureLoader().load(url.href)
+  const map=new DataTexture(new Uint8Array([124,121,107,255]),1,1)
+  map.magFilter=map.minFilter=LinearFilter
+  map.needsUpdate=true
   map.colorSpace=SRGBColorSpace
   map.wrapS=map.wrapT=RepeatWrapping
   const target=new RenderTarget(1024,1280,{type:HalfFloatType,generateMipmaps:true,
@@ -126,6 +130,16 @@ export function sailBed(material:MeshBasicNodeMaterial,scale:number,root:Object3
     scene.add(proxy)
   })
   const image=texture(map),hull=texture(target.texture)
+  let disposed=false
+  opening(imageAsset(url).then(bitmap=>{
+    if(disposed)return
+    const surface=new Texture(bitmap)
+    surface.needsUpdate=true
+    surface.colorSpace=SRGBColorSpace
+    surface.wrapS=surface.wrapT=RepeatWrapping
+    image.value=surface
+    map.dispose()
+  },()=>{}))
   const swell=slope(positionWorld.xz,t) as Node<'vec2'>
   material.colorNode=bed(positionWorld,cameraPosition,varying(swell.mul(scale)),normal,project,material.colorNode!,
     image,image,texture(target.depthTexture!),hull,hull,Number(reflections),t) as Node<'vec3'>
@@ -153,6 +167,6 @@ export function sailBed(material:MeshBasicNodeMaterial,scale:number,root:Object3
         renderer.setClearColor(clear,alpha)
       }
     },
-    dispose(){map.dispose();target.dispose()},
+    dispose(){disposed=true;image.value.dispose();target.dispose()},
   }
 }

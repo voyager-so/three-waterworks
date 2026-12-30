@@ -33,8 +33,10 @@ document.body.insertAdjacentHTML('beforeend',`<div id="toast" role="status" hidd
 
 const motion=matchMedia('(prefers-reduced-motion: reduce)')
 function startTier(vendor:string):Tier{
-  if(innerWidth<650||navigator.hardwareConcurrency<=4)return 'low'
-  return initialLevel(matchMedia('(pointer: coarse)').matches,navigator.hardwareConcurrency,vendor)==='high'?'high':'medium'
+  const phone=matchMedia('(pointer: coarse)').matches||innerWidth<650&&navigator.maxTouchPoints>0
+  if(innerWidth<650&&!phone)return 'low'
+  const level=initialLevel(phone,navigator.hardwareConcurrency,vendor,navigator.userAgent)
+  return level==='minimum'?'low':level
 }
 
 export function stage(){

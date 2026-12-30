@@ -1,5 +1,7 @@
+import {thumbnail,imageAsset} from './first-assets'
+import {opening,detail as loadDetail} from './preload'
 import {
-  DataTexture, DoubleSide, RepeatWrapping, TextureLoader, InstancedBufferAttribute, InstancedBufferGeometry,
+  DataTexture, DoubleSide, RepeatWrapping, Texture, InstancedBufferAttribute, InstancedBufferGeometry,
   Mesh, MeshBasicNodeMaterial, PlaneGeometry, Vector3 as V, type BufferGeometry, type Node, type Scene,
 } from 'three/webgpu'
 import { attribute, cameraPosition, positionGeometry, positionWorld, texture, uniform, wgsl, wgslFn } from 'three/tsl'
@@ -101,14 +103,22 @@ function surfaceMap(url:string,uv:Node<'vec2'>,fallback:number[],tile=false){
   neutral.needsUpdate=true
   const node=texture(neutral,uv)
   let disposed=false
-  if(typeof document!=='undefined')new TextureLoader().load(url,map=>{
-    if(disposed){map.dispose();return}
+  function apply(image:HTMLImageElement){
+    if(disposed)return
+    const map=new Texture(image)
+    map.needsUpdate=true
     map.flipY=false
     map.wrapS=RepeatWrapping
     if(tile)map.wrapT=RepeatWrapping
+    node.value.dispose()
     node.value=map
-    neutral.dispose()
-  },undefined,()=>{})
+  }
+  if(typeof document!=='undefined'){
+    const source=new URL(url)
+    const small=thumbnail(source)
+    if(small)opening(imageAsset(source,small).then(apply,()=>{}))
+    loadDetail(()=>imageAsset(source)).then(apply,()=>{})
+  }
   return {rgb:node.rgb,dispose(){disposed=true;node.value.dispose()}}
 }
 

@@ -1,3 +1,5 @@
+import {asset as readAsset,imageAsset,thumbnail} from './first-assets'
+import {opening,detail as loadDetail} from './preload'
 import { BoxGeometry, BufferGeometry, CylinderGeometry, Float32BufferAttribute, InstancedBufferAttribute,
   InstancedMesh, Matrix4, MeshBasicNodeMaterial, SRGBColorSpace, Texture, TorusGeometry, Uint16BufferAttribute,
   type Node, type Object3D, type Scene, Vector3 } from 'three/webgpu'
@@ -58,19 +60,14 @@ const files={
   ],
 }
 
-async function load(kind:Kind){
+async function load(kind:Kind,signal:AbortSignal,small=false){
   const [geometry,albedo,normal]=files[kind]
-  const image=async(url:URL)=>{
-    const img=new Image()
-    img.src=url.href
-    await img.decode()
-    return img
-  }
   const mesh=async()=>{
-    const response=await fetch(geometry)
+    const response=await readAsset(geometry,signal)
     if(!response.ok)throw Error(response.statusText)
     return decode(await response.arrayBuffer())
   }
+  const image=(url:URL)=>imageAsset(url,small?thumbnail(url):undefined)
   const [levels,diffuse,detail]=await Promise.all([mesh(),image(albedo),image(normal)])
   const color=new Texture(diffuse),surface=new Texture(detail)
   color.colorSpace=SRGBColorSpace
@@ -146,13 +143,17 @@ export function cargoModels(scene:Scene,bodies:Body[],sun:Node<'vec3'>,contact?:
       }
     }
     let textures:Texture[]=[]
-    const ready=load(kind).then(maps=>{
+    const controller=new AbortController()
+    function apply(maps:Awaited<ReturnType<typeof load>>){
       if(disposed)return
       dispose()
+      for(const texture of textures)texture.dispose()
       textures=[maps.color,maps.surface]
       material=paint(maps)
       batches=maps.levels.map(level=>batch(level,material))
-    },()=>{ /* Retain this group's procedural fallback. */ })
+    }
+    if(thumbnail(files[kind][1]))opening(load(kind,controller.signal,true).then(apply,()=>{}))
+    const ready=loadDetail(()=>load(kind,controller.signal)).then(apply,()=>{})
     return {
       ready,update(eye:Vector3){
         for(const {mesh} of batches)mesh.count=0
@@ -170,7 +171,7 @@ export function cargoModels(scene:Scene,bodies:Body[],sun:Node<'vec3'>,contact?:
           mesh.instanceMatrix.needsUpdate=info.needsUpdate=plane.needsUpdate=true
         }
       },
-      dispose(){dispose();for(const map of textures)map.dispose()},
+      dispose(){controller.abort();dispose();for(const map of textures)map.dispose()},
     }
   }
   const groups=[

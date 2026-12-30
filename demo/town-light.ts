@@ -1,3 +1,4 @@
+import {shadowOriginZ} from './scene-layout'
 import { DataTexture, DoubleSide, LinearFilter, MeshBasicNodeMaterial, RedFormat, Vector3, type StorageBufferAttribute, type BufferGeometry, type Node } from 'three/webgpu'
 import { loadMasonry } from './materials/bay-maps'
 import { storage, uint, attribute, float, cameraPosition, positionGeometry, positionWorld, texture, uniform, vec2, vec4, wgsl, wgslFn } from 'three/tsl'
@@ -7,11 +8,7 @@ export const marketSun=new Vector3(-.279,.19,-.978).normalize()
 const resolution=1024
 const step=64/resolution
 const originX=-24
-// A low sun projects the arch roof far down the beach. Follow its
-// shadow, retaining the foreshore at the upstream end of the map.
-export function shadowOriginZ(sun:Vector3){
-  return Math.min(-6,-26+Math.max(0,-sun.z/sun.y-4)*5)
-}
+export {shadowOriginZ}
 
 /** Project the static architecture down sun rays. No per-frame shadow
  * render or dependency on renderer shadow settings. Red stores height

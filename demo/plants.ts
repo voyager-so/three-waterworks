@@ -1,3 +1,6 @@
+import {meshStream} from './mesh-stream'
+import {asset,required,sample} from './first-assets'
+import {opening,detail as loadDetail} from './preload'
 import {
   Box3, BufferAttribute, Color, DataTexture, DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry,
   LinearFilter, LinearMipmapLinearFilter, Mesh, MeshBasicNodeMaterial, Sphere, SRGBColorSpace, Vector3,
@@ -242,13 +245,36 @@ export function createPlants(parent:Object3D,plants:Plant[],climate:Climate={}){
   const {signal}=controller
   const time=uniform(0)
   async function request(url:URL){
-    const r=await fetch(url,{signal})
+    const r=await asset(url,signal)
     if(!r.ok)throw Error('Missing plant asset '+url)
     return r
   }
   async function load(kind:Species,batches:Plant[][]){
     if(typeof window==='undefined')return
-    const bytes=request(new URL(`./assets/flora-${kind}.bin`,import.meta.url)).then(r=>r.arrayBuffer())
+    const card=sample(kind),leaves=sample('flora-'+kind+'-far')
+    const url=new URL(`./assets/flora-${kind}.bin`,import.meta.url)
+    const geometry=request(url).then(r=>r.arrayBuffer()).then(data=>meshStream(data,'plant'))
+    const nearMap=batches[0].length||batches[1].length?atlas(false):null
+    const stand:typeof meshes=[]
+    if(required(url)&&nearMap&&leaves){
+      opening(Promise.all([geometry,nearMap,leafMap(leaves)]).then(([data,near,far])=>{
+        if(signal.aborted){far.dispose();return}
+        maps.push(far)
+        draw(data,batches,near,far,stand,false)
+        meshes.push(...stand)
+      }))
+    }else if(card&&leaves){
+      opening(Promise.all([card.arrayBuffer(),leafMap(leaves)]).then(([data,map])=>{
+        if(signal.aborted){map.dispose();return}
+        maps.push(map)
+        draw(data,[[],[],batches.flat()],null,map,stand,true)
+        meshes.push(...stand)
+      }))
+    }
+    const [data,near,far]=await loadDetail(()=>Promise.all([
+      geometry,nearMap,
+      batches[2].length?atlas(true):null,
+    ]))
     async function atlas(far:boolean){
       const name=kind+(far?'-far':'')
       const response=await request(new URL(`./assets/flora-${name}.webp`,import.meta.url))
@@ -257,27 +283,39 @@ export function createPlants(parent:Object3D,plants:Plant[],climate:Climate={}){
       else maps.push(map)
       return map
     }
-    const [data,near,far]=await Promise.all([bytes,(batches[0].length||batches[1].length)?atlas(false):null,
-      batches[2].length?atlas(true):null])
     if(signal.aborted)return
-    batches.forEach((batch,level)=>{
-      if(!batch.length)return
-      const g=plantGeometry(data,level)
-      const root=attribute('plantRoot','vec4')
-      const leaf=texture((level===2?far:near)!,uv())
-      const material=new MeshBasicNodeMaterial({side:DoubleSide,alphaTest:.24,alphaToCoverage:true})
-      material.positionNode=wind({q:positionGeometry,root,pose:attribute('plantPose','vec4'),t:time}) as Node<'vec3'>
-      material.colorNode=canopy({p:positionWorld,eye:cameraPosition,root,tint:attribute('plantTint','vec3'),
-        ao:attribute('skyAccess','float'),sample0:leaf,...light}) as Node<'vec3'>
-      material.opacityNode=leaf.a
-      materials.push(material)
-      for(const tile of plantTiles(g,batch)){
-        const mesh=new Mesh(tile,material)
-        mesh.name=kind+' foliage '+level
-        meshes.push(mesh)
-        parent.add(mesh)
-      }
-    })
+    for(const mesh of stand){
+      mesh.removeFromParent()
+      mesh.geometry.dispose()
+      meshes.splice(meshes.indexOf(mesh),1)
+    }
+    for(const material of new Set(stand.map(mesh=>mesh.material))){
+      materials.splice(materials.indexOf(material),1)
+      material.dispose()
+    }
+    draw(data,batches,near,far,meshes,false)
+
+    function draw(data:ArrayBuffer,levels:Plant[][],near:DataTexture|null,far:DataTexture|null,
+      target:typeof meshes,preview:boolean){
+      levels.forEach((batch,level)=>{
+        if(!batch.length)return
+        const g=plantGeometry(data,preview?0:level)
+        const root=attribute('plantRoot','vec4')
+        const leaf=texture((level===2?far:near)!,uv())
+        const material=new MeshBasicNodeMaterial({side:DoubleSide,alphaTest:.24,alphaToCoverage:true})
+        material.positionNode=wind({q:positionGeometry,root,pose:attribute('plantPose','vec4'),t:time}) as Node<'vec3'>
+        material.colorNode=canopy({p:positionWorld,eye:cameraPosition,root,tint:attribute('plantTint','vec3'),
+          ao:attribute('skyAccess','float'),sample0:leaf,...light}) as Node<'vec3'>
+        material.opacityNode=leaf.a
+        materials.push(material)
+        for(const tile of plantTiles(g,batch)){
+          const mesh=new Mesh(tile,material)
+          mesh.name=kind+' foliage '+level
+          target.push(mesh)
+          parent.add(mesh)
+        }
+      })
+    }
   }
   const ready=Promise.all(Array.from(groups,([kind,batches])=>load(kind,batches)))
     .then(()=>{},error=>{if(!signal.aborted)throw error})

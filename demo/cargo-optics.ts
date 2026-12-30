@@ -1,3 +1,4 @@
+import {detail as loadDetail} from './preload'
 import { CanvasTexture, NoBlending, RepeatWrapping, SRGBColorSpace, type Node } from 'three/webgpu'
 import { cameraPosition, cameraProjectionMatrix, cameraViewMatrix, float, positionGeometry,
   positionWorld, texture, varying, vec4, wgsl, wgslFn } from 'three/tsl'
@@ -121,15 +122,19 @@ function meadow(){
   // fifteen sampled textures in the WebGPU baseline profile.
   const grass=new CanvasTexture(tile)
   const sand=new Image()
-  sand.onload=()=>{
+  let disposed=false
+  void loadDetail(async()=>{
+    sand.src=new URL('./assets/cargo-sand.webp',import.meta.url).href
+    await sand.decode()
+  }).then(()=>{
+    if(disposed)return
     ctx.globalCompositeOperation='soft-light'
     ctx.drawImage(sand,0,0,size,size)
     grass.needsUpdate=true
-  }
-  sand.src=new URL('./assets/cargo-sand.webp',import.meta.url).href
+  },()=>{})
   grass.wrapS=grass.wrapT=RepeatWrapping
   grass.colorSpace=SRGBColorSpace
-  return {grass,dispose(){sand.onload=null;grass.dispose()}}
+  return {grass,dispose(){disposed=true;grass.dispose()}}
 }
 
 // The short hull trace cannot see a bed several metres down. Intersect

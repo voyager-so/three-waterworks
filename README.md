@@ -137,7 +137,7 @@ export function WaterScene() {
 
 - **WebGPU for simulation.** On WebGL 2, use the [separate ocean entry point](docs/COMPATIBILITY.md#choose-a-renderer). Both paths use Three.js r188.
 - The [simulated coast](docs/COAST.md#plunging-breakers) can draw a hollow lip. Height queries and collisions follow the solver surface. Use scripted surf for a ride inside a wave.
-- **Tested in Chrome on one Apple M5 Max.** We haven't tested phones, Safari or Firefox yet. Measure on your target devices.
+- **Measured in Chrome on one Apple M5 Max.** The scenes also run at High on one recent iPhone. We haven't tested Android phones, desktop Safari or Firefox yet. Measure on your target devices.
 
 ## Documentation
 

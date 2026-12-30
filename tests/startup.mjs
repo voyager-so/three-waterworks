@@ -89,7 +89,7 @@ try{
       }
     },width===900)
     await touch.goto(base+'?scene='+scene+'&timing')
-    for(const tier of ['low','high']){
+    for(const tier of ['medium','high']){
       if(tier==='high')await touch.selectOption('#quality',tier)
       await touch.waitForFunction(tier=>{
         const text=document.querySelector('#timing')?.textContent
@@ -102,7 +102,7 @@ try{
       assert.ok(text.includes(pixels))
       assert.match(text,/Picture \d+  Live \d+\nFull \d+\nSlowest  .+ \d+/)
       // Surf reuses its procedural textures on the second load.
-      assert.match(text,width===390&&tier==='low'?/Worker [1-9]\d*\n/:/Worker 0\n/)
+      assert.match(text,width===390&&tier==='medium'?/Worker [1-9]\d*\n/:/Worker 0\n/)
       const rect=await touch.locator('#timing').boundingBox()
       assert.ok(rect.x+rect.width<=width&&rect.y+rect.height<=height)
       assert.ok(await touch.locator('#timing').evaluate(el=>
@@ -119,8 +119,28 @@ try{
     }
     await touch.close()
   }
+  // Auto must know the iPhone tier before the renderer module lands.
+  // A later correction would construct the medium study or fetch both sets.
+  const phone=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+    userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) AppleWebKit/605.1.15 Version/26.2 Mobile/15E148 Safari/604.1'})
+  const requested=[]
+  phone.on('request',r=>requested.push(r.url().split('/').pop()))
+  phone.on('pageerror',e=>errors.push(e.message))
+  const main=Promise.withResolvers()
+  await phone.route('**/assets/main-*.js',async route=>{await main.promise;await route.continue()})
+  const early=phone.waitForRequest('**/assets/first-stone-*.bin',{timeout:5000})
+  await phone.goto(base+'?scene=storm&timing',{waitUntil:'commit'})
+  await early
+  main.resolve()
+  await phone.waitForFunction(()=>/^high[\s\S]*Full \d+/.test(document.querySelector('#timing')?.textContent))
+  assert.equal(await phone.locator('#quality').inputValue(),'auto')
+  for(const name of ['first-stone','bay-shore','storm-run']){
+    assert.equal(requested.filter(path=>path.startsWith(name+'-')).length,1,name)
+  }
+  assert.ok(!requested.some(path=>path.startsWith('studies-')))
+  await phone.close()
   assert.deepEqual(errors,[])
-  console.log('Poster, untextured hull, detail, timing, rapid switches and tier change passed.')
+  console.log('Poster, opening hull, detail, timing, rapid switches and tier change passed.')
 }finally{
   await browser?.close()
   server.httpServer.close()

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.1
+
+### Changed
+
+- The viewer shows live water after about 1 MB of downloads. Small opening textures and packed geometry arrive first, and full detail follows once they have finished.
+- Portrait screens frame the water and the subject in Breakwater Bay and four other scenes.
+
+- On Auto, the viewer and the website start iPhones at High and other phones at Medium. They step down when frames run slowly.
+
+### Fixed
+
+- `riverTimeStep` returns a finite step for a grid with no water. It used to return `Infinity`. Thanks to [@Anurag1428](https://github.com/Anurag1428) for the fix ([#1](https://github.com/voyager-so/three-waterworks/pull/1)).
+
 ## 0.4.0
 
 ### New

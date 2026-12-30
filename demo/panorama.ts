@@ -1,3 +1,5 @@
+import {asset,required,sample as preview} from './first-assets'
+import {opening as initialRead,detail as loadDetail} from './preload'
 import {
   Color, DataTexture, HalfFloatType, LinearFilter, NodeMaterial, QuadMesh, RenderTarget, RepeatWrapping, Texture, Vector3,
   type MeshBasicNodeMaterial, type Node, type WebGPURenderer,
@@ -66,21 +68,28 @@ function loadSky(kind:Sky){
   blank.wrapS=RepeatWrapping
   blank.needsUpdate=true
   let map:Texture|undefined
-  async function load(){
-    const response=await fetch(skies[kind],{signal})
-    if(!response.ok)throw Error('Sky unavailable')
-    const bitmap=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none'})
+  async function load(small?:Blob){
+    const blob=small??await (await asset(skies[kind],signal)).blob()
+    const bitmap=await createImageBitmap(blob,{colorSpaceConversion:'none'})
     if(signal.aborted){bitmap.close();return}
-    map=new Texture(bitmap)
+    const map=new Texture(bitmap)
     map.flipY=false
     map.wrapS=RepeatWrapping
     map.needsUpdate=true
+    return map
   }
-  const ready=load().catch(error=>{
+  const small=preview('sky-'+kind)
+  const initial=small?initialRead(load(small).then(value=>{map=value})):undefined
+  const ready=(required(skies[kind])?initialRead(load()):loadDetail(load)).then(texture=>{
+    if(map){map.dispose();(map.image as ImageBitmap).close()}
+    if(signal.aborted){texture?.dispose();(texture?.image as ImageBitmap|undefined)?.close()}
+    else map=texture
+  }).catch(error=>{
     if(!signal.aborted)console.warn('Sky unavailable',error)
   })
   return {
     ready,
+    initial,
     get image(){return map??blank},
     dispose(){
       controller.abort()
@@ -94,6 +103,7 @@ export function panorama(kind:Sky,direction:Vector3,gain:readonly [number,number
   if(!enabled||typeof window==='undefined')return
   const source=loadSky(kind)
   const binding=texture(source.image),sun=vec3(direction.clone().normalize()),time=uniform(0)
+  void source.initial?.then(()=>{binding.value=source.image})
   const tint=vec3(...gain)
   function sample(ray:Node<'vec3'>,visible=false){
     return radiance({ray,sun,tint,time,lunar:float(kind==='moon'?1:0),elevation:float(elevations[kind]),
@@ -140,9 +150,13 @@ const opening=wgslFn(`fn opening(ray:vec3f,sun:vec3f,deck:vec3f,cloud:vec3f,clea
 // Only the filtered map is bound in the water pass to leave room for hull reflections.
 // Keep the moving lower deck in storms and sample the same high clouds
 // for the background and the four reflection directions.
-export function weatherSkies(enabled:boolean,broken=false,squall=false){
+export function weatherSkies(enabled:boolean|'storm',broken=false,squall=false){
   if(!enabled||typeof window==='undefined')return
-  const maps={storm:loadSky('overcast'),day:loadSky('day'),sunset:loadSky('evening')}
+  // The harbour run never selects daylight. Its cloud gaps still sample
+  // the upper evening sky, so keep that second map.
+  const overcast=loadSky('overcast')
+  const maps={storm:overcast,day:enabled==='storm'?overcast:loadSky('day'),sunset:loadSky('evening')}
+  const sources=Array.from(new Set(Object.values(maps)))
   const binding=texture(maps.storm.image)
   const upper=texture(maps.sunset.image)
   const time=uniform(0),storm=uniform(1),disc=uniform(0),elevation=uniform(elevations.overcast)
@@ -178,7 +192,7 @@ export function weatherSkies(enabled:boolean,broken=false,squall=false){
   }
   return {
     deepColor,scattering,key,
-    ready:Promise.all(Object.values(maps).map(source=>source.ready)).then(()=>{}),
+    ready:Promise.all(sources.map(source=>source.ready)).then(()=>{}),
     environment:(ray:Node<'vec3'>)=>lookup.sample(project({ray}) as Node<'vec2'>).level(float(0)).rgb,
     install(sky:typeof sea){
       sea=sky
@@ -220,7 +234,7 @@ export function weatherSkies(enabled:boolean,broken=false,squall=false){
       }finally{renderer.setRenderTarget(previous,face,level)}
     },
     dispose(){
-      for(const source of Object.values(maps))source.dispose()
+      for(const source of sources)source.dispose()
       dome.dispose()
       shader.dispose()
     },

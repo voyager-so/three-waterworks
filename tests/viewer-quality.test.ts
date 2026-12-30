@@ -3,7 +3,11 @@ import test from 'node:test'
 import {frameBudget,initialLevel,tierRatio} from '../demo/viewer-quality'
 
 test('viewer starts conservatively on phones and integrated graphics',()=>{
-  assert.equal(initialLevel(true,12,'apple'),'low')
+  assert.equal(initialLevel(true,12,'apple'),'medium')
+  assert.equal(initialLevel(true,4,'apple'),'medium')
+  const chrome='Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) AppleWebKit/605.1.15 CriOS/159.0 Mobile/15E148 Safari/604.1'
+  assert.equal(initialLevel(true,4,'apple',chrome),'high')
+  assert.equal(initialLevel(true,8,'qualcomm','Mozilla/5.0 (Linux; Android 16; Pixel 10)'),'medium')
   assert.equal(initialLevel(false,4,'nvidia'),'low')
   assert.equal(initialLevel(false,8,'intel'),'medium')
   assert.equal(initialLevel(false,12,'apple'),'high')

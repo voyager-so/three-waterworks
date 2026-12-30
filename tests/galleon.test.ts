@@ -4,7 +4,7 @@ import test from 'node:test'
 import {Group,InstancedMesh,Matrix4,Scene,Vector3} from 'three/webgpu'
 import {bluewaterPreset,createBluewater,createFloat} from '../src'
 import {createGalleonMotion,displacementHull,speed} from '../demo/galleon-motion'
-import {decodeShip} from '../demo/galleon-model'
+import {decodeShip,finishShip} from '../demo/galleon-model'
 import {createWatch} from '../demo/galleon-crew'
 import {stormRig} from '../demo/galleon-rig'
 import {parsePreset} from '../demo/presets'
@@ -14,6 +14,15 @@ test('pinnace streams preserve material boundaries, dimensions and valid triangl
   const data=readFileSync(new URL('../demo/assets/galleon.bin',import.meta.url))
   const meshes=await decodeShip(Uint8Array.from(data).buffer)
   assert.equal(meshes.length,7)
+  const positions=meshes.map(mesh=>mesh.attributes.position)
+  const charts=meshes.map(mesh=>mesh.attributes.uv)
+  for(const [i,chart] of charts.entries())assert.equal(chart.count,positions[i].count)
+  const surface=readFileSync(new URL('../demo/assets/galleon-surface.bin',import.meta.url))
+  await finishShip(meshes,Uint8Array.from(surface).buffer)
+  meshes.forEach((mesh,i)=>{
+    assert.equal(mesh.attributes.position,positions[i])
+    assert.equal(mesh.attributes.uv,charts[i])
+  })
   for(const mesh of meshes){
     const {position,normal,uv}=mesh.attributes
     assert.equal(position.count,normal.count)

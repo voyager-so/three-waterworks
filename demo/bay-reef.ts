@@ -5,16 +5,8 @@ import type {createCoast} from '../src'
 import {loadBayRocks} from './materials/bay-maps'
 import {shape} from './materials/bay-rock'
 
-// Seat the group on the end of the shelf, leaving the central
-// channel open through the entire wave cycle.
-export const reefX=-7.55
-
-// A rounded footprint inside the crown of the scan at every tier. Its
-// steep submerged walls split the incoming bore around both flanks.
-export function boulderBed(x:number,z:number){
-  const u=x-reefX,v=z-6.31
-  return .34-1.35*((u/.94)**4+(v/.76)**4)-.08*u+.07*v
-}
+import {reefX} from './bay-bed'
+export {boulderBed,reefX} from './bay-bed'
 
 const rockLight=wgslFn(`fn shingleRock(p:vec3f,eye:vec3f,n:vec3f,st:vec2f,wet:f32,depth:f32,air:f32,stage:f32,t:f32,sun:vec3f,
     color:texture_2d<f32>,linear:sampler,normalMap:texture_2d<f32>,noise:texture_2d<f32>,smp:sampler,detail:f32)->vec3f{

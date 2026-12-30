@@ -1,3 +1,4 @@
+import {riverCenter} from './scene-layout'
 import {weatherFirs} from './inland-firs'
 import { rapidAxis } from '../src/river-whitewater'
 import { streamBed } from './stream-bed'
@@ -17,7 +18,7 @@ import { clearanceMap } from './assets-camera'
 
 const {sin,cos,abs,max,min}=Math
 const grade=(z:number)=>1.5-z*3/64
-export const riverCenter=(z:number)=>3.9*sin(.14*z+.45)
+export {riverCenter}
 
 // Centre offset, downstream station, half widths, height above the gravel.
 const boulders=[

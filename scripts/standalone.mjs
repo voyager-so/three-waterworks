@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import {build} from 'vite'
 
 // Only the single-file build needs to create the worker from an embedded script.
-const inlineWorker={find:/^\.\/(terrain|surf)-worker\?worker$/,replacement:'./$1-worker?worker&inline'}
+const inlineWorker={find:/^\.\/(terrain|surf|download)-worker\?worker$/,replacement:'./$1-worker?worker&inline'}
 await build({base:'./',resolve:{alias:[inlineWorker]},build:{
   assetsInlineLimit:2000000,
   rolldownOptions:{output:{codeSplitting:false}},

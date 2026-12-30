@@ -1,3 +1,6 @@
+import {meshStream} from '../mesh-stream'
+import {asset,thumbnail,required} from '../first-assets'
+import {opening,nested,detail as loadDetail} from '../preload'
 import {BufferAttribute,BufferGeometry,RepeatWrapping,SRGBColorSpace,Texture} from 'three/webgpu'
 
 const rock=[
@@ -99,7 +102,7 @@ function load(urls:URL[],arch?: (meshes:ShoreMeshes,maps:Texture[])=>()=>void,be
   const maps:Texture[]=[]
   let release:(()=>void)|undefined
   async function request(url:URL){
-    const response=await fetch(url,{signal})
+    const response=await asset(url,signal)
     if(!response.ok)throw Error('Could not load '+url)
     return response
   }
@@ -110,34 +113,63 @@ function load(urls:URL[],arch?: (meshes:ShoreMeshes,maps:Texture[])=>()=>void,be
     for(const map of maps)if(map){map.dispose();(map.image as ImageBitmap).close()}
     maps.length=0
   }
+  const build=nested()
   async function start(){
     if(typeof window==='undefined')return
-    let meshes:ShoreMeshes|undefined,ledge:BufferGeometry|undefined
-    try{
-      const [source,reef]=await Promise.all([
-        arch||place?request(new URL('../assets/bay-shore.bin',import.meta.url)).then(r=>r.arrayBuffer()):undefined,
-        place?request(new URL('../assets/surf-reef.bin',import.meta.url)).then(r=>r.arrayBuffer()):undefined,
-        ...urls.map(async(url,i)=>{
-          const bitmap=await createImageBitmap(await (await request(url)).blob(),{colorSpaceConversion:'none'})
-          if(signal.aborted){bitmap.close();return}
-          const map=maps[i]=new Texture(bitmap)
-          map.flipY=false
-          if(i%2===0)map.colorSpace=SRGBColorSpace
-          if(beach)map.anisotropy=4
-          map.wrapS=map.wrapT=RepeatWrapping
-          map.needsUpdate=true
-        }),
-      ])
-      if(signal.aborted)return
-      if(source)meshes=shoreMeshes(source)
-      if(reef)ledge=ledgeMesh(reef)
-    }catch{
-      dispose()
-      return
+    const small=urls.map(thumbnail)
+    const direct=urls.every(required)
+    const preview=!direct&&urls.every((url,i)=>required(url)||small[i])
+    async function images(full:boolean,list=urls){
+      return Promise.all(list.map(async(url,i)=>{
+        const blob=full||required(url)?await (await request(url)).blob():small[i]!
+        const bitmap=await createImageBitmap(blob,{colorSpaceConversion:'none'})
+        if(signal.aborted)bitmap.close()
+        return bitmap
+      }))
     }
-    if(place&&meshes&&ledge)release=place(meshes,maps,ledge)
-    else if(arch&&meshes)release=arch(meshes,maps)
-    else beach?.(maps)
+    async function install(){
+      const read=()=>Promise.all([
+        arch||place?request(new URL('../assets/bay-shore.bin',import.meta.url)).then(r=>r.arrayBuffer()).then(data=>meshStream(data,'shore')):undefined,
+        place?request(new URL('../assets/surf-reef.bin',import.meta.url)).then(r=>r.arrayBuffer()).then(data=>meshStream(data,'reef')):undefined,
+        images(!preview),
+      ])
+      const [source,reef,images0]=await (direct||preview?read():loadDetail(read))
+      if(signal.aborted)return
+      images0.forEach((bitmap,i)=>{
+        const map=maps[i]=new Texture(bitmap)
+        map.flipY=false
+        if(i%2===0)map.colorSpace=SRGBColorSpace
+        if(beach)map.anisotropy=4
+        map.wrapS=map.wrapT=RepeatWrapping
+        map.needsUpdate=true
+      })
+      build(()=>{
+        if(place&&source&&reef)release=place(shoreMeshes(source),maps,ledgeMesh(reef))
+        else if(arch&&source)release=arch(shoreMeshes(source),maps)
+        else beach?.(maps)
+      })
+    }
+    try{
+      if(!preview){
+        if(direct)await opening(install())
+        else await install()
+        return
+      }
+      const initial=opening(install())
+      // Flood uses full masonry from the first draw. Only replace the
+      // smaller sand maps, without decoding the rock textures twice.
+      const [,bitmaps]=await Promise.all([initial,loadDetail(()=>images(true,urls.filter(url=>!required(url))))])
+      if(signal.aborted){for(const bitmap of bitmaps)bitmap.close();return}
+      let next=0
+      maps.forEach((map,i)=>{
+        if(required(urls[i]))return
+        const bitmap=bitmaps[next++]
+        map.dispose()
+        ;(map.image as ImageBitmap).close()
+        map.image=bitmap
+        map.needsUpdate=true
+      })
+    }catch{dispose()}
   }
   return {ready:start(),dispose}
 }

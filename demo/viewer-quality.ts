@@ -2,8 +2,12 @@ import {oceanSettings} from './ocean-settings'
 
 type Level='high'|'medium'|'low'|'minimum'
 
-export function initialLevel(touch:boolean,cores:number,vendor:string):Level{
-  if(touch||cores<=4)return 'low'
+export function initialLevel(touch:boolean,cores:number,vendor:string,agent=''):Level{
+  // Every iPhone with WebGPU is recent enough to try high. Other touch
+  // devices start at medium. Safari reports at most four cores, so don't
+  // read the count. The frame budget steps slower devices down.
+  if(touch)return /iPhone/.test(agent)?'high':'medium'
+  if(cores<=4)return 'low'
   return cores>=10&&/apple|nvidia|amd/i.test(vendor)?'high':'medium'
 }
 
@@ -44,20 +48,26 @@ export function frameBudget(){
   }
 }
 
-export function viewerQuality(params:URLSearchParams,explore:boolean,vendor:string){
-  const select=document.querySelector<HTMLSelectElement>('#quality')!
+// Only a many-core desktop needs the adapter vendor to resolve Auto.
+export function startupQuality(params:URLSearchParams,vendor?:string){
   const manual=params.has('manual')
   const tuned=['meshDensity','reflectionScale','waveShadows','reflections','transmission','medium','spectrum','coarse']
     .some(key=>params.has(key))
   const phone=matchMedia('(pointer: coarse)').matches||innerWidth<=650&&navigator.maxTouchPoints>0
-  const initial=manual||tuned?'high':initialLevel(phone,navigator.hardwareConcurrency,vendor)
-  const budget=frameBudget()
+  const cores=navigator.hardwareConcurrency
+  const initial=manual||tuned?'high':initialLevel(phone,cores,vendor??'',navigator.userAgent)
+  const known=manual||tuned||phone||cores<10||vendor!==undefined
   const requested=params.get('quality')
-  let level=initial
-  if(requested==='high'||requested==='medium'||requested==='low'){
-    level=requested
-    select.value=level
-  }
+  const explicit=requested==='high'||requested==='medium'||requested==='low'?requested:undefined
+  return {manual,tuned,initial,explicit,level:explicit??(known?initial:undefined)}
+}
+
+export function viewerQuality(params:URLSearchParams,explore:boolean,vendor:string){
+  const select=document.querySelector<HTMLSelectElement>('#quality')!
+  const {manual,tuned,initial,explicit}=startupQuality(params,vendor)
+  const budget=frameBudget()
+  let level=explicit??initial
+  if(explicit)select.value=explicit
   select.hidden=manual
   if(explore)document.querySelector('#explore .actions')!.prepend(select)
   const label=()=>{select.options[0].text='Auto · '+level}

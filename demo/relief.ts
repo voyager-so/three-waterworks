@@ -202,3 +202,5 @@ export function islandPositions(noise:{noise(x:number,y:number,z:number):number}
     return points
   })
 }
+
+export const preparedBay:{grid?:ReturnType<typeof import('./bay-bed').bayGrid>}={}

@@ -82,7 +82,7 @@ export function createStormRun(scene:Scene,reflections:boolean,water:OceanSettin
   launch.finish.colorNode=finish.mul(vec3(.61,.69,.73))
   scene.add(launch.boat)
   const pilot=createPilot(harbourRun,skerries,[],101)
-  const skies=weatherSkies(true,true)
+  const skies=weatherSkies('storm',true)
   const light=new Vector3(-.17,.15,-.98).normalize()
   const pool=createInteractionField({moving:true,size:257,foamHistory:true,style:'storm',swellScale:0})
   const sea=createBluewater(scene,{...bluewaterPreset('storm'),...water,interaction:pool,reflections,

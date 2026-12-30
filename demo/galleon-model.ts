@@ -1,3 +1,5 @@
+import {asset,sample} from './first-assets'
+import {detail as loadDetail} from './preload'
 import {BufferAttribute, BufferGeometry, DoubleSide, Mesh, MeshBasicNodeMaterial, RepeatWrapping,
   SRGBColorSpace, Texture, type Group, type Node} from 'three/webgpu'
 import {cameraPosition, cameraViewMatrix, float, normalMap, positionGeometry, positionWorld,
@@ -8,8 +10,8 @@ import {gelcoat} from './vessel-paint'
 import {draftLine} from './galleon-motion'
 
 const parts=['aft','rigging','details','hull','deck','interior','sails']
-async function maps(name:string,signal:AbortSignal){
-  const response=await fetch(new URL(`./assets/galleon-${name}.webp`,import.meta.url),{signal})
+async function maps(name:string,signal:AbortSignal,small?:Blob){
+  const response=small?new Response(small):await asset(new URL(`./assets/galleon-${name}.webp`,import.meta.url),signal)
   const image=await createImageBitmap(await response.blob(),{colorSpaceConversion:'none'})
   if(signal.aborted){image.close();throw signal.reason}
   const map=new Texture(image)
@@ -19,35 +21,74 @@ async function maps(name:string,signal:AbortSignal){
   return map
 }
 
-export async function decodeShip(compressed:ArrayBuffer){
-  const {MeshoptDecoder:decoder}=await import('three/addons/libs/meshopt_decoder.module.js')
-  await decoder.ready
-  const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))
+// Both streams retain the model's signed 16-bit values. Components are
+// delta-coded with the low and high bytes separated for gzip. A nonzero
+// position reference reuses a recent vertex across a UV or normal seam.
+async function unpack(data:ArrayBuffer){
+  const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))
   const buffer=await new Response(stream).arrayBuffer()
-  const header=new DataView(buffer)
+  const view=new DataView(buffer)
   let cursor=0
   function take(length:number){
-    const data=new Uint8Array(buffer,cursor,length)
+    const bytes=new Uint8Array(buffer,cursor,length)
     cursor+=length
-    return data
+    return bytes
   }
-  return parts.map(part=>{
-    const [count,length,v,t]=[0,4,8,12].map(offset=>header.getUint32(cursor+offset,true))
-    cursor+=16
-    const vertices=new Int16Array(8*count),indices=new Uint32Array(length)
-    decoder.decodeVertexBuffer(new Uint8Array(vertices.buffer),count,16,take(v))
-    decoder.decodeIndexBuffer(new Uint8Array(indices.buffer),length,4,take(t))
-    function stream(start:number,width:number,unit:number){
-      const data=new Float32Array(width*count)
-      for(let i=0;i<count;i++)for(let j=0;j<width;j++)data[i*width+j]=vertices[8*i+start+j]/unit
-      return new BufferAttribute(data,width)
+  function word(){
+    const value=view.getUint32(cursor,true)
+    cursor+=4
+    return value
+  }
+  function attribute(count:number,width:number,unit:number,back?:Uint8Array){
+    const values=new Float32Array(width*(back?.length??count))
+    for(let axis=0;axis<width;axis++){
+      const low=take(count),high=take(count)
+      let value=0,index=0
+      for(let i=0;i<values.length/width;i++){
+        const distance=back?.[i]
+        if(distance)values[i*width+axis]=values[(i-distance)*width+axis]
+        else{
+          const code=low[index]|high[index]<<8
+          index++
+          const delta=(code>>>1)^-(code&1)
+          value=(value+delta)<<16>>16
+          values[i*width+axis]=value/unit
+        }
+      }
     }
+    return new BufferAttribute(values,width)
+  }
+  return {word,take,attribute}
+}
+
+export async function decodeShip(compressed:ArrayBuffer){
+  const {MeshoptDecoder:decoder}=await import('three/addons/libs/meshopt_decoder.module.js')
+  const {word,take,attribute}=await unpack(compressed)
+  await decoder.ready
+  return parts.map(part=>{
+    const count=word(),length=word(),unique=word(),size=word()
+    const indices=new Uint32Array(length)
+    decoder.decodeIndexBuffer(new Uint8Array(indices.buffer),length,4,take(size))
     const geometry=new BufferGeometry()
     geometry.setIndex(new BufferAttribute(indices,1))
-    geometry.setAttribute('position',stream(0,3,1000))
-    geometry.setAttribute('normal',stream(3,3,32767))
-    geometry.setAttribute('uv',stream(6,2,part==='rigging'?4096:30000))
+    geometry.setAttribute('position',attribute(unique,3,1000,take(count)))
+    geometry.setAttribute('uv',attribute(count,2,part==='rigging'?4096:30000))
     return geometry
+  })
+}
+
+export async function finishShip(geometry:BufferGeometry[],compressed:ArrayBuffer){
+  installNormals(geometry,await unpack(compressed))
+}
+
+function installNormals(geometry:BufferGeometry[],{attribute}:Awaited<ReturnType<typeof unpack>>){
+  geometry.forEach(g=>{
+    const count=g.attributes.position.count
+    const normal=attribute(count,3,32767)
+    if(g.attributes.normal){
+      g.attributes.normal.array.set(normal.array)
+      g.attributes.normal.needsUpdate=true
+    }else g.setAttribute('normal',normal)
   })
 }
 
@@ -137,26 +178,45 @@ export function shipModel(root:Group,sea:ReturnType<typeof createBluewater>,lit:
   const textures:Texture[]=[]
   const meshes:Mesh<BufferGeometry,MeshBasicNodeMaterial>[]=[]
   const colour=[0x333331,0x252526,0x4c4034,0x242727,0x746353,0x433931,0xa69b80]
-  async function load(name:string){
-    const map=await maps(name,signal)
+  async function load(name:string,small?:Blob){
+    const map=await maps(name,signal,small)
     textures.push(map)
     return map
   }
-  const compressed=fetch(new URL('./assets/galleon.bin',import.meta.url),{signal}).then(r=>{
+  const compressed=asset(new URL('./assets/galleon.bin',import.meta.url),signal).then(r=>{
     if(!r.ok)throw Error(r.statusText)
     return r.arrayBuffer()
   })
-  // Keep atlas downloads from competing with the hull. They can run
-  // in parallel with decompression.
   const decoded=compressed.then(decodeShip)
-  const surfaces=compressed.then(()=>Promise.all(parts.map(part=>Promise.all([load(part),load(part+'-surface')]))))
+  const surfaces=loadDetail(()=>Promise.all([
+    asset(new URL('./assets/galleon-surface.bin',import.meta.url),signal).then(r=>r.arrayBuffer()).then(unpack),
+    Promise.all(parts.map(part=>Promise.all([load(part),load(part+'-surface')]))),
+  ]))
   // Keep the same silhouette, sail motion and shadow casters while the
   // atlases are in flight. The first view must include the hull.
-  const hull=decoded.then(geometry=>{
+  function painted(i:number,base:Texture,detail:Texture){
+    base.colorSpace=SRGBColorSpace
+    const m=new MeshBasicNodeMaterial({side:DoubleSide})
+    const surface=texture(detail)
+    const cloth=parts[i]==='sails'
+    const normal=normalMap(vec3(surface.xy,1)).transformNormalByInverseViewMatrix(cameraViewMatrix)
+    m.colorNode=finish(positionWorld,positionGeometry,normal,cameraPosition,sea.sky.sun,sea.sky.sunColor,
+      texture(base).rgb,surface.z,float(+cloth),lit,time,float(Number(parts[i]==='hull'||parts[i]==='aft')),float(Number(parts[i]==='deck')),noise,noise) as Node<'vec3'>
+    if(parts[i]==='aft')m.colorNode=m.colorNode.add(lantern(uv(),texture(base).rgb,positionGeometry,time) as Node<'vec3'>)
+    return m
+  }
+  const paint=Promise.all(parts.map(part=>{
+    const small=sample('galleon-'+part)
+    const surface=sample('galleon-'+part+'-surface')
+    return small&&surface?Promise.all([load(part,small),load(part+'-surface',surface)]):undefined
+  }))
+  const hull=Promise.all([decoded,paint]).then(([geometry,paint])=>{
     if(signal.aborted){for(const g of geometry)g.dispose();return}
     geometry.forEach((g,i)=>{
-      const m=new MeshBasicNodeMaterial({side:DoubleSide})
-      m.color.setHex(colour[i])
+      const pair=paint[i]
+      if(pair)g.computeVertexNormals()
+      const m=pair?painted(i,...pair):new MeshBasicNodeMaterial({side:DoubleSide})
+      if(!pair)m.color.setHex(colour[i])
       if(parts[i]==='sails')m.positionNode=billow(positionGeometry,time,slam) as Node<'vec3'>
       const mesh=new Mesh(g,m)
       mesh.name='Pinnace '+parts[i]
@@ -165,19 +225,13 @@ export function shipModel(root:Group,sea:ReturnType<typeof createBluewater>,lit:
       meshes.push(mesh)
     })
   })
-  const ready=Promise.all([hull,surfaces]).then(([,pairs])=>{
+  const ready=Promise.all([hull,surfaces]).then(async([,[attributes,pairs]])=>{
     if(signal.aborted)return
+    installNormals(await decoded,attributes)
     meshes.forEach((mesh,i)=>{
       const [base,detail]=pairs[i]
-      base.colorSpace=SRGBColorSpace
-      const m=new MeshBasicNodeMaterial({side:DoubleSide})
+      const m=painted(i,base,detail)
       m.positionNode=mesh.material.positionNode
-      const surface=texture(detail)
-      const cloth=parts[i]==='sails'
-      const normal=normalMap(vec3(surface.xy,1)).transformNormalByInverseViewMatrix(cameraViewMatrix)
-      m.colorNode=finish(positionWorld,positionGeometry,normal,cameraPosition,sea.sky.sun,sea.sky.sunColor,
-        texture(base).rgb,surface.z,float(+cloth),lit,time,float(Number(parts[i]==='hull'||parts[i]==='aft')),float(Number(parts[i]==='deck')),noise,noise) as Node<'vec3'>
-      if(parts[i]==='aft')m.colorNode=m.colorNode.add(lantern(uv(),texture(base).rgb,positionGeometry,time) as Node<'vec3'>)
       mesh.material.dispose()
       mesh.material=m
     })

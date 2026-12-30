@@ -1,6 +1,6 @@
 import { createRiverState } from '../src/river-solver'
 
-export const coveSun=[-.37,.115,-.92] as const
+export {coveSun} from './scene-layout'
 
 /** A shallow cove with a flood channel and a perched pool beyond a sill.
  * SI units, centred around the origin. Ocean boundary is the negative Z end. */

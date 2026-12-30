@@ -1,5 +1,4 @@
-import {shadowOriginZ} from './town-light'
-import {coveSun} from './tidal-bed'
+import {shadowOriginZ,coveSun} from './scene-layout'
 import {
   DepthTexture, HalfFloatType, LinearMipmapLinearFilter, LinearSRGBColorSpace, NoToneMapping,
   Matrix4, NodeMaterial, QuadMesh, RenderTarget, Vector2, Vector3, type DataTexture, type Node, type PerspectiveCamera, type WebGPURenderer,

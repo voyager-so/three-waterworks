@@ -1,4 +1,5 @@
-import {preloadStudy} from './preload'
+import {collectDetails,coverWater} from './preload'
+import {startAssets,assetsReady,finishAssets} from './first-assets'
 import {prepare} from './prepare'
 import {loadTiming} from './load-timing'
 import {createFinish} from './finish'
@@ -170,6 +171,9 @@ async function init(modules?:Builders,prepared?:Promise<void>){
   window.addEventListener('resize',resize)
   timing?.attach(renderer,gpu,quality.level)
   let active=false,ready=false
+  let opening:Promise<unknown>|undefined,applyDetail:(()=>void)|undefined
+  let detailFrame:(()=>void)|undefined
+  let cover:HTMLCanvasElement|undefined
   let runtime:Runtime, detachGrab:(()=>void)|undefined
   releaseWebGPU=()=>{
     window.removeEventListener('resize',resize)
@@ -187,6 +191,12 @@ async function init(modules?:Builders,prepared?:Promise<void>){
   function release(){
     if(!active)return
     active=false
+    detailFrame?.()
+    detailFrame=undefined
+    cover?.remove()
+    cover=undefined
+    applyDetail?.()
+    applyDetail=undefined
     detachGrab?.()
     detachGrab=undefined
     helm?.detach()
@@ -287,12 +297,9 @@ async function init(modules?:Builders,prepared?:Promise<void>){
     quality.reset()
     const {water,spacing,reflections,transmission}=quality.options(id)
     if(available.sky)water.storm=sky.value==='storm'&&quality.level==='high'
-    if(!manual){
-      state.textContent='Building '+name+'…'
-      if(runtime||!prepared)preloadStudy(id,quality.level==='high')
-    }
+    if(!manual)state.textContent='Building '+name+'…'
     const build=timing?performance.now():0
-    runtime=assemble(builders,scene,id,transmission,reflections,{
+    const buildScene=()=>assemble(builders,scene,id,transmission,reflections,{
       highQuality:quality.level==='high',
       hullContact:quality.level==='high'&&!(import.meta.env.DEV&&params.get('contact')==='off'),
       explore:!!explore,
@@ -300,16 +307,36 @@ async function init(modules?:Builders,prepared?:Promise<void>){
       flow:discharge(),layout:selectedLayout(),anisotropy:fit.value==='sheet',bounce:game&&experiment.value==='gpu'?'gpu':game,
       water,shoaling:id==='reef'&&shoaling.checked,
     })
+    const {result,jobs,first:inputs}=manual?{result:buildScene(),jobs:[],first:undefined}:collectDetails(buildScene)
+    runtime=result
     active=true
     timing?.build(build)
-    ready=!runtime.ready
+    opening=inputs
+    ready=!runtime.ready&&!jobs.length
     const loaded=runtime
-    loaded.ready?.then(()=>{
+    // Decode in parallel with the opening. If the poster still covers the
+    // water we can commit directly, otherwise swap under a canvas fade.
+    const detail=jobs.length?new Promise<void>(resolve=>{
+      void inputs!.catch(()=>{}).then(()=>Promise.all(jobs)).then(updates=>{
+        const apply=()=>{
+          for(const update of updates)update()
+          resolve()
+        }
+        const poster=el('#preview')
+        if(runtime!==loaded||!active||(!poster.hidden&&!poster.classList.contains('fading'))){
+          apply()
+          return
+        }
+        applyDetail=apply
+        invalidate()
+      })
+    }):undefined
+    if(ready&&!manual)finishAssets(id)
+    if(!ready)Promise.all([loaded.ready,detail]).then(()=>{
       if(runtime!==loaded||!active)return
       ready=true
-      // Late assets only need a redraw. A document transition here can
-      // replace the entire viewer, including its controls, with a blank snapshot.
-      if(!manual&&canvas.dataset.ready)state.hidden=true
+      if(!manual)finishAssets(id)
+      if(!manual&&canvas.dataset.ready&&!cover)state.hidden=true
       invalidate()
       // A manual caller may own the renderer across an async readback.
       if(manual&&canvas.dataset.ready&&!renderer.getRenderTarget())draw()
@@ -329,13 +356,14 @@ async function init(modules?:Builders,prepared?:Promise<void>){
     }
     el('#count').textContent='WATER STUDY   /   '+String(current+1).padStart(2,'0')
   }
-  // Preload assets while the worker finishes. Constructing the scene earlier
-  // would trigger duplicate generation on the main thread.
   if(prepared){
-    if(!manual)preloadStudy(studies[first].id,quality.level==='high')
     state.textContent='Preparing scene…'
     await prepared
     if(unsupported)return
+  }
+  if(!manual){
+    startAssets(studies[first].id,quality.level==='high')
+    await assetsReady()
   }
   load(first,initialPreset.camera)
   function rebuildQuality(){
@@ -380,8 +408,30 @@ async function init(modules?:Builders,prepared?:Promise<void>){
       if(runtime.render)runtime.render(renderer,camera)
       else renderer.render(scene,camera)
     })
-    timing?.frame(gpu,ready)
     dirty=false
+    if(applyDetail){
+      if(!el('#preview').hidden){invalidate();return}
+      cover=coverWater(canvas)
+      applyDetail()
+      applyDetail=undefined
+    }
+    if(ready&&cover&&!cover.classList.contains('fading')){
+      const layer=cover
+      layer.classList.add('fading')
+      layer.onanimationend=()=>{
+        layer.remove()
+        if(cover!==layer)return
+        cover=undefined
+        state.hidden=true
+        invalidate()
+      }
+    }
+    timing?.frame(gpu,ready&&!cover)
+    if(ready&&detailFrame){
+      const done=detailFrame
+      detailFrame=undefined
+      void gpu.queue.onSubmittedWorkDone().then(done,done)
+    }
   }
   function draw(){
     update()
@@ -393,8 +443,18 @@ async function init(modules?:Builders,prepared?:Promise<void>){
     else runtime.step(renderer,dt,wake.checked,discharge(),camera)
   }
   async function reveal(loaded:Runtime){
+    const complete=new Promise<void>(resolve=>{detailFrame=resolve})
+    const full=ready
     await gpu.queue.onSubmittedWorkDone()
     if(!active||runtime!==loaded||unsupported)return
+    if(!full){
+      state.textContent='Loading detail…'
+      let timeout=0
+      await Promise.race([complete,new Promise<void>(resolve=>{timeout=window.setTimeout(resolve,700)})])
+      clearTimeout(timeout)
+      if(!active||runtime!==loaded||unsupported)return
+    }
+    detailFrame=undefined
     revealWater()
     state.hidden=ready
     state.textContent='Loading detail…'
@@ -422,11 +482,14 @@ async function init(modules?:Builders,prepared?:Promise<void>){
       delete canvas.dataset.ready
       menu.value=id
       const poster=showWaterPoster(id,name)
+      const modules=loadRuntime(id,high(id))
+      const prepared=prepare(id,quality.level==='high',!!start)
+      startAssets(id,quality.level==='high',[modules,prepared?.loaded])
       const painted=start?posterTime(poster):undefined
       state.hidden=false
       state.textContent='Loading '+name+'…'
       // Let the selection and poster paint before constructing the new scene.
-      const [next]=await Promise.all([loadRuntime(id,high(id)),prepare(id,quality.level==='high',!!painted),
+      const [next]=await Promise.all([modules,assetsReady(),prepared?.ready,
         new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))])
       if(stale())return
       if(painted){
@@ -438,7 +501,7 @@ async function init(modules?:Builders,prepared?:Promise<void>){
       load(target,mode)
       if(mode)cameraMode.value=mode
       saveSettings()
-      if(runtime.preview)await runtime.preview
+      await Promise.all([runtime.preview,opening])
       if(stale())return
       await new Promise(requestAnimationFrame)
       if(stale())return
@@ -568,9 +631,9 @@ async function init(modules?:Builders,prepared?:Promise<void>){
   if(params.has('clean'))el('#ui').hidden=true
   let last=performance.now(), startFPS=last, frames=0
   if(!manual){
-    if(runtime!.preview){
-      state.textContent='Loading hull…'
-      try{await runtime!.preview}
+    if(runtime!.preview||opening){
+      if(runtime!.preview)state.textContent='Loading hull…'
+      try{await Promise.all([runtime!.preview,opening])}
       catch(error){if(!serial)throw error}
     }
     if(!serial)state.textContent='Starting water…'

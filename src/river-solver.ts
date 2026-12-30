@@ -81,7 +81,9 @@ export function riverTimeStep(src: Float32Array, options: Partial<RiverOptions> 
       sz = Math.max(sz, v + Math.sqrt(G * Math.max(0, outletStage - src[i + 3])))
     }
   }
-  return dx / (sx + sz)
+  // A grid with no water carries no wave speed, so the bound is unbounded.
+  // Fall back to the solver's own dry depth to keep the step finite.
+  return dx / Math.max(sx + sz, Math.sqrt(G * DRY))
 }
 
 /**

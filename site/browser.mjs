@@ -181,7 +181,7 @@ try{
         assert.equal(await page.inputValue('#study'),key)
         for(const control of ['#instructions','#again','#leave','#quality'])assert.ok(await page.isVisible(control))
         assert.equal(await page.isVisible('#stick'),touch)
-        if(touch)assert.equal(await page.textContent('#quality option:first-child'),'Auto · low')
+        if(touch)assert.equal(await page.textContent('#quality option:first-child'),'Auto · medium')
         await page.mouse.move(0,0)
         await page.waitForTimeout(500)
         await page.screenshot({path:output+'explore-'+key+'-'+viewport.width+'.png'})

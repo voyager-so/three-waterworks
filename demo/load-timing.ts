@@ -37,7 +37,9 @@ export function loadTiming(start=0){
     done=true
   }
   function show(){
-    const network=networkTime(requests())
+    const transfers=performance.getEntriesByName('Water transfer','measure')
+      .filter(r=>r.startTime>=start).map(r=>({startTime:r.startTime,responseEnd:r.startTime+r.duration}))
+    const network=networkTime([...requests(),...transfers])
     const worker=performance.getEntriesByName('Worker','measure').find(e=>e.startTime>=start)?.duration??0
     const stages={Network:network,'JS tail':js,Device:gpu,Build:cpu,Worker:worker,'TSL + WGSL':nodes,
       Shaders:modules,'Sync pipelines':sync,'Async pipelines':async,Upload:upload,Warm:warm}
